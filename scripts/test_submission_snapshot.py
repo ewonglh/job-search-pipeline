@@ -44,7 +44,9 @@ def _write(path, data):
     return path
 
 
-def legacy_fixture(root, *, hash_only=False, pretty=False):
+def legacy_fixture(root, *, hash_only=False, pretty=False, submitted_date="2026-11-22",
+                   keep_recorded_at=True, evidence="Synthetic receipt confirmed.",
+                   recorded_at=None):
     os.makedirs(root, exist_ok=True)
     manifests = os.path.join(root, "manifests")
     os.makedirs(manifests, exist_ok=True)
@@ -66,9 +68,11 @@ def legacy_fixture(root, *, hash_only=False, pretty=False):
                 "resume_pdf": {"sha256": snapshots.sha256(pdf)},
                 "answers_json": {"sha256": snapshots.sha256(answers)},
             },
-            "submitted_date": "2026-11-22",
-            "submission_recorded_at": "2026-11-22T10:05:00Z",
-            "confirmation_evidence": "Synthetic receipt confirmed.",
+            "submitted_date": submitted_date,
+            "submission_recorded_at": (recorded_at if recorded_at is not None
+                                       else "2026-11-22T10:05:00Z" if keep_recorded_at
+                                       else None),
+            "confirmation_evidence": evidence,
             "provenance": {"kind": "synthetic"},
         }
     else:
@@ -286,5 +290,53 @@ with tempfile.TemporaryDirectory() as temp:
     assert facts["snapshot_kind"] == "legacy"
     assert facts["attempt_provenance"] == "unknown"
     assert facts["artifact_provenance"] == "hash_verified"
+
+# An empty legacy submission date means "date unknown", matching a null date.
+with tempfile.TemporaryDirectory() as temp:
+    root = os.path.join(temp, "legacy-empty-date")
+    manifest_id, _raw, _pdf, _answers = legacy_fixture(root, submitted_date="")
+    empty_facts = snapshots.read_snapshot_manifest(root, manifest_id)
+    assert empty_facts["snapshot_kind"] == "legacy"
+    assert empty_facts["submitted_at"] is None
+    assert empty_facts["confirmation_status"] == "confirmed"
+    root = os.path.join(temp, "legacy-null-date")
+    null_id, _raw, _pdf, _answers = legacy_fixture(root, submitted_date=None)
+    null_facts = snapshots.read_snapshot_manifest(root, null_id)
+    assert null_facts["submitted_at"] is None
+    assert null_facts["confirmation_status"] == empty_facts["confirmation_status"]
+    assert {key: value for key, value in null_facts.items() if key != "snapshot_id"} == {
+        key: value for key, value in empty_facts.items() if key != "snapshot_id"}
+
+# Without recorded time or evidence, an empty date stays an unconfirmed preparation.
+with tempfile.TemporaryDirectory() as temp:
+    root = os.path.join(temp, "legacy-empty-date-unconfirmed")
+    manifest_id, _raw, _pdf, _answers = legacy_fixture(
+        root, submitted_date="", keep_recorded_at=False, evidence=None)
+    facts = snapshots.read_snapshot_manifest(root, manifest_id)
+    assert facts["submitted_at"] is None
+    assert facts["confirmation_status"] == "prepared"
+
+# The old writer used "" for every unknown optional field; all of them mean unknown.
+with tempfile.TemporaryDirectory() as temp:
+    root = os.path.join(temp, "legacy-all-empty")
+    manifest_id, _raw, _pdf, _answers = legacy_fixture(
+        root, submitted_date="", recorded_at="", evidence="")
+    facts = snapshots.read_snapshot_manifest(root, manifest_id)
+    assert facts["submitted_at"] is None and facts["recorded_at"] is None
+    assert facts["confirmation_status"] == "prepared"
+
+# A malformed non-empty record time is still rejected.
+with tempfile.TemporaryDirectory() as temp:
+    root = os.path.join(temp, "legacy-malformed-record-time")
+    manifest_id, _raw, _pdf, _answers = legacy_fixture(root, recorded_at="yesterday")
+    expect_error(lambda: snapshots.read_snapshot_manifest(root, manifest_id),
+                 "legacy snapshot record time is invalid")
+
+# A malformed non-empty date is still rejected.
+with tempfile.TemporaryDirectory() as temp:
+    root = os.path.join(temp, "legacy-malformed-date")
+    manifest_id, _raw, _pdf, _answers = legacy_fixture(root, submitted_date="2026/11/02")
+    expect_error(lambda: snapshots.read_snapshot_manifest(root, manifest_id),
+                 "legacy snapshot submission date is invalid")
 
 print("test_submission_snapshot: prepare, binding, retained bytes, current materials, and rejection cases passed")
