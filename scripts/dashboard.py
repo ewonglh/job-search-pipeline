@@ -1505,13 +1505,23 @@ def run_detail_key(run):
                                     ensure_ascii=True).encode("utf-8")).hexdigest()
 
 
+def _run_field(run, key_name):
+    """Return a run field, naming an absent optional tool trace plainly."""
+    value = run.get(key_name)
+    if key_name == "tool_trace_status" and value == "missing":
+        return "not collected"
+    return value
+
+
 def _run_priority(run):
     execution = run.get("execution_result")
     completion = run.get("completion_status")
     if execution in ("failed", "interrupted") or completion == "failed":
         return 0
+    # Tool traces are an optional source. A missing trace means no detail was
+    # collected, not that the run is in doubt; partial traces still count.
     if (execution in (None, "unknown") or completion in (None, "unknown")
-            or run.get("tool_trace_status") in ("partial", "incomplete", "missing", "unsupported_schema")):
+            or run.get("tool_trace_status") in ("partial", "incomplete", "unsupported_schema")):
         return 1
     if execution == "succeeded" and completion == "succeeded":
         return 2
@@ -2928,7 +2938,7 @@ def _render_runs(trace_report, page=1):
                                 ("Completion", "completion_status"),
                                 ("Tool trace", "tool_trace_status")):
             out.append("<dt>{}</dt><dd>{}</dd>".format(
-                _e(label), _e(_display(run.get(key_name), "unknown", 100))))
+                _e(label), _e(_display(_run_field(run, key_name), "unknown", 100))))
         out.append("</dl><details><summary>Additional run evidence</summary>")
         attention = run.get("attention_codes") or []
         out.append("<p class='details'>Attention codes: {}</p>".format(
@@ -2961,7 +2971,7 @@ def _render_run_detail(run):
                             ("Run duration (ms)", "duration_ms"),
                             ("Retry context", "retry_context"),
                             ("Started", "started_at"), ("Finished", "finished_at")):
-        value = run.get(key_name)
+        value = _run_field(run, key_name)
         if key_name.endswith("_ms") and (type(value) is not int or value < 0):
             value = "unknown"
         elif key_name.endswith("_at") and value:
@@ -4065,7 +4075,7 @@ def build_runs_view_model(snapshot, page=1):
             "href": "/jobs/runs/{}".format(key) if key else None,
             "execution": _display(run.get("execution_result"), "unknown", 100),
             "completion": _display(run.get("completion_status"), "unknown", 100),
-            "tool_trace": _display(run.get("tool_trace_status"), "unknown", 100),
+            "tool_trace": _display(_run_field(run, "tool_trace_status"), "unknown", 100),
             "attention": ", ".join(_display(code, "unknown", 80)
                                     for code in run.get("attention_codes", [])) or "none",
             "business_result": _display(run.get("business_result"), "unknown", 80),
@@ -4118,7 +4128,7 @@ def build_run_detail_view_model(snapshot, key):
             "Run details are unavailable in this snapshot."))
 
     def display_field(label, key_name):
-        value = run.get(key_name)
+        value = _run_field(run, key_name)
         if key_name == "duration_ms":
             value = value if type(value) is int and value >= 0 else "unknown"
         elif key_name.endswith("_at") and value:

@@ -247,6 +247,13 @@ def test_operations_run_order_detail_privacy_and_paging():
     assert key == d.run_detail_key(dict(success, execution_result="failed"))
     partial = dict(success, run_id="partial", tool_trace_status="partial")
     assert d._ordered_runs([success, partial])[0] is partial
+    untraced = dict(success, run_id="untraced", tool_trace_status="missing")
+    assert d._run_priority(untraced) == d._run_priority(success) == 2
+    untraced_snapshot = copy.deepcopy(snapshot)
+    untraced_snapshot["facts"]["traces"]["runs"] = [untraced]
+    untraced_rows = d.build_runs_view_model(untraced_snapshot)["rows"]
+    assert untraced_rows[0]["label"] == "Successful"
+    assert untraced_rows[0]["tool_trace"] == "not collected"
     session_run = dict(success, run_id=None, session_id="synthetic-session")
     session_key = d.run_detail_key(session_run)
     assert session_key and session_key != key
