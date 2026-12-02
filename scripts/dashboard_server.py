@@ -511,6 +511,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 302, "text/plain; charset=utf-8", b"",
                 headers=(("Location", location),))
             return
+        if REACT_JOBS_CUTOVER and path in ("/", "/index.html"):
+            # A service hostname opens at its root; the dashboard lives at /jobs/.
+            if not self._safe_get_only():
+                return
+            self._write_response(
+                302, "text/plain; charset=utf-8", b"",
+                headers=(("Location", "/jobs/"),))
+            return
         detail_match = re.fullmatch(r"/jobs/applications/([0-9a-f]{64})", path)
         run_detail_match = re.fullmatch(r"/jobs/runs/([0-9a-f]{64})", path)
         web_path = REACT_JOBS_CUTOVER and (
