@@ -1,0 +1,58 @@
+/* Shared Tailwind entry for the app and the specimen. */
+@layer theme, base, components, utilities;
+
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/preflight.css' layer(base);
+@import 'tailwindcss/utilities.css' layer(utilities) source(none);
+
+/* Scan only the folders that use Tailwind, so question banks and tests are not read as class names. Add a screen's folder here when it is restyled. */
+@source './components';
+@source './specimen';
+@source './App.tsx';
+@source './practice/MissingMaterial.tsx';
+@source './practice/Practice.tsx';
+@source './essay';
+@source './ladder';
+@import 'tw-animate-css';
+
+@custom-variant dark (&:is([data-theme='dark'] *));
+
+@theme inline {
+  --text-sm: var(--text-detail);
+  --color-background: var(--surface);
+  --color-foreground: var(--ink);
+  --color-card: var(--paper);
+  --color-card-foreground: var(--ink);
+  --color-popover: var(--paper);
+  --color-popover-foreground: var(--ink);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--on-accent);
+  --color-secondary: var(--hover);
+  --color-secondary-foreground: var(--ink);
+  --color-muted: var(--hover);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--hover);
+  --color-accent-foreground: var(--ink);
+  --color-destructive: var(--danger);
+  --color-border: var(--line);
+  --color-border-strong: var(--line-strong);
+  --color-banner-1: var(--banner-1);
+  --color-banner-2: var(--banner-2);
+  --color-banner-3: var(--banner-3);
+  --color-banner-4: var(--banner-4);
+  --color-on-banner: var(--on-banner);
+  --color-input: var(--line);
+  --color-ring: var(--accent);
+  --color-marker: var(--marker);
+  --color-caution: var(--caution);
+  --shadow-control: var(--elevation-control);
+  --shadow-control-pressed: var(--elevation-control-pressed);
+  --shadow-popup: var(--elevation-popup);
+}
+
+@layer base {
+  * {
+    border-color: var(--line);
+    outline-color: var(--accent);
+  }
+}
