@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
 """Read-only loopback HTTP entrypoint for the cached jobs dashboard."""
 import argparse
+import hashlib
+import mimetypes
 import re
 import sys
+import threading
+from datetime import datetime, timezone
+from email.utils import format_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qsl
 
 import dashboard
 import projection
@@ -11,6 +18,7 @@ import application_explorer as explorer
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+WEB_ROOT = Path(__file__).with_name("dashboard_web")
 MAX_REQUEST_LINE = 4096
 MAX_HEADER_BYTES = 16384
 MAX_HEADER_COUNT = 32
@@ -29,6 +37,15 @@ ROUTES = {
     "/jobs/system-health": "page:system-health",
     "/jobs/system-health/": "page:system-health",
     "/jobs/api/snapshot.json": "api", "/jobs/healthz": "health",
+    "/jobs/api/view/today.json": "view:today",
+    "/jobs/api/view/shell.json": "view:shell",
+    "/jobs/api/view/applications.json": "view:applications",
+    "/jobs/api/view/application.json": "view:application-detail",
+    "/jobs/api/view/analytics.json": "view:analytics",
+    "/jobs/api/view/tailoring.json": "view:tailoring",
+    "/jobs/api/view/runs.json": "view:runs",
+    "/jobs/api/view/run.json": "view:run-detail",
+    "/jobs/api/view/system-health.json": "view:system-health",
 }
 SECURITY_HEADERS = (
     ("Cache-Control", "no-store, max-age=0"),
@@ -39,10 +56,148 @@ SECURITY_HEADERS = (
     ("Cross-Origin-Resource-Policy", "same-origin"),
     ("Content-Security-Policy",
      "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-     "img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; "
+     "img-src 'self' data:; font-src 'self' data:; connect-src 'none'; base-uri 'none'; "
      "form-action 'self'; frame-ancestors 'none'"),
     ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
 )
+SPA_CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; "
+    "img-src 'self' data:; connect-src 'self'; base-uri 'none'; "
+    "form-action 'self'; frame-ancestors 'none'")
+SPA_SECURITY_HEADERS = tuple(
+    (name, SPA_CSP) if name == "Content-Security-Policy" else (name, value)
+    for name, value in SECURITY_HEADERS)
+SPA_PAGES = {"applications", "analytics", "runs", "tailoring", "system-health"}
+REACT_JOBS_CUTOVER = True
+
+
+def _classify_web_request(path):
+    """Return a safe SPA or asset request, or None for an invalid web path."""
+    if path in ("/jobs", "/jobs/", "/jobs/home", "/jobs/home/",
+                "/jobs/index.html"):
+        return "index", None
+    prefix = "/jobs/"
+    if not path.startswith(prefix):
+        return None
+    relative = path[len(prefix):]
+    if relative.startswith("assets/"):
+        asset = relative[len("assets/"):]
+        parts = asset.split("/")
+        if (not asset or any(part in ("", ".", "..") for part in parts)
+                or any(not re.fullmatch(r"[A-Za-z0-9._-]+", part) for part in parts)):
+            return None
+        return "asset", "assets/" + asset
+    if (re.fullmatch(r"applications/[0-9a-f]{64}/?", relative)
+            or re.fullmatch(r"runs/[0-9a-f]{64}/?", relative)):
+        return "index", None
+    page = relative[:-1] if relative.endswith("/") else relative
+    if page in SPA_PAGES:
+        return "index", None
+    return None
+
+
+def _parse_application_detail_query(query):
+    """Accept only a bounded opaque key and an optional local list return URL."""
+    if not isinstance(query, str) or len(query) > 3072:
+        raise ValueError("query too long")
+    try:
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True,
+                          max_num_fields=2, encoding="utf-8", errors="strict") if query else []
+    except (ValueError, UnicodeError):
+        raise ValueError("malformed query")
+    values = {}
+    for name, value in pairs:
+        if name not in ("key", "from") or name in values:
+            raise ValueError("unsupported query parameter")
+        values[name] = value
+    key = values.get("key", "")
+    from_href = values.get("from")
+    if not re.fullmatch(r"[0-9a-f]{64}", key):
+        raise ValueError("invalid application key")
+    if (from_href is not None and
+            (len(from_href) > 2048 or any(ord(char) < 32 or ord(char) == 127
+                                         for char in from_href))):
+        raise ValueError("invalid list return URL")
+    return key, from_href
+
+
+def _parse_run_detail_query(query):
+    """Accept one bounded opaque key for an existing run-detail URL."""
+    if not isinstance(query, str) or len(query) > 80:
+        raise ValueError("query too long")
+    try:
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True,
+                          max_num_fields=1, encoding="utf-8", errors="strict") if query else []
+    except (ValueError, UnicodeError):
+        raise ValueError("malformed query")
+    if (len(pairs) != 1 or pairs[0][0] != "key"
+            or not re.fullmatch(r"[0-9a-f]{64}", pairs[0][1])):
+        raise ValueError("invalid run key")
+    return pairs[0][1]
+
+
+def _parse_shell_view_query(query):
+    """Resolve one bounded route path for the shell's active navigation state."""
+    if not isinstance(query, str) or len(query) > 512:
+        raise ValueError("query too long")
+    try:
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True,
+                          max_num_fields=1, encoding="utf-8", errors="strict") if query else []
+    except (ValueError, UnicodeError):
+        raise ValueError("malformed query")
+    if not pairs:
+        return "/jobs/"
+    if len(pairs) != 1 or pairs[0][0] != "path":
+        raise ValueError("unsupported query parameter")
+    path = pairs[0][1]
+    known_paths = {
+        "/jobs", "/jobs/",
+        "/jobs/applications", "/jobs/applications/",
+        "/jobs/analytics", "/jobs/analytics/",
+        "/jobs/runs", "/jobs/runs/",
+        "/jobs/tailoring", "/jobs/tailoring/",
+        "/jobs/system-health", "/jobs/system-health/",
+        "/jobs/next", "/jobs/next/",
+        "/jobs/next/applications", "/jobs/next/applications/",
+        "/jobs/next/analytics", "/jobs/next/analytics/",
+        "/jobs/next/runs", "/jobs/next/runs/",
+        "/jobs/next/tailoring", "/jobs/next/tailoring/",
+        "/jobs/next/system-health", "/jobs/next/system-health/",
+        "/jobs/analytics", "/jobs/analytics/",
+        "/jobs/runs", "/jobs/runs/",
+        "/jobs/tailoring", "/jobs/tailoring/",
+        "/jobs/system-health", "/jobs/system-health/",
+    }
+    if (path not in known_paths and not re.fullmatch(
+            r"/jobs/(?:applications|runs)/[0-9a-f]{64}/?", path)
+            and not re.fullmatch(
+                r"/jobs/next/applications/[0-9a-f]{64}/?", path)):
+        raise ValueError("invalid route path")
+    return path
+
+
+def _bundle_file(relative):
+    """Resolve one built file while refusing symlinks that escape the bundle."""
+    try:
+        root = Path(WEB_ROOT).resolve(strict=True)
+        candidate = root.joinpath(*relative.split("/")).resolve(strict=True)
+        if candidate == root or root not in candidate.parents or not candidate.is_file():
+            return None
+        return candidate
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _plain_view_value(value):
+    """Keep HTML-shaped input as plain text in React JSON view models."""
+    if isinstance(value, str):
+        value = re.sub(r"<(?=[A-Za-z/])", "‹", value)
+        return re.sub(r"datetime\s*=", "date time=", value, flags=re.IGNORECASE)
+    if isinstance(value, list):
+        return [_plain_view_value(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _plain_view_value(item) for key, item in value.items()}
+    return value
 
 
 class _BoundedReader:
@@ -72,6 +227,20 @@ class _BoundedReader:
         return chunk
 
 
+def _application_detail_response(snapshot, key, from_href):
+    detail = dashboard.build_application_detail_view_model(
+        snapshot, key, from_href)
+    if detail is None:
+        return 404, {"status": "unavailable", "code": "application_not_found"}
+    if detail == "ambiguous":
+        return 409, {"status": "unavailable", "code": "application_ambiguous"}
+    return 200, detail
+
+
+def _run_detail_response(snapshot, key):
+    return 200, dashboard.build_run_detail_view_model(snapshot, key)
+
+
 class DashboardHTTPServer(ThreadingHTTPServer):
     """Threaded stdlib server that refuses any non-loopback bind address."""
 
@@ -88,6 +257,9 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         if not isinstance(server_address, tuple) or server_address[0] != HOST:
             raise ValueError("dashboard server must bind to 127.0.0.1")
         self.db_path = db_path
+        self.view_cache = {}
+        self.view_cache_snapshot_id = None
+        self.view_cache_lock = threading.Lock()
         super().__init__(server_address, handler_class)
         if self.server_address[0] != HOST:
             self.server_close()
@@ -110,26 +282,70 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def log_request(self, *_args, **_kwargs):
         return
 
-    def _write_response(self, status, content_type, body, headers=()):
+    def _write_response(self, status, content_type, body, headers=(),
+                        security_headers=None):
         self.close_connection = True
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Connection", "close")
-        for name, value in SECURITY_HEADERS:
-            self.send_header(name, value)
-        for name, value in headers:
+        response_headers = dict(
+            SECURITY_HEADERS if security_headers is None else security_headers)
+        response_headers.update(dict(headers))
+        for name, value in response_headers.items():
             self.send_header(name, value)
         self.end_headers()
         if getattr(self, "command", "GET") != "HEAD":
             self.wfile.write(body)
+
+    def _serve_web_request(self, kind, relative):
+        file_name = "index.html" if kind == "index" else relative
+        path = _bundle_file(file_name)
+        if path is None:
+            if kind == "index":
+                body = ("<!doctype html><html lang='en'><meta charset='utf-8'>"
+                        "<title>Today unavailable</title><p>Today is temporarily unavailable.</p>"
+                        "</html>").encode("utf-8")
+                self._write_response(
+                    503, "text/html; charset=utf-8", body,
+                    security_headers=SPA_SECURITY_HEADERS)
+            else:
+                self._write_response(
+                    404, "text/plain; charset=utf-8", b"not found\n",
+                    security_headers=SPA_SECURITY_HEADERS)
+            return
+        try:
+            body = path.read_bytes()
+        except OSError:
+            self._write_response(
+                404, "text/plain; charset=utf-8", b"not found\n",
+                security_headers=SPA_SECURITY_HEADERS)
+            return
+        mime, _encoding = mimetypes.guess_type(str(path))
+        mime = mime or "application/octet-stream"
+        if mime.startswith("text/") or mime in (
+                "application/javascript", "application/json", "image/svg+xml"):
+            mime += "; charset=utf-8"
+        headers = ()
+        if (kind == "asset" and re.search(
+                r"-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$", path.name)):
+            headers = (("Cache-Control", "public, max-age=31536000, immutable"),)
+        else:
+            headers = (("Cache-Control", "no-store, max-age=0"),)
+        self._write_response(
+            200, mime, body, headers=headers,
+            security_headers=SPA_SECURITY_HEADERS)
 
     def send_error(self, code, message=None, explain=None):
         # Never reflect the request target or parser diagnostics.
         status = 405 if code == 501 else code
         if status == 405:
             text = b"method not allowed\n"
-            extra = (("Allow", "GET"),)
+            path = getattr(self, "path", "").partition("?")[0]
+            allow = ("GET, HEAD" if path == "/jobs"
+                     or path.startswith(("/jobs/", "/jobs/next/"))
+                     or path == "/jobs/next" else "GET")
+            extra = (("Allow", allow),)
         elif status == 414:
             text = b"request target too long\n"
             extra = ()
@@ -196,6 +412,76 @@ class DashboardHandler(BaseHTTPRequestHandler):
         body = dashboard._safe_json_response(value).encode("utf-8")
         self._write_response(status, "application/json; charset=utf-8", body)
 
+    def _send_view_json(self, status, value):
+        self._send_json(status, _plain_view_value(value))
+
+    def _send_cached_view_json(self, snapshot, route, query, builder):
+        snapshot_id = snapshot.get("snapshot_id")
+        if not isinstance(snapshot_id, str) or not snapshot_id:
+            snapshot_id = hashlib.sha256(
+                dashboard._safe_json_response(snapshot).encode("utf-8")).hexdigest()
+        normalized_query = dashboard._safe_json_response(
+            _plain_view_value(query))
+        cache_key = (snapshot_id, route, normalized_query)
+
+        with self.server.view_cache_lock:
+            if self.server.view_cache_snapshot_id != snapshot_id:
+                self.server.view_cache.clear()
+                self.server.view_cache_snapshot_id = snapshot_id
+            entry = self.server.view_cache.get(cache_key)
+
+        if entry is None:
+            result = builder()
+            if (isinstance(result, tuple) and len(result) == 2
+                    and type(result[0]) is int):
+                status, value = result
+            else:
+                status, value = 200, result
+            plain_value = _plain_view_value(value)
+            body = dashboard._safe_json_response(plain_value).encode("utf-8")
+            etag_digest = hashlib.sha256(
+                snapshot_id.encode("utf-8") + b"\0" + route.encode("utf-8")
+                + b"\0" + normalized_query.encode("utf-8") + b"\0" + body
+            ).hexdigest()
+            etag = '"{}"'.format(etag_digest)
+            modified = None
+            modified_value = snapshot.get("generated_at") or snapshot.get("as_of")
+            if isinstance(modified_value, str):
+                try:
+                    parsed = datetime.fromisoformat(
+                        modified_value.replace("Z", "+00:00"))
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=timezone.utc)
+                    modified = format_datetime(
+                        parsed.astimezone(timezone.utc), usegmt=True)
+                except ValueError:
+                    modified = None
+            entry = (status, body, etag, modified)
+            with self.server.view_cache_lock:
+                if self.server.view_cache_snapshot_id == snapshot_id:
+                    self.server.view_cache[cache_key] = entry
+                    while len(self.server.view_cache) > 128:
+                        self.server.view_cache.pop(next(iter(self.server.view_cache)))
+
+        status, body, etag, modified = entry
+        headers = {
+            "Cache-Control": "private, no-cache",
+            "ETag": etag,
+        }
+        if modified:
+            headers["Last-Modified"] = modified
+        candidates = [
+            candidate.strip()
+            for value in self.headers.get_all("If-None-Match", [])
+            for candidate in value.split(",")
+        ]
+        if "*" in candidates or etag in candidates or "W/" + etag in candidates:
+            self._write_response(
+                304, "application/json; charset=utf-8", b"", headers=headers)
+            return
+        self._write_response(
+            status, "application/json; charset=utf-8", body, headers=headers)
+
     def do_GET(self):
         target = self.path
         if not isinstance(target, str) or len(target) > MAX_REQUEST_LINE:
@@ -205,31 +491,116 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._write_response(404, "text/plain; charset=utf-8", b"not found\n")
             return
         path, separator, query = target.partition("?")
+        if path == "/jobs/next" or path.startswith("/jobs/next/"):
+            if ("%" in path
+                    or any(ord(char) < 32 or ord(char) == 127 for char in query)):
+                self._write_response(404, "text/plain; charset=utf-8", b"not found\n")
+                return
+            try:
+                query.encode("ascii")
+            except UnicodeEncodeError:
+                self._write_response(404, "text/plain; charset=utf-8", b"not found\n")
+                return
+            if not self._safe_get_only():
+                return
+            suffix = path[len("/jobs/next"):]
+            location = "/jobs" + suffix if suffix else "/jobs/"
+            if separator:
+                location += "?" + query
+            self._write_response(
+                302, "text/plain; charset=utf-8", b"",
+                headers=(("Location", location),))
+            return
         detail_match = re.fullmatch(r"/jobs/applications/([0-9a-f]{64})", path)
         run_detail_match = re.fullmatch(r"/jobs/runs/([0-9a-f]{64})", path)
+        web_path = REACT_JOBS_CUTOVER and (
+            path in ("/jobs", "/jobs/", "/jobs/home", "/jobs/home/",
+                     "/jobs/index.html")
+            or (path.startswith("/jobs/")
+                and not path.startswith("/jobs/api/")
+                and path != "/jobs/healthz"))
+        web_request = _classify_web_request(path) if web_path else None
+        spa_applications_path = path in ("/jobs/applications", "/jobs/applications/")
+        spa_analytics_path = path in ("/jobs/analytics", "/jobs/analytics/")
+        spa_runs_path = path in ("/jobs/runs", "/jobs/runs/")
+        spa_application_detail_match = re.fullmatch(
+            r"/jobs/applications/([0-9a-f]{64})/?", path)
+        spa_run_detail_match = re.fullmatch(
+            r"/jobs/runs/([0-9a-f]{64})", path)
+        applications_view_path = path == "/jobs/api/view/applications.json"
+        application_detail_view_path = path == "/jobs/api/view/application.json"
+        run_detail_view_path = path == "/jobs/api/view/run.json"
+        shell_view_path = path == "/jobs/api/view/shell.json"
+        analytics_view_path = path == "/jobs/api/view/analytics.json"
+        runs_view_path = path == "/jobs/api/view/runs.json"
         app_path = path in ("/jobs/applications", "/jobs/applications/")
         analytics_path = path in ("/jobs/analytics", "/jobs/analytics/")
         runs_path = path in ("/jobs/runs", "/jobs/runs/")
-        if "%" in path or (path not in ROUTES and not detail_match and not run_detail_match):
+        if (web_path and (web_request is None or
+                          (separator and not (spa_applications_path
+                                              or spa_analytics_path or spa_runs_path
+                                              or spa_application_detail_match
+                                              or spa_run_detail_match)))
+                or "%" in path
+                or (not web_path and path not in ROUTES
+                    and not detail_match and not run_detail_match)):
             self._write_response(404, "text/plain; charset=utf-8", b"not found\n")
             return
-        if separator and (not (app_path or analytics_path or runs_path) or detail_match or run_detail_match):
+        query_path_allowed = (app_path or analytics_path or runs_path
+                              or spa_applications_path or spa_analytics_path
+                              or spa_runs_path or spa_application_detail_match
+                              or applications_view_path or application_detail_view_path
+                              or shell_view_path or analytics_view_path or runs_view_path
+                              or run_detail_view_path)
+        allow_application_detail_query = (
+            REACT_JOBS_CUTOVER and spa_application_detail_match is not None)
+        if separator and (
+                not query_path_allowed
+                or (detail_match and not allow_application_detail_query)
+                or run_detail_match):
             self._write_response(404, "text/plain; charset=utf-8", b"not found\n")
             return
         query_state = None
-        if app_path or analytics_path:
+        application_detail_query = (None, None)
+        run_detail_query = None
+        shell_current_path = "/jobs/"
+        if (app_path or analytics_path or applications_view_path
+                or spa_applications_path or spa_analytics_path
+                or analytics_view_path):
             try:
                 query_state = explorer.parse_query(query if separator else "")
             except ValueError:
                 self._write_response(400, "text/plain; charset=utf-8", b"bad request\n")
                 return
-        elif runs_path:
+        elif application_detail_view_path:
+            try:
+                application_detail_query = _parse_application_detail_query(
+                    query if separator else "")
+            except ValueError:
+                self._write_response(400, "text/plain; charset=utf-8", b"bad request\n")
+                return
+        elif run_detail_view_path:
+            try:
+                run_detail_query = _parse_run_detail_query(query if separator else "")
+            except ValueError:
+                self._write_response(400, "text/plain; charset=utf-8", b"bad request\n")
+                return
+        elif shell_view_path:
+            try:
+                shell_current_path = _parse_shell_view_query(query if separator else "")
+            except ValueError:
+                self._write_response(400, "text/plain; charset=utf-8", b"bad request\n")
+                return
+        elif runs_path or spa_runs_path or runs_view_path:
             try:
                 query_state = dashboard.parse_runs_query(query if separator else "")
             except ValueError:
                 self._write_response(400, "text/plain; charset=utf-8", b"bad request\n")
                 return
         if not self._safe_get_only():
+            return
+        if web_request is not None:
+            self._serve_web_request(*web_request)
             return
         route = ("page:application-detail" if detail_match else
                  "page:run-detail" if run_detail_match else ROUTES[path])
@@ -243,6 +614,90 @@ class DashboardHandler(BaseHTTPRequestHandler):
             else:
                 self._send_json(503, {"status": "unavailable",
                                       "code": "snapshot_unavailable"})
+            return
+
+        if route == "view:today":
+            try:
+                self._send_cached_view_json(
+                    snapshot, route, {},
+                    lambda: dashboard.build_today_view_model(
+                        dashboard.build_snapshot_data(snapshot)))
+            except (ValueError, KeyError, TypeError, ZeroDivisionError):
+                self._send_json(503, {
+                    "status": "unavailable", "code": "today_view_unavailable"})
+            return
+        if route == "view:shell":
+            self._send_cached_view_json(
+                snapshot, route, {"path": shell_current_path},
+                lambda: dashboard.build_shell_view_model(
+                    snapshot.get("sources", {}), current_path=shell_current_path))
+            return
+        if route == "view:applications":
+            try:
+                self._send_cached_view_json(
+                    snapshot, route, query_state,
+                    lambda: dashboard.build_applications_view_model(
+                        snapshot, query_state))
+            except (ValueError, KeyError, TypeError, ZeroDivisionError):
+                self._send_json(503, {
+                    "status": "unavailable", "code": "applications_view_unavailable"})
+            return
+        if route == "view:application-detail":
+            key, from_href = application_detail_query
+            try:
+                self._send_cached_view_json(
+                    snapshot, route, {"key": key, "from": from_href},
+                    lambda: _application_detail_response(snapshot, key, from_href))
+            except (ValueError, KeyError, TypeError, ZeroDivisionError):
+                self._send_json(503, {
+                    "status": "unavailable", "code": "application_view_unavailable"})
+                return
+            return
+        if route == "view:run-detail":
+            try:
+                self._send_cached_view_json(
+                    snapshot, route, {"key": run_detail_query},
+                    lambda: _run_detail_response(snapshot, run_detail_query))
+            except (ValueError, KeyError, TypeError, ZeroDivisionError):
+                self._send_json(503, {
+                    "status": "unavailable", "code": "run_view_unavailable"})
+            return
+        if route == "view:analytics":
+            try:
+                self._send_cached_view_json(
+                    snapshot, route, query_state,
+                    lambda: dashboard.build_analytics_view_model(
+                        snapshot, query_state))
+            except (ValueError, KeyError, TypeError, ZeroDivisionError):
+                self._send_json(503, {
+                    "status": "unavailable", "code": "analytics_view_unavailable"})
+            return
+        if route == "view:tailoring":
+            try:
+                self._send_cached_view_json(
+                    snapshot, route, {},
+                    lambda: dashboard.build_tailoring_view_model(snapshot))
+            except (ValueError, KeyError, TypeError, ZeroDivisionError):
+                self._send_json(503, {
+                    "status": "unavailable", "code": "tailoring_view_unavailable"})
+            return
+        if route == "view:runs":
+            try:
+                self._send_cached_view_json(
+                    snapshot, route, query_state,
+                    lambda: dashboard.build_runs_view_model(snapshot, query_state))
+            except (ValueError, KeyError, TypeError, ZeroDivisionError):
+                self._send_json(503, {
+                    "status": "unavailable", "code": "runs_view_unavailable"})
+            return
+        if route == "view:system-health":
+            try:
+                self._send_cached_view_json(
+                    snapshot, route, {},
+                    lambda: dashboard.build_system_health_view_model(snapshot))
+            except (ValueError, KeyError, TypeError, ZeroDivisionError):
+                self._send_json(503, {
+                    "status": "unavailable", "code": "system_health_view_unavailable"})
             return
 
         if is_page:
@@ -316,6 +771,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                   "sources": states})
 
     def do_HEAD(self):
+        path = self.path.partition("?")[0]
+        if (path in ("/jobs/next", "/jobs/next/")
+                or path.startswith("/jobs/next/")
+                or (REACT_JOBS_CUTOVER and
+                    (path == "/jobs" or path.startswith("/jobs/")))
+                or path.startswith("/jobs/api/view/")):
+            self.command = "HEAD"
+            self.do_GET()
+            return
         self.send_error(405)
 
     def do_POST(self):

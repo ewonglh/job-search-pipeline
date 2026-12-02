@@ -67,6 +67,7 @@ review_state.json
 .openclaw/trajectory-exports/
 
 # Editor and OS noise
+node_modules/
 .venv/
 .DS_Store
 *.bak

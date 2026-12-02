@@ -9,10 +9,28 @@ LANE_SIZE = 10
 MAX_PAGE = 10000
 MAX_QUERY_LENGTH = 120
 SORTS = ("company", "role", "status", "source", "applied_date", "stage_since")
-STAGES = ("Found", "Tailored", "Applied", "Callback", "OA", "Interview",
-          "Accepted", "Rejected", "Unknown / unmatched")
-LANES = ("found", "tailored", "applied", "callback", "oa", "interview",
-         "accepted", "rejected", "unknown")
+STAGES = ("Applied", "Callback", "OA", "Interview", "Accepted", "Rejected",
+          "Found", "Tailored", "Queued", "In progress", "Failed", "Skipped",
+          "Outcome unverified")
+SPECIAL_STAGES = ("unknown_stage", "unmatched_queue_attempts")
+LANES = ("applied", "callback", "oa", "interview", "accepted", "rejected",
+         "found", "tailored", "queued", "in_progress", "failed", "skipped",
+         "outcome_unverified", "unknown", "unmatched_queue_attempts")
+
+
+def _normalise_stage(value):
+    """Return a canonical stage filter, preserving older bookmark values."""
+    normalised = re.sub(r"[\s_-]+", " ", value.strip()).casefold()
+    if normalised in ("all", "unknown", "unknown / unmatched"):
+        return "all"
+    if normalised == "unknown stage":
+        return SPECIAL_STAGES[0]
+    if normalised == "unmatched queue attempts":
+        return SPECIAL_STAGES[1]
+    for stage in STAGES:
+        if normalised == re.sub(r"[\s_-]+", " ", stage).casefold():
+            return stage
+    return None
 
 
 def parse_query(query):
@@ -36,8 +54,8 @@ def parse_query(query):
     q = values.get("q", "")
     if len(q) > MAX_QUERY_LENGTH or any(ord(ch) < 32 or ord(ch) == 127 for ch in q):
         raise ValueError("invalid search query")
-    stage = values.get("stage", "all")
-    if stage not in ("all",) + STAGES:
+    stage = _normalise_stage(values.get("stage", "all"))
+    if stage is None:
         raise ValueError("invalid stage")
     sort = values.get("sort", "applied_date")
     if sort not in SORTS:
@@ -122,10 +140,24 @@ def opaque_key(application_id):
     return hashlib.sha256(application_id.encode("utf-8")).hexdigest()
 
 
+def matches_stage(row, stage):
+    """Match a view row to one server-owned stage filter value."""
+    is_attempt = bool(row.get("attempt_summary"))
+    if stage == "all":
+        return True
+    if stage == "unmatched_queue_attempts":
+        return is_attempt
+    if is_attempt:
+        return False
+    if stage == "unknown_stage":
+        return row.get("status") not in STAGES
+    return row.get("status") == stage
+
+
 def filtered_rows(rows, state):
     query = state["q"].casefold()
     result = [row for row in rows
-              if (state["stage"] == "all" or row.get("status") == state["stage"])
+              if matches_stage(row, state["stage"])
               and (not query or query in " ".join(str(row.get(field) or "")
                                                    for field in ("company", "role", "source", "status")).casefold())]
     field = state["sort"]
