@@ -477,6 +477,42 @@ def test_provenance_preflight_and_cap():
         assert refs == "", refs
 
 
+def test_merged_pr_index_tolerates_legacy_and_multi_link_bodies():
+    def merged(number, branch, body):
+        return {"number": number, "headRefName": branch, "body": body}
+
+    prs = [
+        # Legacy merged PR with no posting link anywhere: skipped, not fatal.
+        merged(4, "app/legacy-four", "Pre-convention body with no URL."),
+        # Posting link plus a second portal URL mentioned in prose: both indexed.
+        merged(436, "app/multi-link",
+               "Apply: https://example.invalid/jobs/role-a\n"
+               "Portal: https://example.invalid/portal/role-a\n"),
+        # Single-link PR still indexed normally.
+        merged(500, "app/single-link", "Posting: https://example.invalid/jobs/role-b"),
+        # Non-app branches are ignored entirely.
+        merged(501, "feat/unrelated", "no identity needed here"),
+    ]
+    with mock.patch.object(am, "gh_json", return_value=prs):
+        index = am.load_merged_pr_index()
+    assert index == {
+        "https://example.invalid/jobs/role-a": 436,
+        "https://example.invalid/portal/role-a": 436,
+        "https://example.invalid/jobs/role-b": 500,
+    }, index
+
+    # A distinct earlier PR owning one of those links is still a real conflict.
+    conflict = prs + [merged(600, "app/conflict",
+                             "Posting: https://example.invalid/jobs/role-a")]
+    with mock.patch.object(am, "gh_json", return_value=conflict):
+        try:
+            am.load_merged_pr_index()
+        except ValueError as exc:
+            assert "duplicate posting" in str(exc), exc
+        else:
+            raise AssertionError("duplicate posting conflict was not raised")
+
+
 test_main_reports_ready_without_merge()
 test_invalid_freshness_config_blocks_even_without_candidates()
 test_same_head_requisition_change_requires_revalidation()
@@ -485,4 +521,5 @@ test_duplicate_verified_requisition_across_routes()
 test_strict_skip_input()
 test_duplicate_review_json_is_rejected()
 test_provenance_preflight_and_cap()
+test_merged_pr_index_tolerates_legacy_and_multi_link_bodies()
 print("test_automerge: readiness, fail-closed inputs, and owner authority passed")
