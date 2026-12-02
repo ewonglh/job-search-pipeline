@@ -1,25 +1,41 @@
 #!/usr/bin/env python3
 """Loopback server route, bounds, privacy, and restart smoke tests."""
 import http.client
+import copy
 import json
 import os
+import re
 import socket
 import tempfile
 import threading
 import time
 from urllib.error import HTTPError
-from urllib.request import urlopen
+from urllib.parse import urlencode
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 from unittest import mock
 
 import dashboard_server as server_module
+import dashboard_charts
 import projection
 from test_dashboard_views import synthetic_snapshot
 from test_application_explorer import many_snapshot
 
 
-def start_server(port=0, db_path=None):
-    server = server_module.DashboardHTTPServer(
-        (server_module.HOST, port), server_module.DashboardHandler, db_path=db_path)
+def start_server(port=0, db_path=None, cutover=None):
+    cutover_patch = None
+    if cutover is not None:
+        cutover_patch = mock.patch.object(
+            server_module, "REACT_JOBS_CUTOVER", cutover)
+        cutover_patch.start()
+    try:
+        server = server_module.DashboardHTTPServer(
+            (server_module.HOST, port), server_module.DashboardHandler,
+            db_path=db_path)
+    except BaseException:
+        if cutover_patch is not None:
+            cutover_patch.stop()
+        raise
+    server.cutover_patch = cutover_patch
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
     thread.daemon = True
     thread.start()
@@ -27,15 +43,32 @@ def start_server(port=0, db_path=None):
 
 
 def stop_server(server, thread):
-    server.shutdown()
-    server.server_close()
-    thread.join(timeout=3)
-    assert not thread.is_alive(), "server thread did not stop"
-
-
-def request(url, method="GET"):
     try:
-        with urlopen(url, timeout=3) as response:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+        assert not thread.is_alive(), "server thread did not stop"
+    finally:
+        if server.cutover_patch is not None:
+            server.cutover_patch.stop()
+
+
+def request(url, method="GET", headers=None):
+    try:
+        with urlopen(Request(url, method=method, headers=headers or {}), timeout=3) as response:
+            return response.status, response.headers, response.read()
+    except HTTPError as exc:
+        return exc.code, exc.headers, exc.read()
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def request_without_redirect(url):
+    try:
+        with build_opener(_NoRedirect).open(Request(url), timeout=3) as response:
             return response.status, response.headers, response.read()
     except HTTPError as exc:
         return exc.code, exc.headers, exc.read()
@@ -53,7 +86,7 @@ def raw_request(port, data):
 def test_only_exact_routes_and_methods_are_available():
     snapshot = synthetic_snapshot()
     with mock.patch.object(projection, "read_snapshot", return_value=snapshot):
-        server, thread = start_server()
+        server, thread = start_server(cutover=False)
         try:
             base = "http://{}:{}".format(server_module.HOST, server.server_address[1])
             for path in ("/", "/index.html", "/jobs", "/jobs/", "/jobs/home/"):
@@ -68,7 +101,7 @@ def test_only_exact_routes_and_methods_are_available():
                 ("/jobs/applications/", b"Acme &amp; Co", b"Daily submission goal"),
                 ("/jobs/analytics/", b"Eligible applications", b"Acme &amp; Co"),
                 ("/jobs/runs/", b"job-alpha", b"Acme &amp; Co"),
-                ("/jobs/tailoring/", b"First-pass acceptance", b"Acme &amp; Co"),
+                ("/jobs/tailoring/", b"Your review", b"Acme &amp; Co"),
                 ("/jobs/system-health/", b"Source health", b"Acme &amp; Co"),
             )
             for path, present, absent in page_routes:
@@ -78,7 +111,7 @@ def test_only_exact_routes_and_methods_are_available():
                 assert b"aria-current='page'" in body
             status, headers, body = request(
                 base + "/jobs/analytics/?period=custom&start=2026-11-01&end=2026-11-16")
-            assert status == 200 and b"Selected range: 2026-11-01 to 2026-11-16" in body
+            assert status == 200 and b"Selected dates: 1 Nov 2026 to 16 Nov 2026" in body
             assert b"method='get' action='/jobs/analytics/'" in body
             assert "form-action 'self'" in headers.get("Content-Security-Policy")
             status, _headers, body = request(base + "/jobs/analytics/?period=custom&start=bad")
@@ -197,7 +230,7 @@ def test_restart_smoke_on_same_ephemeral_loopback_port():
 def test_application_queries_and_opaque_detail_routes():
     snapshot = many_snapshot()
     with mock.patch.object(projection, "read_snapshot", return_value=snapshot):
-        server, thread = start_server()
+        server, thread = start_server(cutover=False)
         try:
             base = "http://{}:{}".format(server_module.HOST, server.server_address[1])
             status, headers, body = request(base + "/jobs/applications/?q=Company+269&stage=Rejected")
@@ -205,14 +238,16 @@ def test_application_queries_and_opaque_detail_routes():
             csp = headers.get("Content-Security-Policy")
             assert "form-action 'self'" in csp and "form-action 'none'" not in csp
             assert b"method='get'" in body
-            assert b"No next action recorded" not in body
+            assert b"No next step recorded" not in body
             status, _headers, body = request(base + "/jobs/applications/?page=999999")
             assert status == 400 and b"999999" not in body
             status, _headers, body = request(base + "/jobs/applications/?q=%3Cscript%3Ealert(1)%3C/script%3E")
-            assert status == 200 and b"<script>" not in body
+            assert status == 200
+            assert b"<script>alert(1)</script>" not in body
+            assert b"value='&lt;script&gt;alert(1)&lt;/script&gt;'" in body
             key = server_module.explorer.opaque_key("synthetic-application-269")
             status, headers, body = request(base + "/jobs/applications/" + key)
-            assert status == 200 and b"Company 269" in body
+            assert status == 200 and b"<h1 id=\'page-heading\'>Company 269</h1>" in body
             assert headers.get("Referrer-Policy") == "no-referrer"
             assert b"synthetic-application-269" not in body
             status, _headers, _body = request(base + "/jobs/applications/" + "f" * 64)
@@ -223,10 +258,216 @@ def test_application_queries_and_opaque_detail_routes():
             stop_server(server, thread)
 
 
+def test_react_bundle_and_view_routes_are_read_only_and_csp_restricted():
+    snapshot = synthetic_snapshot()
+    with tempfile.TemporaryDirectory() as bundle:
+        assets = os.path.join(bundle, "assets")
+        os.makedirs(assets)
+        with open(os.path.join(bundle, "index.html"), "w", encoding="utf-8") as handle:
+            handle.write('<!doctype html><link rel="stylesheet" href="/jobs/assets/app-abcdef1234.css">')
+        with open(os.path.join(assets, "app-abcdef1234.css"), "w", encoding="utf-8") as handle:
+            handle.write("body{color:#000}")
+        with mock.patch.object(projection, "read_snapshot", return_value=snapshot), \
+                mock.patch.object(server_module, "WEB_ROOT", bundle):
+            server, thread = start_server(cutover=True)
+            try:
+                base = "http://{}:{}".format(
+                    server_module.HOST, server.server_address[1])
+                status, headers, body = request(base + "/jobs/")
+                assert status == 200 and b"/jobs/assets/app-abcdef1234.css" in body
+                assert headers.get("Content-Security-Policy") == server_module.SPA_CSP
+                assert headers.get("Cache-Control") == "no-store, max-age=0"
+                status, _headers, _body = request(
+                    base + "/jobs/applications/")
+                assert status == 200
+                status, headers, body = request(
+                    base + "/jobs/assets/app-abcdef1234.css")
+                assert status == 200 and body == b"body{color:#000}"
+                assert headers.get("Content-Type").startswith("text/css")
+                assert headers.get("Cache-Control") == (
+                    "public, max-age=31536000, immutable")
+
+                status, _headers, body = request(
+                    base + "/jobs/api/view/today.json")
+                today = json.loads(body)
+                assert status == 200 and today["title"] == "Today"
+                assert today["stats"]["queue"]["state"] == "stale"
+                assert today["stats"]["queue"]["value_state"] == "stale"
+                first_etag = _headers.get("ETag")
+                assert first_etag and _headers.get("Last-Modified")
+                assert _headers.get("Cache-Control") == "private, no-cache"
+                status, conditional_headers, body = request(
+                    base + "/jobs/api/view/today.json",
+                    headers={"If-None-Match": first_etag})
+                assert status == 304 and body == b""
+                assert conditional_headers.get("ETag") == first_etag
+                status, _headers, body = request(
+                    base + "/jobs/api/view/shell.json")
+                shell = json.loads(body)
+                assert status == 200 and shell["navigation"]["items"][0]["current"]
+                status, _headers, body = request(base + "/jobs/api/view/shell.json?" +
+                    urlencode({"path": "/jobs/applications/"}))
+                shell = json.loads(body)
+                assert status == 200
+                assert shell["navigation"]["items"][1]["current"]
+
+                list_query = urlencode({"q": "Acme", "stage": "Interview",
+                                        "sort": "company", "dir": "asc",
+                                        "page": "1", "view": "board"})
+                status, _headers, body = request(
+                    base + "/jobs/api/view/applications.json?" + list_query)
+                listing = json.loads(body)
+                assert status == 200 and listing["title"] == "Applications"
+                assert listing["total"] == len(listing["rows"])
+                assert listing["filters"]["sort"] == "company"
+                assert listing["filters"]["stage_value"] == "Interview"
+                assert listing["view"] == "board"
+                assert listing["filters"]["company_sort_aria"] == "ascending"
+                assert listing["rows"][0]["href"].startswith(
+                    "/jobs/applications/")
+                for invalid in ("page=0", "sort=__import__", "dir=sideways",
+                                "view=cards", "q=a&q=b"):
+                    status, _headers, _body = request(
+                        base + "/jobs/api/view/applications.json?" + invalid)
+                    assert status == 400, invalid
+
+                detail_key = server_module.explorer.opaque_key("app-alpha")
+                detail_query = urlencode({
+                    "key": detail_key,
+                    "from": "/jobs/applications/?q=Acme&sort=company&dir=asc&page=2&view=table",
+                })
+                status, _headers, body = request(
+                    base + "/jobs/api/view/application.json?" + detail_query)
+                detail = json.loads(body)
+                assert status == 200 and detail["company"] == "Acme & Co"
+                assert "q=Acme" in detail["back_href"]
+                assert "page=2" in detail["back_href"]
+                status, _headers, _body = request(
+                    base + "/jobs/api/view/application.json?key=bad")
+                assert status == 400
+                status, _headers, _body = request(
+                    base + "/jobs/api/view/applications.json?page=0")
+                assert status == 400
+                status, _headers, _body = request(
+                    base + "/jobs/applications/" + detail_key + "/" +
+                    "?from=%2Fjobs%2Fapplications%2F%3Fq%3DAcme")
+                assert status == 200
+                status, _headers, _body = request(
+                    base + "/jobs/applications/?view=board&q=Acme&stage=Rejected")
+                assert status == 200
+                run_key = server_module.dashboard.run_detail_key(
+                    snapshot["facts"]["traces"]["runs"][0])
+                status, headers, _body = request(
+                    base + "/jobs/runs/" + run_key + "/")
+                assert status == 200
+                assert headers.get("Content-Security-Policy") == server_module.SPA_CSP
+
+                status, _headers, body = request(
+                    base + "/jobs/api/view/today.json", method="HEAD")
+                assert status == 200 and body == b""
+                status, headers, _body = request(
+                    base + "/jobs/api/view/today.json", method="POST")
+                assert status == 405 and headers.get("Allow") == "GET, HEAD"
+                status, _headers, _body = request(base + "/jobs/unknown/")
+                assert status == 404
+                assert server_module._classify_web_request(
+                    "/jobs/assets/../index.html") is None
+                with tempfile.TemporaryDirectory() as outside:
+                    secret = os.path.join(outside, "secret.js")
+                    with open(secret, "w", encoding="utf-8") as handle:
+                        handle.write("outside")
+                    link = os.path.join(assets, "escape.js")
+                    try:
+                        os.symlink(secret, link)
+                    except OSError:
+                        pass
+                    else:
+                        assert server_module._bundle_file(
+                            "assets/escape.js") is None
+                status, headers, _body = request_without_redirect(
+                    base + "/jobs/next/analytics/?x=1")
+                assert status == 302 and headers.get("Location") == "/jobs/analytics/?x=1"
+                status, headers, _body = request_without_redirect(
+                    base + "/jobs/next/?view=board")
+                assert status == 302 and headers.get("Location") == "/jobs/?view=board"
+            finally:
+                stop_server(server, thread)
+
+
+def test_view_etag_and_memo_cache_follow_snapshot_identity_and_normalized_query():
+    first_snapshot = synthetic_snapshot()
+    next_snapshot = copy.deepcopy(first_snapshot)
+    next_snapshot["snapshot_id"] = "b" * 64
+    next_snapshot["generated_at"] = "2026-11-17T00:00:00Z"
+    with mock.patch.object(
+            projection, "read_snapshot",
+            side_effect=[first_snapshot, first_snapshot, next_snapshot]):
+        server, thread = start_server()
+        try:
+            base = "http://{}:{}".format(
+                server_module.HOST, server.server_address[1])
+            with mock.patch.object(
+                    server_module.dashboard, "build_today_view_model",
+                    wraps=server_module.dashboard.build_today_view_model) as build_today:
+                first_status, first_headers, _body = request(
+                    base + "/jobs/api/view/today.json")
+                repeated_status, repeated_headers, _body = request(
+                    base + "/jobs/api/view/today.json")
+                changed_status, changed_headers, _body = request(
+                    base + "/jobs/api/view/today.json")
+                assert first_status == repeated_status == changed_status == 200
+                assert first_headers.get("ETag") == repeated_headers.get("ETag")
+                assert first_headers.get("ETag") != changed_headers.get("ETag")
+                assert first_headers.get("Last-Modified") != changed_headers.get(
+                    "Last-Modified")
+                assert build_today.call_count == 2
+        finally:
+            stop_server(server, thread)
+
+    snapshot = many_snapshot()
+    with mock.patch.object(projection, "read_snapshot", return_value=snapshot):
+        server, thread = start_server()
+        try:
+            base = "http://{}:{}".format(
+                server_module.HOST, server.server_address[1])
+            query_a = "q=Company+269&stage=Rejected&sort=company&dir=asc&view=table"
+            query_b = "view=table&dir=asc&sort=company&stage=Rejected&q=Company+269"
+            with mock.patch.object(
+                    server_module.dashboard, "build_applications_view_model",
+                    wraps=server_module.dashboard.build_applications_view_model) as build_list:
+                status_a, _headers, _body = request(
+                    base + "/jobs/api/view/applications.json?" + query_a)
+                status_b, _headers, _body = request(
+                    base + "/jobs/api/view/applications.json?" + query_b)
+                assert status_a == status_b == 200
+                assert build_list.call_count == 1
+        finally:
+            stop_server(server, thread)
+
+
+def test_missing_react_bundle_returns_503_and_switch_restores_classic_routes():
+    snapshot = synthetic_snapshot()
+    with tempfile.TemporaryDirectory() as empty_bundle:
+        with mock.patch.object(projection, "read_snapshot", return_value=snapshot), \
+                mock.patch.object(server_module, "WEB_ROOT", empty_bundle):
+            server, thread = start_server()
+            try:
+                base = "http://{}:{}".format(
+                    server_module.HOST, server.server_address[1])
+                status, headers, body = request(base + "/jobs/")
+                assert status == 503 and b"temporarily unavailable" in body
+                assert headers.get("Content-Security-Policy") == server_module.SPA_CSP
+                with mock.patch.object(server_module, "REACT_JOBS_CUTOVER", False):
+                    status, _headers, classic = request(base + "/jobs/")
+                assert status == 200 and b"Private jobs dashboard" in classic
+            finally:
+                stop_server(server, thread)
+
+
 def test_bounded_run_routes_and_sanitized_detail():
     snapshot = synthetic_snapshot()
     with mock.patch.object(projection, "read_snapshot", return_value=snapshot):
-        server, thread = start_server()
+        server, thread = start_server(cutover=False)
         try:
             base = "http://{}:{}".format(server_module.HOST, server.server_address[1])
             status, _headers, listing = request(base + "/jobs/runs/?page=1")
@@ -251,6 +492,99 @@ def test_bounded_run_routes_and_sanitized_detail():
             assert b"MAIL_BODY_CANARY" not in detail
             status, _headers, _body = request(base + "/jobs/runs/" + "f" * 64)
             assert status == 404
+        finally:
+            stop_server(server, thread)
+
+
+def test_every_react_view_json_endpoint_returns_plain_text_and_keeps_classic_parity():
+    snapshot = synthetic_snapshot()
+    detail_key = server_module.explorer.opaque_key("app-alpha")
+    custom = urlencode({"period": "custom", "start": "2026-11-16",
+                        "end": "2026-11-16"})
+    with mock.patch.object(projection, "read_snapshot", return_value=snapshot):
+        server, thread = start_server()
+        try:
+            base = "http://{}:{}".format(server_module.HOST, server.server_address[1])
+            paths = [
+                "/jobs/api/view/today.json",
+                "/jobs/api/view/shell.json?" + urlencode({"path": "/jobs/analytics/"}),
+                "/jobs/api/view/applications.json",
+                "/jobs/api/view/application.json?" + urlencode({"key": detail_key}),
+                "/jobs/api/view/analytics.json?" + custom,
+                "/jobs/api/view/tailoring.json",
+                "/jobs/api/view/runs.json?page=1",
+                "/jobs/api/view/run.json?" + urlencode({
+                    "key": server_module.dashboard.run_detail_key(
+                        snapshot["facts"]["traces"]["runs"][0])}),
+                "/jobs/api/view/system-health.json",
+            ]
+            payloads = []
+            for path in paths:
+                status, headers, body = request(base + path)
+                assert status == 200, (path, body[:200])
+                assert headers.get("Content-Type", "").startswith("application/json")
+                payload = json.loads(body)
+                payloads.append(payload)
+
+                def check_plain(value):
+                    if isinstance(value, str):
+                        assert not re.search(r"<[A-Za-z/]", value), (path, value)
+                        assert "datetime=" not in value.casefold(), (path, value)
+                    elif isinstance(value, dict):
+                        for child in value.values():
+                            check_plain(child)
+                    elif isinstance(value, list):
+                        for child in value:
+                            check_plain(child)
+
+                check_plain(payload)
+
+            shell = payloads[1]
+            assert shell["navigation"]["items"][2]["current"] is True
+            assert shell["navigation"]["items"][2]["href"] == "/jobs/analytics/"
+            analytics = payloads[4]
+            expected_state = server_module.explorer.parse_query(custom)
+            expected_report = dashboard_charts.build_report(
+                snapshot, expected_state["period"], expected_state["start"],
+                expected_state["end"])
+            assert analytics["activity"]["query"]["period"] == "custom"
+            expected_all_dates = dashboard_charts.build_report(
+                snapshot, "alltime")
+            assert analytics["status"]["overall_total"] == (
+                expected_all_dates["applications"]["canonical_count"])
+            assert analytics["activity"]["query"]["period"] == \
+                expected_report["period"]["name"]
+            assert analytics["why_counts_differ"]["label"] == "Why counts differ"
+            tailoring = payloads[5]
+            assert tailoring["comparison"]["available"] is False
+            assert tailoring["comparison"]["label"] == "Unavailable"
+            runs = payloads[6]
+            classic_runs = server_module.dashboard._ordered_runs(
+                snapshot["facts"]["traces"]["runs"])
+            assert runs["pagination"]["total"] == len(classic_runs)
+            assert runs["rows"][0]["run_id"] == classic_runs[0]["run_id"]
+            run_detail = payloads[7]
+            assert run_detail["state"] == "available"
+            assert "PRIVATE_TOOL_OUTPUT_CANARY" not in json.dumps(run_detail)
+            assert "OTP-123-CANARY" not in json.dumps(run_detail)
+            health = payloads[8]
+            assert health["rows"][0]["id"].startswith("source-")
+
+            for route in ("/jobs/analytics/?" + custom,
+                          "/jobs/runs/?page=1",
+                          "/jobs/tailoring/",
+                          "/jobs/system-health/#source-queue"):
+                status, _headers, _body = request(base + route.split("#", 1)[0])
+                assert status == 200, route
+            status, headers, _body = request_without_redirect(
+                base + "/jobs/next/analytics/?x=1")
+            assert status == 302 and headers.get("Location") == "/jobs/analytics/?x=1"
+            with mock.patch.object(server_module, "REACT_JOBS_CUTOVER", False):
+                status, _headers, classic = request(
+                    base + "/jobs/analytics/?" + custom)
+                assert status == 200 and b"Submission activity" in classic
+                status, _headers, classic = request(base + "/jobs/runs/?page=1")
+                assert status == 200 and b"job-alpha" in classic
         finally:
             stop_server(server, thread)
 
