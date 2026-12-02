@@ -390,6 +390,10 @@ def test_react_bundle_and_view_routes_are_read_only_and_csp_restricted():
                 status, headers, _body = request_without_redirect(
                     base + "/jobs/next/?view=board")
                 assert status == 302 and headers.get("Location") == "/jobs/?view=board"
+                for root in ("/", "/index.html", "/?x=1"):
+                    status, headers, body = request_without_redirect(base + root)
+                    assert status == 302 and headers.get("Location") == "/jobs/", root
+                    assert body == b""
             finally:
                 stop_server(server, thread)
 
