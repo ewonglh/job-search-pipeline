@@ -195,6 +195,7 @@ def load_merged_pr_index():
         raise ValueError("merged PR list may be truncated")
     idx = {}
     numbers = set()
+    merged_at = {}
     for pr in prs:
         if not isinstance(pr, dict):
             raise ValueError("merged PR list contains a malformed entry")
@@ -205,6 +206,7 @@ def load_merged_pr_index():
         if number < 1 or number in numbers:
             raise ValueError("merged PR list has ambiguous PR identities")
         numbers.add(number)
+        merged_at[number] = str(pr.get("mergedAt") or "")
         if not str(pr.get("headRefName") or "").startswith("app/"):
             continue
         body_links = set()
@@ -220,11 +222,18 @@ def load_merged_pr_index():
             continue
         # More than one non-GitHub link in a body (a posting plus a secondary
         # portal URL in prose) is still identifiable: index each distinct link
-        # to this PR. A link already owned by a different PR remains a real
-        # duplicate-posting conflict.
+        # to this PR. A link already owned by a different PR is a historical
+        # duplicate posting: report it and keep the earlier PR, rather than
+        # hard-blocking every merge on merged history the lane cannot change.
         for link in sorted(body_links):
             if link in idx and idx[link] != number:
-                raise ValueError("merged PR list contains a duplicate posting")
+                held = idx[link]
+                earlier = (number if merged_at.get(number, "") < merged_at.get(held, "")
+                           else held)
+                log("automerge: merged posting link shared by PRs #%d and #%d; keeping #%d"
+                    % (held, number, earlier))
+                idx[link] = earlier
+                continue
             idx[link] = number
     return idx
 
