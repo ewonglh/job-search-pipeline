@@ -56,7 +56,7 @@ def test_react_applications_view_model_matches_classic_rows_and_population():
     snapshot = many_snapshot()
     data = d.build_snapshot_data(snapshot)
     state = explorer.parse_query(
-        "q=Company+032&stage=Found&sort=company&dir=asc&page=1&view=table")
+        "q=Company+034&stage=Found&sort=company&dir=asc&page=1&view=table")
     classic_selected, selection_note = dashboard_charts.filter_applications(
         snapshot, data["applications"], state)
     classic_rows = explorer.filtered_rows(classic_selected, state)
@@ -106,7 +106,7 @@ def test_grouped_stage_options_count_and_filter_every_population():
     assert [option["label"] for option in filters["stage_groups"][0]["options"]] == [
         "Applied", "Callback", "OA", "Interview", "Accepted", "Rejected"]
     assert [option["label"] for option in filters["stage_groups"][1]["options"]] == [
-        "Found", "Tailored", "Queued", "In progress", "Failed", "Skipped"]
+        "Found", "Tailored", "Queued", "In progress", "Failed", "Blocked", "Skipped"]
     unresolved = filters["stage_groups"][2]["options"]
     assert [option["label"] for option in unresolved] == [
         "Outcome unverified", "Unknown stage", "Unmatched queue attempts"]
@@ -173,9 +173,10 @@ def test_first_render_and_independent_board_lanes_are_bounded():
     assert listing.count("Next page</a>") == 2
     state = explorer.parse_query("view=board&load_applied=20")
     board = d.render_snapshot_html(snapshot, data=data, page="applications", query_state=state)
-    assert len(re.findall(r"href='/jobs/applications/[0-9a-f]{64}'", board)) == 140
+    assert len(re.findall(r"href='/jobs/applications/[0-9a-f]{64}'", board)) == 150
     assert "No applications in this stage" not in board
-    assert "load_found=20" in board and "load_applied=30" in board
+    # 270 records over 14 stages leaves 20 in Applied, so it is fully loaded.
+    assert "load_found=20" in board and "load_applied=30" not in board
 
 
 def test_details_are_opaque_safe_and_never_choose_ambiguous_rows():

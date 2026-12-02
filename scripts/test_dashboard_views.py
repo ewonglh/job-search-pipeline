@@ -510,6 +510,7 @@ def test_application_stage_icon_mapping_is_distinct_and_explicit():
         "Accepted": "badge-check",
         "Rejected": "circle-x",
         "Failed": "triangle-alert",
+        "Blocked": "octagon-pause",
         "Skipped": "skip-forward",
         "Queued": "clock",
         "In progress": "loader-circle",
@@ -786,13 +787,13 @@ def test_react_applications_board_reconciles_lanes_and_keeps_unknown_stages():
     assert len(unknown) == 1
     assert any(row["status"] == "Legacy stage code" for row in unknown[0]["rows"])
     assert sum(lane["count"] for lane in model["board_lanes"]) == model["board_total"]
-    assert model["board_stage_count_label"] == "13 stages"
+    assert model["board_stage_count_label"] == "{} stages".format(len(model["board_lanes"]))
     assert model["count_label"] == "{} tracked application records".format(
         model["board_total"])
-    assert [lane["stage"] for lane in model["board_lanes"][:13]] == [
+    assert [lane["stage"] for lane in model["board_lanes"][:14]] == [
         "Applied", "Callback", "OA", "Interview", "Accepted", "Rejected",
-        "Found", "Tailored", "Queued", "In progress", "Failed", "Skipped",
-        "Outcome unverified",
+        "Found", "Tailored", "Queued", "In progress", "Failed", "Blocked",
+        "Skipped", "Outcome unverified",
     ]
     assert all(lane["icon"] == d._application_stage_icon(lane["stage"])
                for lane in model["board_lanes"])

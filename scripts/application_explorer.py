@@ -10,11 +10,11 @@ MAX_PAGE = 10000
 MAX_QUERY_LENGTH = 120
 SORTS = ("company", "role", "status", "source", "applied_date", "stage_since")
 STAGES = ("Applied", "Callback", "OA", "Interview", "Accepted", "Rejected",
-          "Found", "Tailored", "Queued", "In progress", "Failed", "Skipped",
-          "Outcome unverified")
+          "Found", "Tailored", "Queued", "In progress", "Failed", "Blocked",
+          "Skipped", "Outcome unverified")
 SPECIAL_STAGES = ("unknown_stage", "unmatched_queue_attempts")
 LANES = ("applied", "callback", "oa", "interview", "accepted", "rejected",
-         "found", "tailored", "queued", "in_progress", "failed", "skipped",
+         "found", "tailored", "queued", "in_progress", "failed", "blocked", "skipped",
          "outcome_unverified", "unknown", "unmatched_queue_attempts")
 
 
