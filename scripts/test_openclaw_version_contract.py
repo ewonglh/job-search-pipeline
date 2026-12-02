@@ -9,7 +9,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import openclaw_drain as drain
 import openclaw_ownership as ownership
-from openclaw_version import SUPPORTED_OPENCLAW_BUILDS
+from openclaw_version import SUPPORTED_OPENCLAW_BUILDS, parse_supported_build
 
 
 SUPPORTED = (
@@ -84,6 +84,19 @@ def test_version_command_execution_failure_keeps_each_entrypoints_error_contract
             assert str(exc) == "OpenClaw version check failed: OSError"
         else:
             raise AssertionError("ownership verifier accepted a failed version command")
+
+
+def test_parse_supported_build_returns_the_reviewed_pair_only():
+    assert parse_supported_build("OpenClaw 2026.10.1 (e178c39)") == ("2026.10.1", "e178c39")
+    assert parse_supported_build("OpenClaw 2026.11.8 (2d4ab29)") == ("2026.11.8", "2d4ab29")
+    for ending in ("\n", "\r\n"):
+        assert parse_supported_build("OpenClaw 2026.11.8 (2d4ab29)" + ending) == (
+            "2026.11.8", "2d4ab29")
+    assert parse_supported_build("OpenClaw 2026.11.8 (2d4ab29)") in {
+        tuple(line[len("OpenClaw "):-1].split(" (")) for line in SUPPORTED_OPENCLAW_BUILDS
+    }
+    for output in REJECTED + ("OpenClaw 2026.11.8 (2d4ab29)\r",):
+        assert parse_supported_build(output) is None, output
 
 
 TESTS = [value for name, value in sorted(globals().items())

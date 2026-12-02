@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Bounded, allowlisted import of OpenClaw cron runs and trajectory exports.
 
-This adapter is pinned to OpenClaw 2026.10.1 (e178c39). Collection is explicit;
-cached readers never run it. Trajectory bundles are parsed in place and only
-the small allowlisted projection is returned.
+This adapter accepts the reviewed OpenClaw builds listed in
+openclaw_version.py. Collection is explicit; cached readers never run it.
+Trajectory bundles are parsed in place and only the small allowlisted
+projection is returned.
 """
 import argparse
 import hashlib
@@ -16,9 +17,9 @@ import subprocess
 import time
 from datetime import datetime, timezone
 
+from openclaw_version import SUPPORTED_OPENCLAW_BUILDS, parse_supported_build
 
-NATIVE_VERSION = "2026.10.1"
-NATIVE_COMMIT = "e178c39"
+
 INTERRUPTED_ERROR = "cron: job interrupted by gateway restart"
 TRAJECTORY_SCHEMA = "openclaw-trajectory"
 TRAJECTORY_VERSION = 1
@@ -45,6 +46,9 @@ RUN_FIELDS = frozenset((
     "deliveryError", "deliverySuppressionReason", "failureNotificationDelivery",
     "delivery", "sessionId", "sessionKey", "runId", "runAtMs", "durationMs",
     "nextRunAtMs", "triggerFired", "model", "provider", "usage", "jobName",
+    # OpenClaw 2026.11.8 adds ISO renderings of the millisecond timestamps.
+    # They duplicate ts/runAtMs/nextRunAtMs and are not projected.
+    "tsIso", "runAtIso", "nextRunAtIso",
 ))
 PAGE_FIELDS = frozenset((
     "entries", "total", "offset", "limit", "hasMore", "nextOffset",
@@ -63,8 +67,6 @@ SENSITIVE_VALUE_RE = re.compile(
     r"(?i)(?:\b(?:password|passphrase|token|otp|verification code|security code)\s*[:=]|"
     r"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}|\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b)"
 )
-VERSION_RE = re.compile(r"\b(\d{4}\.\d+\.\d+)\b")
-COMMIT_RE = re.compile(r"\b([0-9a-f]{7,40})\b", re.IGNORECASE)
 
 
 class TraceError(Exception):
@@ -395,18 +397,14 @@ def _invoke(runner, argv, *, timeout=COMMAND_TIMEOUT_SECONDS):
     return result.stdout
 
 
-def _version_supported(stdout):
+def _supported_build(stdout):
+    """Return the observed reviewed ``(version, commit)`` pair, or ``None``."""
     if isinstance(stdout, bytes):
         try:
             stdout = stdout.decode("utf-8")
         except UnicodeDecodeError:
-            return False
-    if not isinstance(stdout, str):
-        return False
-    version = VERSION_RE.search(stdout)
-    commit = COMMIT_RE.search(stdout)
-    return bool(version and version.group(1) == NATIVE_VERSION
-                and commit and commit.group(1).lower().startswith(NATIVE_COMMIT))
+            return None
+    return parse_supported_build(stdout)
 
 
 def _read_page_pass(runner, *, binary, page_size, max_pages, deadline,
@@ -952,8 +950,10 @@ def collect_native(runner=None, *, trajectory_root=None, page_size=PAGE_SIZE_MAX
     try:
         version_text = _invoke(runner, [binary, "--version"],
                                timeout=min(COMMAND_TIMEOUT_SECONDS, timeout_seconds))
-        if not _version_supported(version_text):
+        native_build = _supported_build(version_text)
+        if native_build is None:
             raise TraceError("unsupported_version")
+        native_version, native_commit = native_build
         if time.monotonic() > deadline:
             raise TraceError("collection_timeout")
         first, first_pages, total, first_bytes, first_quarantined, first_redacted = _read_page_pass(
@@ -994,8 +994,8 @@ def collect_native(runner=None, *, trajectory_root=None, page_size=PAGE_SIZE_MAX
         coverage_reasons.sort()
         records = [{
             "kind": "collection",
-            "native_version": NATIVE_VERSION,
-            "native_commit": NATIVE_COMMIT,
+            "native_version": native_version,
+            "native_commit": native_commit,
             "native_total": total,
             "retention_limit": retention,
             "retained_run_count": len(retained_runs),
@@ -1079,7 +1079,9 @@ def sanitize_collection(value):
                 or collection["trajectory_warning_count"] > collection["trajectory_export_count"]
                 or collection["unjoined_tool_event_count"] > EVENT_TOTAL_COUNT_MAX):
             raise TraceError("source_invalid")
-        if collection.get("native_version") != NATIVE_VERSION or collection.get("native_commit") != NATIVE_COMMIT:
+        stored_build = "OpenClaw %s (%s)" % (collection.get("native_version"),
+                                             collection.get("native_commit"))
+        if stored_build not in SUPPORTED_OPENCLAW_BUILDS:
             raise TraceError("source_invalid")
         if collection.get("cursor_kind") != "cron_runs_offset":
             raise TraceError("source_invalid")
