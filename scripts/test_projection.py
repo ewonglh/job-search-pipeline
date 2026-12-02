@@ -475,6 +475,64 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
     assert legacy_fact["answers_hash"] == legacy_answers_hash
     assert full_legacy_snapshot["facts"]["applications"][0]["resume_hash"] is None
 
+    # An empty legacy submission date is "unknown", not a rejected source.
+    mixed_paths = _fixture(root / "mixed-legacy-dates", tracker=[{
+        "company": "Mixed Dates Co", "role": "Intern", "pr_number": 44,
+        "status": "Applied", "applied_date": "2026-11-16"}])
+    mixed_root = Path(mixed_paths["snapshot_root"])
+    (mixed_root / "manifests").mkdir()
+    mixed_pdf = b"%PDF-1.7\nsynthetic mixed-date artifact\n"
+    mixed_answers = b'{"availability":"synthetic autumn term"}\n'
+    mixed_pdf_hash = hashlib.sha256(mixed_pdf).hexdigest()
+    mixed_answers_hash = hashlib.sha256(mixed_answers).hexdigest()
+    (mixed_root / "pdf").mkdir()
+    (mixed_root / "answers").mkdir()
+    (mixed_root / "pdf" / (mixed_pdf_hash + ".pdf")).write_bytes(mixed_pdf)
+    (mixed_root / "answers" / (mixed_answers_hash + ".json")).write_bytes(mixed_answers)
+
+    def write_legacy_manifest(submitted_date, pr_number):
+        document = {
+            "schema_version": 1,
+            "captured_at": "2026-11-16T05:00:00Z",
+            "posting": {"id": "pr:{}".format(pr_number),
+                        "url": "https://jobs.example/role/{}".format(pr_number)},
+            "pr_number": pr_number,
+            "variant": "variants/legacy-synthetic",
+            "artifacts": {"resume_pdf": {"sha256": mixed_pdf_hash},
+                          "answers_json": {"sha256": mixed_answers_hash}},
+            "submitted_date": submitted_date,
+            "submission_recorded_at": "2026-11-16T05:05:00Z",
+            "confirmation_evidence": "Synthetic historical confirmation.",
+            "provenance": {"kind": "synthetic"},
+        }
+        encoded_manifest = json.dumps(document, sort_keys=True, ensure_ascii=False,
+                                      separators=(",", ":"))
+        manifest_digest = hashlib.sha256(encoded_manifest.encode("utf-8")).hexdigest()
+        (mixed_root / "manifests" / (manifest_digest + ".json")).write_text(
+            encoded_manifest, encoding="utf-8")
+        return manifest_digest
+
+    empty_date_id = write_legacy_manifest("", 44)
+    dated_id = write_legacy_manifest("2026-11-16", 45)
+    mixed_db = root / "mixed-legacy-db" / "index.sqlite3"
+    _collect(mixed_db, mixed_paths)
+    mixed_snapshot = projection.read_snapshot(str(mixed_db))
+    assert mixed_snapshot["sources"]["snapshots"]["error_code"] is None, \
+        mixed_snapshot["sources"]["snapshots"]
+    assert mixed_snapshot["sources"]["snapshots"]["record_count"] == 2
+    mixed_facts = {row["snapshot_id"]: row for row in
+                   mixed_snapshot["facts"]["legacy_snapshots"]}
+    assert set(mixed_facts) == {empty_date_id, dated_id}
+    assert mixed_facts[dated_id]["submitted_at"] == "2026-11-16"
+    # The empty date is read as unknown, so it never proves a submission date.
+    assert mixed_facts[empty_date_id]["submitted_at"] is None
+    assert mixed_facts[empty_date_id]["attempt_provenance"] == "unknown"
+    assert mixed_facts[empty_date_id]["recorded_at"] == "2026-11-16T05:05:00Z"
+    empty_date_submissions = [
+        row for row in mixed_snapshot["facts"]["confirmed_submissions"]
+        if row["submitted_at"] is None]
+    assert empty_date_submissions == []
+
     # Arbitrary query values never enter storage. Job IDs remain distinct.
     assert projection._safe_url("https://jobs.example/job?job_id=41#" + CANARY) == "https://jobs.example/job?job_id=41"
     assert projection._safe_url("https://jobs.example/job?job_id=41") != projection._safe_url("https://jobs.example/job?job_id=42")
