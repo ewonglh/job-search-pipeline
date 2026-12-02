@@ -389,6 +389,7 @@ describe('App loading and route data', () => {
     );
     await screen.findByRole('heading', { name: 'Applications', level: 1 });
     expect(window.location.pathname).toBe('/jobs/applications/');
+    expect(document.title).toBe('Applications | Jobs');
     expect(
       fetchMock.mock.calls.some(([input]) =>
         String(input).includes('/jobs/applications/'),
@@ -401,6 +402,7 @@ describe('App loading and route data', () => {
     });
     await screen.findByRole('heading', { name: 'Today', level: 1 });
     expect(window.location.pathname).toBe('/jobs/');
+    expect(document.title).toBe('Today | Jobs');
     await waitFor(() => {
       expect(
         fetchMock.mock.calls.some(([, init]) =>
