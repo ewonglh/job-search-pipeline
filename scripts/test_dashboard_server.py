@@ -405,7 +405,8 @@ def test_view_etag_and_memo_cache_follow_snapshot_identity_and_normalized_query(
     next_snapshot["generated_at"] = "2026-11-17T00:00:00Z"
     with mock.patch.object(
             projection, "read_snapshot",
-            side_effect=[first_snapshot, first_snapshot, next_snapshot]):
+            side_effect=[first_snapshot, first_snapshot, next_snapshot]), \
+            mock.patch.object(server_module, "_view_cache_bucket", return_value=1):
         server, thread = start_server()
         try:
             base = "http://{}:{}".format(
@@ -428,8 +429,29 @@ def test_view_etag_and_memo_cache_follow_snapshot_identity_and_normalized_query(
         finally:
             stop_server(server, thread)
 
+    # Ages are computed when the snapshot is read, so a new time bucket
+    # rebuilds the view even when the snapshot identity is unchanged.
+    with mock.patch.object(projection, "read_snapshot", return_value=first_snapshot), \
+            mock.patch.object(server_module, "_view_cache_bucket",
+                              side_effect=[1, 1, 2]):
+        server, thread = start_server()
+        try:
+            base = "http://{}:{}".format(
+                server_module.HOST, server.server_address[1])
+            with mock.patch.object(
+                    server_module.dashboard, "build_today_view_model",
+                    wraps=server_module.dashboard.build_today_view_model) as build_today:
+                for _ in range(3):
+                    status, _headers, _body = request(
+                        base + "/jobs/api/view/today.json")
+                    assert status == 200
+                assert build_today.call_count == 2
+        finally:
+            stop_server(server, thread)
+
     snapshot = many_snapshot()
-    with mock.patch.object(projection, "read_snapshot", return_value=snapshot):
+    with mock.patch.object(projection, "read_snapshot", return_value=snapshot), \
+            mock.patch.object(server_module, "_view_cache_bucket", return_value=1):
         server, thread = start_server()
         try:
             base = "http://{}:{}".format(

@@ -900,6 +900,19 @@ def test_react_reporting_models_keep_populations_unknowns_pairs_and_health_ancho
     assert runs["empty_label"] == "Run history is unverified."
     assert "0 runs" not in runs["empty_label"]
     assert runs["empty_href"] == "/jobs/system-health/#source-traces"
+    now = d.dt.datetime(2026, 12, 2, 13, 0, tzinfo=d.dt.timezone.utc)
+    traces_source = {"status": "stale", "error_code": "unsupported_version",
+                     "last_success_at": "2026-11-24T07:14:36Z",
+                     "quarantined_count": 3760, "age_seconds": None}
+    assert d._runs_unverified_label(traces_source, now) == (
+        "Run history is unverified: the installed OpenClaw version is not on the "
+        "collector's supported list. Last successful collection 8d ago; "
+        "3,760 records quarantined.")
+    assert d._runs_unverified_label({"error_code": "<new_code>"}, now) == (
+        "Run history is unverified.")
+    assert d._source_age_label(traces_source, now) == "Last success 8d ago"
+    assert d._source_age_label({"age_seconds": 780}, now) == "13m ago"
+    assert d._source_age_label({"age_seconds": None}, now) == "Age unknown"
 
     health = d.build_system_health_view_model(snapshot)
     assert health["rows"][0]["state"] == "unavailable"

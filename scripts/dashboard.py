@@ -1422,6 +1422,44 @@ def _age_seconds(value):
     return "{}d ago".format(seconds // 86400)
 
 
+def _seconds_since(value, now=None):
+    """Return whole seconds since an ISO timestamp, or None when it is unusable."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        moment = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=dt.timezone.utc)
+    now = now or dt.datetime.now(dt.timezone.utc)
+    return max(0, int((now - moment).total_seconds()))
+
+
+def _source_age_label(source, now=None):
+    """Prefer the observation age; fall back to the last successful collection."""
+    if _as_dict(source).get("age_seconds") is not None:
+        return _age_seconds(source.get("age_seconds"))
+    success = _seconds_since(_as_dict(source).get("last_success_at"), now)
+    if success is not None:
+        return "Last success " + _age_seconds(success)
+    return "Age unknown"
+
+
+SOURCE_ERROR_REASONS = {
+    "unsupported_version": "the installed OpenClaw version is not on the collector's supported list",
+    "source_missing": "its source file is missing",
+    "source_invalid": "its source data failed validation",
+    "source_unreadable": "its source file cannot be read",
+    "source_unavailable": "its source could not be read",
+    "collection_timeout": "collection timed out",
+    "collector_unavailable": "the collector returned no usable result",
+    "configuration_invalid": "the collector configuration is invalid",
+    "partial_coverage": "only part of the source was collected",
+    "observation_time_unknown": "the source has no observation time",
+}
+
+
 def _state(value):
     state = value if value in ("fresh", "stale", "unavailable") else "unknown"
     return state, state.capitalize()
@@ -3977,6 +4015,26 @@ def build_tailoring_view_model(snapshot):
     }
 
 
+def _runs_unverified_label(source, now=None):
+    """Say why run history is unverified, using only known source metadata."""
+    source = _as_dict(source)
+    reason = SOURCE_ERROR_REASONS.get(source.get("error_code"))
+    parts = ["Run history is unverified: {}.".format(reason) if reason
+             else "Run history is unverified."]
+    details = []
+    success = _seconds_since(source.get("last_success_at"), now)
+    if success is not None:
+        details.append("last successful collection " + _age_seconds(success))
+    quarantined = source.get("quarantined_count")
+    if type(quarantined) is int and quarantined > 0:
+        details.append("{:,} record{} quarantined".format(
+            quarantined, "" if quarantined == 1 else "s"))
+    if details:
+        detail_text = "; ".join(details)
+        parts.append(detail_text[0].upper() + detail_text[1:] + ".")
+    return " ".join(parts)
+
+
 def build_runs_view_model(snapshot, page=1):
     """Build prioritized run rows and classic-compatible pagination."""
     data = build_snapshot_data(snapshot)
@@ -4020,7 +4078,7 @@ def build_runs_view_model(snapshot, page=1):
                           and run.get("duration_ms") >= 0 else None,
         })
     if not all_runs:
-        empty = ("Run history is unverified." if incomplete
+        empty = (_runs_unverified_label(source) if incomplete
                  else "No run records were observed in this snapshot.")
     else:
         empty = None
@@ -4131,7 +4189,7 @@ def build_system_health_view_model(snapshot):
             priority[_state(_as_dict(pair[1]).get("status"))[0]], pair[0])):
         value = _as_dict(raw)
         state, state_label = _state(value.get("status"))
-        age = _age_seconds(value.get("age_seconds"))
+        age = _source_age_label(value)
         error = value.get("error_code")
         coverage = value.get("coverage_status")
         impact = impact_map.get(name)
