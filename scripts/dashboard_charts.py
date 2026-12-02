@@ -1,8 +1,17 @@
 """Cached analytics view data and exact chart-to-application selection."""
 from collections import Counter, defaultdict
+import datetime as dt
 
 import application_explorer
 import activity_analytics
+
+
+def _date_label(value):
+    try:
+        value = dt.date.fromisoformat(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return "{} {} {}".format(value.day, value.strftime("%b"), value.year)
 
 
 def build_report(snapshot, period="last12weeks", start=None, end=None):
@@ -115,19 +124,22 @@ def filter_applications(snapshot, rows, state):
                            for item in report.get("series", [])
                            if item.get("start", "") >= state["from"]
                            and item.get("end", "") <= state["to"])
-        count_label = "recorded activity days" if metric in ("initial_tailoring", "retailoring") else "applications"
-        note = "{}: {} observed across {} canonical applications (Asia/Singapore dates {} to {}).".format(
-            metric.replace("_", " ").capitalize(), observations, len(selected),
-            state["from"], state["to"])
+        unit = "recorded activity days" if metric in ("initial_tailoring", "retailoring") else "observations"
+        note = "{}: {} {} across {} tracked applications (Singapore dates {} to {}).".format(
+            metric.replace("_", " ").capitalize(), observations, unit, len(selected),
+            _date_label(state["from"]), _date_label(state["to"]))
     else:
         report = build_report(snapshot, state.get("period", "last12weeks"),
                               state.get("start"), state.get("end"))
         selected = set(population_application_ids(snapshot, report))
-        note = "Selected reporting population: {} canonical applications.".format(len(selected))
+        if report.get("period", {}).get("name") == "alltime":
+            note = "All time: {} tracked applications, including records without dates.".format(len(selected))
+        else:
+            note = "Selected range: {} tracked applications with dated evidence.".format(len(selected))
     if company:
         selected = {app_id for app_id in selected
                     if report.get("company_keys_by_application", {}).get(app_id) == company}
-        note += " Company key {}: {} matching applications.".format(company, len(selected))
+        note += " Selected company: {} matching applications.".format(len(selected))
     opaque = {application_explorer.opaque_key(app_id) for app_id in selected}
     result = [row for row in rows if row.get("application_key") in opaque]
     return result, note

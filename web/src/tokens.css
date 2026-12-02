@@ -1,0 +1,143 @@
+/*
+ * Single source of design tokens. Name a token for what it is for, not for how
+ * it looks or how big it is: `--surface` and `--code-block-gap`, never
+ * `--warm-grey` or `--space-28`. shadcn/ui and Tailwind read these through src/theme.css, so
+ * a value changed here changes every component.
+ */
+:root {
+  color-scheme: light;
+
+  /*
+   * Colour roles, Monokai Pro Light (Sun filter). Official values from monokai.pro as published in
+   * community ports; accent, danger and caution are darkened from the official
+   * purple, red and amber so text meets 4.5:1. The marker is the official amber.
+   */
+  --surface: #f8efe7;
+  --paper: #fdf7f3;
+  --ink: #2c232e;
+  --field-ink: FieldText;
+  --muted: #72696d;
+  --accent: #7058be;
+  --on-accent: #ffffff;
+  --line: #d2c9c4;
+  /* Edges that must be seen: a group's border, a divider between rows. 3:1. */
+  --line-strong: #8f8689;
+  --hover: #eee5de;
+  /* Highlighter yellow. Marks a chosen answer; use nowhere else. */
+  --marker: #b16803;
+
+  /* Feedback. Always pair with an icon and a label, never colour alone. */
+  --danger: #b94065;
+  --caution: #9e5d03;
+
+  /*
+   * Course banners. Blue and green are the Monokai colours no role uses;
+   * the third is the page's own ink, so no course borrows the action purple,
+   * the answer yellow, the wrong pink or the caution orange. The fourth is a
+   * warm taupe, a neutral that no role owns and that cannot be read as the
+   * action purple or the wrong pink.
+   */
+  --banner-1: #2271b2;
+  --banner-2: #23764f;
+  --banner-3: #2c232e;
+  --banner-4: #6b5a4e;
+  --on-banner: #ffffff;
+
+  --code-bg: #eee5de;
+  --code-gutter: #72696d;
+
+  /* Raised controls: a soft drop shadow plus a faint inner top highlight. */
+  --elevation-control:
+    0 1px 2px rgb(44 35 46 / 0.18), 0 4px 10px -2px rgb(44 35 46 / 0.16);
+  --elevation-control-pressed: 0 1px 1px rgb(44 35 46 / 0.2);
+  --elevation-popup:
+    0 2px 4px rgb(44 35 46 / 0.12), 0 12px 28px -6px rgb(44 35 46 / 0.28);
+
+  /* Question prompts are serif; the interface is sans; code is mono. */
+  --font-sans:
+    'Public Sans Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont,
+    sans-serif;
+  --font-serif:
+    'Source Serif 4 Variable', 'Iowan Old Style', 'Palatino Linotype', Georgia,
+    serif;
+  --font-mono: 'JetBrains Mono Variable', 'Cascadia Code', Consolas, monospace;
+  --font-date-control: monospace;
+  --font-specimen:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue',
+    'Noto Sans', Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
+    'Segoe UI Symbol', 'Noto Color Emoji';
+
+  /* Type scale. */
+  --text-body: 16px;
+  --text-detail: 0.8125rem;
+  --leading-body: 1.5;
+  --leading-code: 1.6;
+
+  --skip-link-inset: 1rem;
+  --skip-link-hidden-top: -5rem;
+  --skip-link-padding: 0.75rem 1rem;
+  --code-block-gap: 8px;
+  --code-block-padding: 12px;
+  --code-gutter-inline-padding: 8px;
+  --code-gutter-min-width: 2.5ch;
+  --figure-gap: 16px;
+  --figure-padding: 12px;
+  --figure-group-after: 24px;
+  --material-notice-gap: 12px;
+  --material-notice-measure: 46rem;
+  --material-notice-padding: 12px 16px;
+  --material-notice-compact-padding: 10px 12px;
+  --material-notice-after: 24px;
+  --material-notice-icon-offset: 2px;
+  --material-count-after: 16px;
+
+  /* Shape. */
+  --embedded-panel-radius: 4px;
+  --time-bar-radius: 2px;
+  --option-number-radius: 6px;
+  --tooltip-key-radius: 2px;
+  --tooltip-arrow-radius: 2px;
+  --tooltip-arrow-offset: 2px;
+  --rule: 1px solid var(--line);
+  --material-notice-rule: 4px solid var(--line);
+  --focus-ring: 2px solid var(--accent);
+  --focus-offset: 5px;
+}
+
+/*
+ * Monokai Pro (Classic filter). Same token names; components never branch.
+ * src/lib/theme.ts sets data-theme on <html>: the saved choice, else the
+ * operating-system setting.
+ */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --surface: #2d2a2e;
+  --paper: #221f22;
+  --ink: #fcfcfa;
+  --muted: #939293;
+  --accent: #ab9df2;
+  --on-accent: #2d2a2e;
+  --line: #5b595c;
+  --line-strong: #7c7a7d;
+  --hover: #403e41;
+  --marker: #ffd866;
+
+  --danger: #ff6188;
+  --caution: #fc9867;
+
+  --banner-1: #78dce8;
+  --banner-2: #a9dc76;
+  --banner-3: #c1c0c0;
+  --banner-4: #bfae9f;
+  --on-banner: #2d2a2e;
+
+  --code-bg: #221f22;
+  --code-gutter: #939293;
+
+  --elevation-control:
+    0 1px 2px rgb(0 0 0 / 0.5), 0 4px 10px -2px rgb(0 0 0 / 0.45);
+  --elevation-control-pressed: 0 1px 1px rgb(0 0 0 / 0.5);
+  --elevation-popup:
+    0 2px 4px rgb(0 0 0 / 0.4), 0 12px 28px -6px rgb(0 0 0 / 0.65);
+}
