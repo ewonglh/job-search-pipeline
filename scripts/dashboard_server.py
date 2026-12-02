@@ -6,6 +6,7 @@ import mimetypes
 import re
 import sys
 import threading
+import time
 from datetime import datetime, timezone
 from email.utils import format_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -69,6 +70,12 @@ SPA_SECURITY_HEADERS = tuple(
     for name, value in SECURITY_HEADERS)
 SPA_PAGES = {"applications", "analytics", "runs", "tailoring", "system-health"}
 REACT_JOBS_CUTOVER = True
+VIEW_CACHE_SECONDS = 60
+
+
+def _view_cache_bucket():
+    """Return the current view-cache time bucket."""
+    return int(time.time() // VIEW_CACHE_SECONDS)
 
 
 def _classify_web_request(path):
@@ -258,7 +265,7 @@ class DashboardHTTPServer(ThreadingHTTPServer):
             raise ValueError("dashboard server must bind to 127.0.0.1")
         self.db_path = db_path
         self.view_cache = {}
-        self.view_cache_snapshot_id = None
+        self.view_cache_generation = None
         self.view_cache_lock = threading.Lock()
         super().__init__(server_address, handler_class)
         if self.server_address[0] != HOST:
@@ -422,12 +429,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 dashboard._safe_json_response(snapshot).encode("utf-8")).hexdigest()
         normalized_query = dashboard._safe_json_response(
             _plain_view_value(query))
-        cache_key = (snapshot_id, route, normalized_query)
+        # Source ages and fresh/stale states are computed at read time, so a
+        # cached view is reused only within one time bucket.
+        generation = (snapshot_id, _view_cache_bucket())
+        cache_key = (generation, route, normalized_query)
 
         with self.server.view_cache_lock:
-            if self.server.view_cache_snapshot_id != snapshot_id:
+            if self.server.view_cache_generation != generation:
                 self.server.view_cache.clear()
-                self.server.view_cache_snapshot_id = snapshot_id
+                self.server.view_cache_generation = generation
             entry = self.server.view_cache.get(cache_key)
 
         if entry is None:
@@ -458,7 +468,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     modified = None
             entry = (status, body, etag, modified)
             with self.server.view_cache_lock:
-                if self.server.view_cache_snapshot_id == snapshot_id:
+                if self.server.view_cache_generation == generation:
                     self.server.view_cache[cache_key] = entry
                     while len(self.server.view_cache) > 128:
                         self.server.view_cache.pop(next(iter(self.server.view_cache)))

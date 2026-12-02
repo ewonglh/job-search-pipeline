@@ -421,6 +421,10 @@ export function App() {
   const isCurrentReady =
     state.status === 'ready' && state.routeKey === currentKey;
 
+  useEffect(() => {
+    document.title = `${pageLabel} | Jobs`;
+  }, [pageLabel]);
+
   const navigate = useCallback(
     (url: URL) => {
       if (!isDashboardPath(url.pathname)) return;
