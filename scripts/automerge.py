@@ -212,12 +212,20 @@ def load_merged_pr_index():
             link = normalize_url(match.group(0).rstrip(".,;"))
             if link and "github.com" not in urllib.parse.urlsplit(link).netloc:
                 body_links.add(link)
-        if len(body_links) != 1:
-            raise ValueError("merged app PR has missing or ambiguous posting identity")
-        link = next(iter(body_links))
-        if link in idx and idx[link] != number:
-            raise ValueError("merged PR list contains a duplicate posting")
-        idx[link] = number
+        # A merged PR with no resolvable body link is not proof of an invalid
+        # index: legacy bodies predate the posting-link convention, and enqueue's
+        # guards are the authoritative duplicate backstop. Skip it rather than
+        # blocking every merge on the whole index.
+        if not body_links:
+            continue
+        # More than one non-GitHub link in a body (a posting plus a secondary
+        # portal URL in prose) is still identifiable: index each distinct link
+        # to this PR. A link already owned by a different PR remains a real
+        # duplicate-posting conflict.
+        for link in sorted(body_links):
+            if link in idx and idx[link] != number:
+                raise ValueError("merged PR list contains a duplicate posting")
+            idx[link] = number
     return idx
 
 
