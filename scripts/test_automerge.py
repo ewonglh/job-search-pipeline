@@ -478,8 +478,9 @@ def test_provenance_preflight_and_cap():
 
 
 def test_merged_pr_index_tolerates_legacy_and_multi_link_bodies():
-    def merged(number, branch, body):
-        return {"number": number, "headRefName": branch, "body": body}
+    def merged(number, branch, body, merged_at="2026-10-01T00:00:00Z"):
+        return {"number": number, "headRefName": branch, "body": body,
+                "mergedAt": merged_at}
 
     prs = [
         # Legacy merged PR with no posting link anywhere: skipped, not fatal.
@@ -501,16 +502,17 @@ def test_merged_pr_index_tolerates_legacy_and_multi_link_bodies():
         "https://example.invalid/jobs/role-b": 500,
     }, index
 
-    # A distinct earlier PR owning one of those links is still a real conflict.
-    conflict = prs + [merged(600, "app/conflict",
-                             "Posting: https://example.invalid/jobs/role-a")]
-    with mock.patch.object(am, "gh_json", return_value=conflict):
-        try:
-            am.load_merged_pr_index()
-        except ValueError as exc:
-            assert "duplicate posting" in str(exc), exc
-        else:
-            raise AssertionError("duplicate posting conflict was not raised")
+    # A historical duplicate posting is reported, not fatal: the earlier merged
+    # PR keeps the link so the duplicate-family guard still sees it.
+    duplicate = prs + [merged(600, "app/conflict",
+                              "Posting: https://example.invalid/jobs/role-a",
+                              merged_at="2026-09-01T00:00:00Z")]
+    noise = io.StringIO()
+    with mock.patch.object(am, "gh_json", return_value=duplicate), \
+            contextlib.redirect_stderr(noise):
+        index = am.load_merged_pr_index()
+    assert index["https://example.invalid/jobs/role-a"] == 600, index
+    assert "shared by PRs #436 and #600" in noise.getvalue(), noise.getvalue()
 
 
 test_main_reports_ready_without_merge()
