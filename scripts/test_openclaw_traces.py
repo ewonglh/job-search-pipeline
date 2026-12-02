@@ -560,4 +560,18 @@ with tempfile.TemporaryDirectory(prefix="synthetic-openclaw-traces-") as temp:
         batch_size=1, trace_data=changed_data, **paths)
     assert resumed["published"] is True
 
+# OpenClaw 2026.11.8 run entries also carry ISO copies of their timestamps.
+iso_entry = _run("run-iso", "job-iso", "ok", ts=1763280000000,
+                 tsIso="2025-11-16T08:00:00.000Z", runAtIso="2025-11-16T07:59:59.000Z",
+                 nextRunAtIso="2025-11-16T08:30:00.000Z")
+iso_run = openclaw_traces._normalize_run(iso_entry)
+assert iso_run["job_id"] == "job-iso"
+assert not any(key.endswith("Iso") for key in iso_run)
+try:
+    openclaw_traces._normalize_run(dict(iso_entry, unknownField=1))
+except openclaw_traces.TraceError:
+    pass
+else:
+    raise AssertionError("an unknown run field must still fail closed")
+
 print("OpenClaw trace adapter synthetic checks passed")
