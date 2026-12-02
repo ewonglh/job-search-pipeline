@@ -46,6 +46,9 @@ RUN_FIELDS = frozenset((
     "deliveryError", "deliverySuppressionReason", "failureNotificationDelivery",
     "delivery", "sessionId", "sessionKey", "runId", "runAtMs", "durationMs",
     "nextRunAtMs", "triggerFired", "model", "provider", "usage", "jobName",
+    # OpenClaw 2026.11.8 adds ISO renderings of the millisecond timestamps.
+    # They duplicate ts/runAtMs/nextRunAtMs and are not projected.
+    "tsIso", "runAtIso", "nextRunAtIso",
 ))
 PAGE_FIELDS = frozenset((
     "entries", "total", "offset", "limit", "hasMore", "nextOffset",
