@@ -16,6 +16,7 @@ export type StatusIcon =
   | 'phone'
   | 'search'
   | 'send'
+  | 'octagon-pause'
   | 'skip-forward'
   | 'triangle-alert'
   | 'user-search'

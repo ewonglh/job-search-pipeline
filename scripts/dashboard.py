@@ -85,6 +85,7 @@ def _build_detail_status_labels():
         "submitted": ("Queue records submitted", "The queue records a submitted outcome for this attempt."),
         "failed": ("Failed", "The queue records a failed attempt; the tracked hiring stage may be unchanged."),
         "outcome_unknown": ("Outcome unverified", "An automated attempt started, but no confirmation was recorded, so it may or may not have been sent."),
+        "blocked": ("Blocked", "The attempt stopped at a form question or check that needs you; no submission is implied."),
         "skipped": ("Skipped", "The queue records this item as skipped; no submission is implied."),
     }
     for code in queue_contract.STATUSES:
@@ -95,6 +96,7 @@ def _build_detail_status_labels():
         "submitted": ("Attempt marked submitted", "The attempt state is marked submitted."),
         "outcome_unknown": queue_copy["outcome_unknown"],
         "failed": ("Attempt marked failed", "The attempt state is marked failed."),
+        "blocked": queue_copy["blocked"],
     }
     for code in projection.QUEUE_ENUMS.get("attempt_state", set()):
         labels[("attempt_state", code)] = attempt_copy[code]
@@ -1710,7 +1712,7 @@ def _application_card(app, compact=False):
 
 ANALYTICS_PREPARATION_ORDER = {
     "Found": 0, "Tailored": 1, "Queued": 2, "In progress": 3,
-    "Failed": 4, "Skipped": 5,
+    "Failed": 4, "Blocked": 5, "Skipped": 6,
 }
 ANALYTICS_HIRING_ORDER = {
     stage: index for index, stage in enumerate(
@@ -1718,13 +1720,13 @@ ANALYTICS_HIRING_ORDER = {
 }
 APPLICATION_BOARD_STAGE_ORDER = (
     "Applied", "Callback", "OA", "Interview", "Accepted", "Rejected",
-    "Found", "Tailored", "Queued", "In progress", "Failed", "Skipped",
+    "Found", "Tailored", "Queued", "In progress", "Failed", "Blocked", "Skipped",
     "Outcome unverified",
 )
 APPLICATION_STAGE_FILTER_GROUPS = (
     ("Hiring status", tuple((stage, stage) for stage in APPLICATION_BOARD_STAGE_ORDER[:6])),
     ("Preparation and automation", tuple(
-        (stage, stage) for stage in APPLICATION_BOARD_STAGE_ORDER[6:12])),
+        (stage, stage) for stage in APPLICATION_BOARD_STAGE_ORDER[6:13])),
     ("Unresolved", (
         ("Outcome unverified", "Outcome unverified"),
         ("unknown_stage", "Unknown stage"),
@@ -1732,7 +1734,7 @@ APPLICATION_STAGE_FILTER_GROUPS = (
     )),
 )
 _APPLICATION_QUEUE_BOARD_CODES = frozenset((
-    "queued", "in_progress", "failed", "skipped", "outcome_unknown",
+    "queued", "in_progress", "failed", "blocked", "skipped", "outcome_unknown",
 ))
 
 
@@ -3257,6 +3259,8 @@ def _application_stage_icon(status):
         return "circle-x"
     if value in ("failed", "stalled", "stalled_attempt"):
         return "triangle-alert"
+    if value == "blocked":
+        return "octagon-pause"
     if value == "skipped":
         return "skip-forward"
     if value in ("queued", "pending"):
@@ -3487,7 +3491,6 @@ def build_applications_view_model(snapshot, state):
         },
         "board_lanes": lanes,
         "board_stage_count_label": (
-            "13 stages" if state["stage"] == "all" else
             "1 result group" if state["stage"] == "unmatched_queue_attempts" else
             "{} stage{}".format(len(lanes), "" if len(lanes) == 1 else "s")),
         "board_navigation_label": "Application stage navigation",
