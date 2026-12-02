@@ -18,7 +18,7 @@ import type {
 const applicationKey = 'a'.repeat(64);
 
 const linkedRow: ApplicationListRow = {
-  company: 'Koru Systems',
+  company: 'Example Systems',
   role: 'Research Engineer',
   status: 'Applied',
   status_icon: 'check',
@@ -27,7 +27,7 @@ const linkedRow: ApplicationListRow = {
   recorded_label: '23 Nov 2026',
   recorded_aria_label: 'Recorded 23 Nov 2026',
   application_key: applicationKey,
-  href: `/jobs/applications/${applicationKey}?from=%2Fjobs%2Fnext%2Fapplications%2F%3Fq%3DKoru`,
+  href: `/jobs/applications/${applicationKey}?from=%2Fjobs%2Fnext%2Fapplications%2F%3Fq%3DExample`,
 };
 
 const unmatchedRow: ApplicationListRow = {
@@ -54,7 +54,7 @@ function listModel(): ApplicationListViewModel {
     selection_note: null,
     view: 'table',
     query: {
-      q: 'Koru',
+      q: 'Example',
       stage: 'Applied',
       sort: 'company',
       dir: 'asc',
@@ -64,7 +64,7 @@ function listModel(): ApplicationListViewModel {
     filters: {
       action: '/jobs/applications/',
       search_label: 'Search',
-      search_value: 'Koru',
+      search_value: 'Example',
       stage_label: 'Stage',
       stage_value: 'Applied',
       all_stages: {
@@ -116,15 +116,15 @@ function listModel(): ApplicationListViewModel {
       ],
       view_label: 'Application view',
       table_href:
-        '/jobs/applications/?q=Koru&stage=Applied&sort=company&dir=asc&page=1&view=table',
+        '/jobs/applications/?q=Example&stage=Applied&sort=company&dir=asc&page=1&view=table',
       board_href:
-        '/jobs/applications/?q=Koru&stage=Applied&sort=company&dir=asc&page=1&view=board',
+        '/jobs/applications/?q=Example&stage=Applied&sort=company&dir=asc&page=1&view=board',
       sort: 'company',
       direction: 'asc',
       company_sort_href:
-        '/jobs/applications/?q=Koru&stage=Applied&sort=company&dir=desc&page=1&view=table',
+        '/jobs/applications/?q=Example&stage=Applied&sort=company&dir=desc&page=1&view=table',
       role_sort_href:
-        '/jobs/applications/?q=Koru&stage=Applied&sort=role&dir=asc&page=1&view=table',
+        '/jobs/applications/?q=Example&stage=Applied&sort=role&dir=asc&page=1&view=table',
       company_sort_aria_label:
         'Company, sorted ascending. Activate to sort descending.',
       role_sort_aria_label: 'Sort by role ascending',
@@ -173,7 +173,7 @@ function listModel(): ApplicationListViewModel {
 
 function detailModel(): ApplicationDetailViewModel {
   return {
-    company: 'Koru Systems',
+    company: 'Example Systems',
     role: 'Research Engineer',
     status: 'Outcome unverified',
     status_meaning:
@@ -199,9 +199,9 @@ function detailModel(): ApplicationDetailViewModel {
     ],
     event_details: [],
     provenance: 'Tracked application record · source Company site',
-    title: 'Koru Systems',
+    title: 'Example Systems',
     back_href:
-      '/jobs/applications/?q=Koru&stage=Applied&sort=company&dir=asc&page=3&view=table',
+      '/jobs/applications/?q=Example&stage=Applied&sort=company&dir=asc&page=3&view=table',
   };
 }
 
@@ -212,7 +212,7 @@ describe('Applications page', () => {
     expect(form).toHaveAttribute('method', 'get');
     expect(form).toHaveAttribute('action', '/jobs/applications/');
     const values = new FormData(form as HTMLFormElement);
-    expect(values.get('q')).toBe('Koru');
+    expect(values.get('q')).toBe('Example');
     expect(values.get('stage')).toBe('Applied');
     expect(values.get('sort')).toBe('company');
     expect(values.get('dir')).toBe('asc');
@@ -220,7 +220,7 @@ describe('Applications page', () => {
       screen.getByRole('link', { name: 'Board' }).getAttribute('href')!,
       'https://local.test',
     );
-    expect(boardUrl.searchParams.get('q')).toBe('Koru');
+    expect(boardUrl.searchParams.get('q')).toBe('Example');
     expect(boardUrl.searchParams.get('stage')).toBe('Applied');
     expect(boardUrl.searchParams.get('sort')).toBe('company');
     expect(boardUrl.searchParams.get('view')).toBe('board');
@@ -263,7 +263,7 @@ describe('Applications page', () => {
     const submitted = new URL(form.action, 'http://example.test');
     submitted.search = params.toString();
     expect(submitted.pathname).toBe('/jobs/applications/');
-    expect(submitted.searchParams.get('q')).toBe('Koru');
+    expect(submitted.searchParams.get('q')).toBe('Example');
     expect(submitted.searchParams.get('stage')).toBe('Failed');
     expect(submitted.searchParams.get('view')).toBe('table');
     expect(submitted.searchParams.get('sort')).toBe('company');
@@ -296,7 +296,7 @@ describe('Applications page', () => {
     expect(
       screen.getByRole('list', { name: 'Applications' }),
     ).toBeInTheDocument();
-    expect(screen.getAllByText('Koru Systems')).toHaveLength(2);
+    expect(screen.getAllByText('Example Systems')).toHaveLength(2);
     const dates = document.querySelectorAll('time[datetime="2026-11-23"]');
     expect(dates).toHaveLength(2);
     for (const date of dates) expect(date).toHaveTextContent('23 Nov 2026');
@@ -360,7 +360,7 @@ describe('Applications page', () => {
     const lane = screen.getByRole('region', {
       name: 'Applied: 2 tracked application records',
     });
-    expect(within(lane).getByText('Koru Systems')).toBeInTheDocument();
+    expect(within(lane).getByText('Example Systems')).toBeInTheDocument();
     expect(within(lane).getByText('Research Engineer')).toBeInTheDocument();
     expect(screen.getByText('13 stages')).toBeInTheDocument();
     expect(screen.getByText('0')).toBeInTheDocument();
@@ -478,7 +478,7 @@ describe('Application detail page', () => {
     render(<ApplicationDetailPage detail={detailModel()} />);
     expect(screen.getByRole('link', { name: 'Applications' })).toHaveAttribute(
       'href',
-      '/jobs/applications/?q=Koru&stage=Applied&sort=company&dir=asc&page=3&view=table',
+      '/jobs/applications/?q=Example&stage=Applied&sort=company&dir=asc&page=3&view=table',
     );
   });
 
