@@ -34,7 +34,11 @@ than one authorized queue row per invocation.
 The runner and ownership verifier check `openclaw --version` before acting.
 Their shared gate accepts only the exact outputs `OpenClaw 2026.10.1 (e178c39)`
 and `OpenClaw 2026.11.8 (2d4ab29)`, with at most one terminal LF or CRLF.
-Surrounding whitespace and additional lines are rejected. The newer build has
+Surrounding whitespace and additional lines are rejected. The run-history
+collector uses the same shared list from `scripts/openclaw_version.py`; it
+records whichever of those builds it observed as provenance and validates
+stored provenance against that list, so collections from either build stay
+readable. The newer build has
 source-reviewed interface compatibility and passed the controlled acceptance
 check recorded below. A deployment must still verify its exact build, code and
 browser integration before enabling the application drain. The runner launches

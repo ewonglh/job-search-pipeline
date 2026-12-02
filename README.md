@@ -189,7 +189,10 @@ rather than storing private values or merging distinct posting identities.
 trace collection is separate: `python3 openclaw_traces.py collect --db
 "$JOBSEARCH_PROJECTION_DB"` reads the supported OpenClaw cron history and
 publishes only allowlisted run and tool metadata through the same projection.
-OpenClaw is version-gated to 2026.10.1 (`e178c39`). Optional trajectory bundles
+OpenClaw is version-gated to the builds listed in
+`scripts/openclaw_version.py`, currently `OpenClaw 2026.10.1 (e178c39)` and
+`OpenClaw 2026.11.8 (2d4ab29)`; the runner and this collector share that list.
+Optional trajectory bundles
 are read from `JOBSEARCH_OPENCLAW_TRAJECTORY_ROOT`; the importer keeps only tool
 IDs, names, timing and result categories. Raw prompts, tool arguments/output,
 run summaries and mail content are not stored. Application/artifact joins stay
