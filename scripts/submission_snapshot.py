@@ -364,6 +364,16 @@ def _legacy_timestamp(value):
     return True
 
 
+def _legacy_optional(manifest, key):
+    """Return a legacy optional field, reading the old writer's empty string as unknown."""
+    value = manifest.get(key)
+    return None if value == "" else value
+
+
+def _legacy_submission_date(manifest):
+    return _legacy_optional(manifest, "submitted_date")
+
+
 def _validate_legacy_manifest(root, manifest):
     if type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 1:
         raise SnapshotError("snapshot manifest schema is unsupported")
@@ -382,16 +392,16 @@ def _validate_legacy_manifest(root, manifest):
     if manifest.get("variant") is not None and not isinstance(manifest["variant"], str):
         raise SnapshotError("legacy snapshot variant is invalid")
 
-    submitted_date = manifest.get("submitted_date")
+    submitted_date = _legacy_submission_date(manifest)
     if submitted_date is not None:
         try:
             datetime.strptime(submitted_date, "%Y-%m-%d")
         except (TypeError, ValueError):
             raise SnapshotError("legacy snapshot submission date is invalid")
-    recorded_at = manifest.get("submission_recorded_at")
+    recorded_at = _legacy_optional(manifest, "submission_recorded_at")
     if recorded_at is not None and not _legacy_timestamp(recorded_at):
         raise SnapshotError("legacy snapshot record time is invalid")
-    evidence = manifest.get("confirmation_evidence")
+    evidence = _legacy_optional(manifest, "confirmation_evidence")
     if evidence is not None and not isinstance(evidence, str):
         raise SnapshotError("legacy snapshot confirmation evidence is invalid")
     if not isinstance(manifest.get("provenance"), dict):
@@ -491,9 +501,10 @@ def read_snapshot_manifest(snapshot_root, manifest_id):
 
     artifacts = manifest["artifacts"]
     posting = manifest["posting"]
-    submitted_at = manifest["submitted_date"]
-    confirmed = bool(submitted_at or manifest["submission_recorded_at"]
-                     or manifest["confirmation_evidence"])
+    submitted_at = _legacy_submission_date(manifest)
+    recorded_at = _legacy_optional(manifest, "submission_recorded_at")
+    confirmed = bool(submitted_at or recorded_at
+                     or _legacy_optional(manifest, "confirmation_evidence"))
     return {
         "snapshot_id": manifest_id,
         "snapshot_kind": "legacy",
@@ -502,7 +513,7 @@ def read_snapshot_manifest(snapshot_root, manifest_id):
         "attempt_provenance": "unknown",
         "artifact_provenance": "hash_verified",
         "captured_at": manifest["captured_at"],
-        "recorded_at": manifest["submission_recorded_at"],
+        "recorded_at": recorded_at,
         "submitted_at": submitted_at,
         "confirmation_status": "confirmed" if confirmed else "prepared",
         "resume_hash": artifacts["resume_pdf"]["sha256"],
