@@ -274,8 +274,10 @@ kinds, `--cron`, `--tz`).
 Trace collection is an explicit command. From `scripts/`, run
 `python3 openclaw_traces.py collect --db "$JOBSEARCH_PROJECTION_DB"` to page
 native cron history and publish its allowlisted fields through the shared
-projection. The adapter supports OpenClaw 2026.10.1 (`e178c39`) and stops with
-a source error for other versions or response shapes. It uses the canonical
+projection. The adapter accepts the builds listed in `scripts/openclaw_version.py`,
+currently `OpenClaw 2026.10.1 (e178c39)` and `OpenClaw 2026.11.8 (2d4ab29)`,
+the same shared list the queue runner uses. It stops with a source error for
+other versions or response shapes. It uses the canonical
 `openclaw cron runs --all --json --limit N --offset N` interface; unstable
 offset pages are read twice and compared before publication. The installed
 `projectCronRunHistoryPage` returns `entries`, `total`, `offset`, `limit`,

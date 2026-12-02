@@ -41,16 +41,18 @@ def _page(entries, offset, limit):
 
 
 class FakeRunner:
-    def __init__(self, entries, *, fail_offset=None, change_second_pass=False):
+    def __init__(self, entries, *, fail_offset=None, change_second_pass=False,
+                 version_line="OpenClaw 2026.10.1 (e178c39)\n"):
         self.entries = entries
         self.fail_offset = fail_offset
         self.change_second_pass = change_second_pass
+        self.version_line = version_line
         self.calls = []
 
     def __call__(self, argv, **kwargs):
         self.calls.append(list(argv))
         if argv == ["openclaw", "--version"]:
-            return SimpleNamespace(returncode=0, stdout="OpenClaw 2026.10.1 (e178c39)\n")
+            return SimpleNamespace(returncode=0, stdout=self.version_line)
         offset = int(argv[argv.index("--offset") + 1])
         limit = int(argv[argv.index("--limit") + 1])
         if self.fail_offset == offset and self.calls.count(argv) == 1:
@@ -390,6 +392,56 @@ with tempfile.TemporaryDirectory(prefix="synthetic-openclaw-traces-") as temp:
         page_size=1)
     assert unsupported["error_code"] == "unsupported_version"
 
+    # Every build on the shared reviewed list passes the collector gate, and
+    # the build actually observed becomes the stored provenance.
+    for version_line, expected in (
+        ("OpenClaw 2026.10.1 (e178c39)", ("2026.10.1", "e178c39")),
+        ("OpenClaw 2026.11.8 (2d4ab29)", ("2026.11.8", "2d4ab29")),
+    ):
+        for ending in ("", "\n", "\r\n"):
+            for text in (version_line + ending, (version_line + ending).encode("utf-8")):
+                accepted = openclaw_traces.collect_native(
+                    FakeRunner([success], version_line=text), page_size=5)
+                assert accepted["error_code"] is None, (text, accepted)
+                assert (accepted["records"][0]["native_version"],
+                        accepted["records"][0]["native_commit"]) == expected
+                assert openclaw_traces.sanitize_collection(accepted)["records"] is not None
+
+    for rejected in (
+        "OpenClaw 2026.12.0 (abcdef0)",
+        "OpenClaw 2026.11.8 (changed)",
+        "OpenClaw 2026.11.8",
+        "OpenClaw 2026.10.1 (e178c39)\nOpenClaw 2026.11.8 (2d4ab29)",
+        " OpenClaw 2026.11.8 (2d4ab29)",
+        "OpenClaw 2026.11.8 (2d4ab29) ",
+        "OpenClaw 2026.11.8 (2d4ab29)\n\n",
+        "OpenClaw 2026.11.8 (2d4ab29)\r",
+    ):
+        for candidate in (rejected, rejected.encode("utf-8")):
+            gated = openclaw_traces.collect_native(
+                FakeRunner([success], version_line=candidate), page_size=5)
+            assert gated["records"] is None, candidate
+            assert gated["error_code"] == "unsupported_version", candidate
+
+    # Stored provenance is validated against the same shared list, so a
+    # previously collected build stays readable after a newer one ships.
+    observed_268 = openclaw_traces.collect_native(
+        FakeRunner([success], version_line="OpenClaw 2026.11.8 (2d4ab29)\n"), page_size=5)
+    assert observed_268["records"][0]["native_version"] == "2026.11.8"
+    assert observed_268["records"][0]["native_commit"] == "2d4ab29"
+    stored = json.loads(json.dumps(observed_268))
+    for version, commit in (("2026.10.1", "e178c39"), ("2026.11.8", "2d4ab29")):
+        stored["records"][0]["native_version"] = version
+        stored["records"][0]["native_commit"] = commit
+        assert openclaw_traces.sanitize_collection(stored)["records"] is not None
+    for version, commit in (("2026.9.1", "e178c39"), ("2026.11.8", "e178c39"),
+                            (None, None), ("2026.11.8", "2d4ab29 ")):
+        stored["records"][0]["native_version"] = version
+        stored["records"][0]["native_commit"] = commit
+        rejected_store = openclaw_traces.sanitize_collection(stored)
+        assert rejected_store["records"] is None, (version, commit)
+        assert rejected_store["error_code"] == "source_invalid"
+
     def slow_version(argv, **kwargs):
         time.sleep(0.01)
         return SimpleNamespace(returncode=0, stdout="OpenClaw 2026.10.1 (e178c39)")
@@ -507,5 +559,19 @@ with tempfile.TemporaryDirectory(prefix="synthetic-openclaw-traces-") as temp:
         db_path=str(db_path), as_of="2026-11-16", now=NOW,
         batch_size=1, trace_data=changed_data, **paths)
     assert resumed["published"] is True
+
+# OpenClaw 2026.11.8 run entries also carry ISO copies of their timestamps.
+iso_entry = _run("run-iso", "job-iso", "ok", ts=1763280000000,
+                 tsIso="2025-11-16T08:00:00.000Z", runAtIso="2025-11-16T07:59:59.000Z",
+                 nextRunAtIso="2025-11-16T08:30:00.000Z")
+iso_run = openclaw_traces._normalize_run(iso_entry)
+assert iso_run["job_id"] == "job-iso"
+assert not any(key.endswith("Iso") for key in iso_run)
+try:
+    openclaw_traces._normalize_run(dict(iso_entry, unknownField=1))
+except openclaw_traces.TraceError:
+    pass
+else:
+    raise AssertionError("an unknown run field must still fail closed")
 
 print("OpenClaw trace adapter synthetic checks passed")
