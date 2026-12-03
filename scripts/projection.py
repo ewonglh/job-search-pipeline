@@ -1408,6 +1408,26 @@ def _input_paths(repo=None, tracker=None, queue=None, ledger=None, ingestion=Non
     return paths
 
 
+def _with_ledger_scan_time(ingestion, events):
+    """Use the ledger's scan time when the ingest cursors carry none.
+
+    The email ingester records each scan's time only in the evidence ledger's
+    coverage block; its per-scope cursors hold no timestamp.
+    """
+    if ingestion.get("records") is None or events.get("records") is None:
+        return ingestion
+    coverage = next((item.get("value", {}) for item in events["records"]
+                     if item.get("kind") == "coverage"), {})
+    scan = _timestamp(coverage.get("last_scan_at"))
+    if scan is None:
+        return ingestion
+    observed = ingestion.get("observed_at")
+    if observed is not None and (datetime.fromisoformat(observed.replace("Z", "+00:00"))
+                                 >= datetime.fromisoformat(scan.replace("Z", "+00:00"))):
+        return ingestion
+    return dict(ingestion, observed_at=scan)
+
+
 def _collect_inputs(paths, trace_data=None):
     inputs = {
         "tracker": _read_tracker(paths["tracker"]),
@@ -1421,6 +1441,7 @@ def _collect_inputs(paths, trace_data=None):
         "activities": _read_activities(paths["activities"]),
         "companies": _read_companies(paths["companies"]),
     }
+    inputs["ingestion"] = _with_ledger_scan_time(inputs["ingestion"], inputs["events"])
     if trace_data is not None:
         import openclaw_traces
         inputs["traces"] = openclaw_traces.sanitize_collection(trace_data)
