@@ -884,5 +884,28 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
     assert zero_health["intake"]["enqueue"]["latest"]["reasons"] == {"unknown": 1}
     assert "enqueue [unknown=1]" in pipeline_health.render_text(zero_health)
 
+    # The email ingester's scope cursors carry no scan time; the scan time is
+    # recorded only in the evidence ledger's coverage block.
+    cursor_paths = _fixture(root / "cursor-only-ingestion", events={
+        "schema": 1, "coverage": {"complete": True, "transport_complete": True,
+                                   "last_scan_at": "2026-11-16T05:45:00.123456+00:00"},
+        "events": []})
+    Path(cursor_paths["ingestion"]).write_text(json.dumps({"schema": 1, "scopes": {
+        "synthetic-scope": {"account": "synthetic", "folder": "INBOX", "mode": "initial",
+                            "uid": 7, "uidvalidity": "1"}}}), encoding="utf-8")
+    cursor_db = root / "cursor-only-ingestion-db" / "index.sqlite3"
+    _collect(cursor_db, cursor_paths)
+    cursor_sources = projection.read_snapshot(str(cursor_db))["sources"]
+    assert cursor_sources["ingestion"]["status"] == "fresh", cursor_sources["ingestion"]
+    assert cursor_sources["ingestion"]["error_code"] is None
+    assert cursor_sources["ingestion"]["observed_at"] == "2026-11-16T05:45:00.123456Z"
+    newer_scope = projection._with_ledger_scan_time(
+        {"records": [], "observed_at": "2026-11-16T05:50:00Z"},
+        {"records": [{"kind": "coverage", "value": {"last_scan_at": "2026-11-16T05:45:00Z"}}]})
+    assert newer_scope["observed_at"] == "2026-11-16T05:50:00Z"
+    unreadable = {"records": None, "observed_at": None, "error_code": "source_invalid"}
+    assert projection._with_ledger_scan_time(unreadable, {"records": [
+        {"kind": "coverage", "value": {"last_scan_at": "2026-11-16T05:45:00Z"}}]}) is unreadable
+
 _projection_clock.stop()
 print("test_projection: incremental generations, privacy, cached reads and review facts passed")
