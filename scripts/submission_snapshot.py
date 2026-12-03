@@ -113,6 +113,17 @@ def _is_reparse(info):
     return bool(getattr(info, "st_file_attributes", 0) & 0x400)
 
 
+def _configured_root(path):
+    """Resolve the operator-configured snapshot root once.
+
+    Links in the configured location itself (for example a services
+    directory that points at another disk) are trusted. Every path created or
+    read beneath the resolved root is still checked by _walk_path, so a link
+    planted inside the store is rejected.
+    """
+    return os.path.realpath(os.path.abspath(os.fspath(path)))
+
+
 def _walk_path(path, allow_missing=False):
     """Reject symlink/reparse components instead of following them."""
     absolute = os.path.abspath(os.fspath(path))
@@ -197,8 +208,7 @@ def _private_dir(path, create=False):
 
 def ensure_external_storage(snapshot_root, public_repo, private_repo=None):
     """Require private snapshot storage outside both source checkouts."""
-    requested = _walk_path(snapshot_root, allow_missing=True)
-    root = os.path.realpath(requested)
+    root = _walk_path(_configured_root(snapshot_root), allow_missing=True)
     for repo in (public_repo, private_repo):
         if not repo:
             continue
@@ -458,7 +468,7 @@ def _validate_hash_only_legacy_manifest(manifest):
 
 def read_snapshot_manifest(snapshot_root, manifest_id):
     """Read a recognized current or legacy manifest as safe historical facts."""
-    root = os.path.abspath(os.fspath(snapshot_root))
+    root = _configured_root(snapshot_root)
     manifest = _read_manifest(root, manifest_id)
     kind = _manifest_kind(manifest)
     if kind == "current":
@@ -544,7 +554,7 @@ def prepare_snapshot(pdf_file, answers_file, snapshot_root, canonical_applicatio
                 or (commit["status"] == "unknown" and commit["sha"] is not None)):
             raise SnapshotError("source commit provenance is malformed")
     pdf, answers = _read_materials(pdf_file, answers_file)
-    root = _private_dir(snapshot_root, create=True)
+    root = _private_dir(_configured_root(snapshot_root), create=True)
     pdf_hash, answers_hash = sha256(pdf), sha256(answers)
     _store_bytes(os.path.join(root, "pdf"), pdf_hash + ".pdf", pdf)
     _store_bytes(os.path.join(root, "answers"), answers_hash + ".json", answers)
@@ -655,7 +665,7 @@ def _read_manifest(root, manifest_id):
 def verify_snapshot(snapshot_root, manifest_id, canonical_application_id, attempt_id,
                     pdf_file=None, answers_file=None):
     """Verify manifest, retained bytes, identity binding, and selected bytes."""
-    root = _private_dir(snapshot_root)
+    root = _private_dir(_configured_root(snapshot_root))
     manifest = _read_manifest(root, manifest_id)
     if _manifest_kind(manifest) != "current":
         raise SnapshotError(
@@ -691,4 +701,4 @@ def finalize_snapshot(snapshot_root, manifest_id, canonical_application_id,
         raise SnapshotError("submission date is invalid")
     evidence = validate_confirmation_evidence(confirmation_evidence)
     manifest["confirmation"] = {"submitted_at": submitted_at, "evidence": evidence}
-    return _store_manifest(_private_dir(snapshot_root), manifest)
+    return _store_manifest(_private_dir(_configured_root(snapshot_root)), manifest)

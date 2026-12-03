@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {mkdtempSync, readdirSync, rmdirSync} from 'node:fs';
+import {mkdtempSync, readdirSync, rmSync, rmdirSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {Writable} from 'node:stream';
-import {run} from './run-email-ingest.mjs';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {isMainModule, run} from './run-email-ingest.mjs';
 
 class Child extends EventEmitter {
   constructor() {
@@ -61,5 +62,27 @@ try {
   process.stderr.write = oldError;
   delete process.env.SYNTHETIC_SECRET_CANARY;
   rmdirSync(temp);
+}
+
+// A script launched through a linked directory is still the main module.
+const adapterPath = join(dirname(fileURLToPath(import.meta.url)), 'run-email-ingest.mjs');
+const adapterUrl = pathToFileURL(adapterPath).href;
+assert.equal(isMainModule(adapterPath, adapterUrl), true);
+assert.equal(isMainModule(undefined, adapterUrl), false);
+assert.equal(isMainModule(join(dirname(adapterPath), 'test_run_email_ingest.mjs'), adapterUrl), false);
+const linkRoot = mkdtempSync(join(tmpdir(), 'synthetic-ingest-link-'));
+try {
+  let linked = null;
+  try {
+    symlinkSync(dirname(adapterPath), join(linkRoot, 'scripts'), 'dir');
+    linked = join(linkRoot, 'scripts', 'run-email-ingest.mjs');
+  } catch (_) {
+    // Symlink creation can be unavailable without extra privileges on Windows.
+  }
+  if (linked) assert.equal(isMainModule(linked, adapterUrl), true);
+} finally {
+  // Remove only the link itself, never the directory it points at.
+  rmSync(join(linkRoot, 'scripts'), {force: true});
+  rmdirSync(linkRoot);
 }
 console.log('test_run_email_ingest: all assertions passed');
