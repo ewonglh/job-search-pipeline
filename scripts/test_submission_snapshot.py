@@ -339,4 +339,36 @@ with tempfile.TemporaryDirectory() as temp:
     expect_error(lambda: snapshots.read_snapshot_manifest(root, manifest_id),
                  "legacy snapshot submission date is invalid")
 
+# A configured root reached through a linked directory works, but a link
+# planted inside the store is still rejected.
+with tempfile.TemporaryDirectory() as temp:
+    real_parent = os.path.join(temp, "real-services")
+    os.mkdir(real_parent)
+    linked_parent = os.path.join(temp, "services")
+    try:
+        os.symlink(real_parent, linked_parent, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        linked_parent = None  # symlinks need extra privileges on some Windows hosts
+    if linked_parent:
+        pdf_file, answers_file = material(temp)
+        root = os.path.join(linked_parent, "snapshots")
+        prepared = snapshots.prepare_snapshot(pdf_file, answers_file, root, APP, ATTEMPT,
+                                              VERIFICATION, COMMITS)
+        assert os.path.isdir(os.path.join(real_parent, "snapshots", "manifests"))
+        snapshots.verify_snapshot(root, prepared["snapshot_id"], APP, ATTEMPT,
+                                  pdf_file, answers_file)
+        finalized = snapshots.finalize_snapshot(
+            root, prepared["snapshot_id"], APP, ATTEMPT, "2026-11-16",
+            "Employer portal confirmed receipt.")
+        facts = snapshots.read_snapshot_manifest(root, finalized)
+        assert facts["confirmation_status"] == "confirmed"
+        assert snapshots.ensure_external_storage(root, os.path.join(temp, "repo")) == \
+            os.path.realpath(os.path.join(real_parent, "snapshots"))
+        store = os.path.join(real_parent, "snapshots")
+        manifests = os.path.join(store, "manifests")
+        os.rename(manifests, os.path.join(store, "elsewhere"))
+        os.symlink(os.path.join(store, "elsewhere"), manifests, target_is_directory=True)
+        expect_error(lambda: snapshots.read_snapshot_manifest(root, finalized), "symlink")
+        expect_error(lambda: snapshots.verify_snapshot(root, finalized, APP, ATTEMPT), "symlink")
+
 print("test_submission_snapshot: prepare, binding, retained bytes, current materials, and rejection cases passed")

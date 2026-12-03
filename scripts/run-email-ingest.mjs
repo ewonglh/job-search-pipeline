@@ -3,6 +3,7 @@
 import {pathToFileURL, fileURLToPath} from 'node:url';
 import {dirname, join, resolve} from 'node:path';
 import {spawn} from 'node:child_process';
+import {realpathSync} from 'node:fs';
 
 const SDK_CONFIG = 'dist/plugin-sdk/runtime-config-snapshot.js';
 const SDK_SECRET = 'dist/plugin-sdk/secret-input-runtime.js';
@@ -138,7 +139,20 @@ export async function run(args = [], deps = {}) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Node resolves symlinks in import.meta.url but not in argv[1], so compare
+// real paths; otherwise a script launched through a linked directory would
+// silently do nothing.
+export function isMainModule(scriptPath, moduleUrl) {
+  if (!scriptPath) return false;
+  const modulePath = fileURLToPath(moduleUrl);
+  try {
+    return realpathSync(resolve(scriptPath)) === realpathSync(modulePath);
+  } catch (_) {
+    return resolve(scriptPath) === modulePath;
+  }
+}
+
+if (isMainModule(process.argv[1], import.meta.url)) {
   try {
     const args = process.argv.slice(2);
     const filtered = [];
