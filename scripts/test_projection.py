@@ -907,5 +907,38 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
     assert projection._with_ledger_scan_time(unreadable, {"records": [
         {"kind": "coverage", "value": {"last_scan_at": "2026-11-16T05:45:00Z"}}]}) is unreadable
 
+    # Queue rows with explicit workflow timestamps report the latest event
+    # timestamp as observed_at rather than staying permanently observation_time_unknown.
+    queue_ts_paths = _fixture(root / "queue-timestamps", queue=[
+        {"company": "Timestamp Co", "role": "Intern", "status": "failed",
+         "pr_number": 91, "enqueued_at": "2026-11-16T05:30:00Z",
+         "approved_at": "2026-11-16T05:55:00Z",
+         "snapshot_captured_at": "2026-11-16T05:56:00+00:00"}])
+    queue_ts_db = root / "queue-timestamps-db" / "index.sqlite3"
+    _collect(queue_ts_db, queue_ts_paths)
+    queue_ts_sources = projection.read_snapshot(str(queue_ts_db))["sources"]
+    assert queue_ts_sources["queue"]["status"] == "fresh", queue_ts_sources["queue"]
+    assert queue_ts_sources["queue"]["observed_at"] == "2026-11-16T05:56:00Z"
+    assert queue_ts_sources["queue"]["redacted_count"] == 0
+    assert queue_ts_sources["queue"]["error_code"] is None
+
+    # Missing optional preflight and activity ledgers do not report source_missing
+    # on a fresh installation; populated timestamps set observed_at accurately.
+    optional_paths = _fixture(root / "optional-missing")
+    os.remove(optional_paths["preflight_state"])
+    optional_db = root / "optional-missing-db" / "index.sqlite3"
+    _collect(optional_db, optional_paths)
+    optional_sources = projection.read_snapshot(str(optional_db))["sources"]
+    assert optional_sources["preflight"]["status"] == "stale"
+    assert optional_sources["preflight"]["error_code"] == "observation_time_unknown"
+    assert optional_sources["activities"]["status"] == "stale"
+    assert optional_sources["activities"]["error_code"] == "partial_coverage"
+
+    ts_preflight = root / "ts-preflight.json"
+    ts_preflight.write_text(json.dumps({
+        "schema": 1, "observed_at": "2026-11-16T05:50:00Z", "records": []
+    }), encoding="utf-8")
+    assert projection._read_preflight(str(ts_preflight))["observed_at"] == "2026-11-16T05:50:00Z"
+
 _projection_clock.stop()
 print("test_projection: incremental generations, privacy, cached reads and review facts passed")
