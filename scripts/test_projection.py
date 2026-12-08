@@ -912,12 +912,14 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
     queue_ts_paths = _fixture(root / "queue-timestamps", queue=[
         {"company": "Timestamp Co", "role": "Intern", "status": "failed",
          "pr_number": 91, "enqueued_at": "2026-11-16T05:30:00Z",
-         "approved_at": "2026-11-16T05:55:00Z"}])
+         "approved_at": "2026-11-16T05:55:00Z",
+         "snapshot_captured_at": "2026-11-16T05:56:00+00:00"}])
     queue_ts_db = root / "queue-timestamps-db" / "index.sqlite3"
     _collect(queue_ts_db, queue_ts_paths)
     queue_ts_sources = projection.read_snapshot(str(queue_ts_db))["sources"]
     assert queue_ts_sources["queue"]["status"] == "fresh", queue_ts_sources["queue"]
-    assert queue_ts_sources["queue"]["observed_at"] == "2026-11-16T05:55:00Z"
+    assert queue_ts_sources["queue"]["observed_at"] == "2026-11-16T05:56:00Z"
+    assert queue_ts_sources["queue"]["redacted_count"] == 0
     assert queue_ts_sources["queue"]["error_code"] is None
 
     # Missing optional preflight and activity ledgers do not report source_missing
