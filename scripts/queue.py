@@ -1998,9 +1998,23 @@ def _read_claim_inputs(args, item, queue_items, max_age_days, run_date,
         raise QueueStateError("current posting is explicitly closed")
     decision = eligibility.evaluate(posting, profile, guarded_jd["clean_text"],
                                     profile_source=profile_source)
-    if not isinstance(decision, dict) or decision.get("status") != "eligible":
-        status = decision.get("status") if isinstance(decision, dict) else "unavailable"
+    status = decision.get("status") if isinstance(decision, dict) else "unavailable"
+    if status not in ("eligible", "unknown"):
         raise QueueStateError("current eligibility is %s; claim requires eligible" % status)
+    if status == "unknown":
+        # Owner directive 2026-11-27: a generic unknown decision proceeds like
+        # eligible. Credit-bearing and school-approval requirements remain owner
+        # questions and still block the claim.
+        reasons = [str(r) for r in (
+            decision.get("reason_codes") or decision.get("reasons") or [])]
+        required_owner = [
+            reason for reason in reasons
+            if reason in ("credit_unknown", "school_approval_unknown")
+            or "credit-bearing" in reason or "school approval" in reason
+        ]
+        if required_owner:
+            raise QueueStateError(
+                "current eligibility requires owner review: %s" % ", ".join(required_owner))
     return {
         "posting": posting,
         "apply_url": fetched.get("apply_url"),
@@ -2158,16 +2172,19 @@ def cmd_claim(args, log):
                 "claim_profile_sha256": inputs["profile_sha256"],
                 "claim_jd_sha256": inputs["jd_sha256"],
                 "eligibility_evidence": json.dumps({
-                    "status": inputs["decision"].get("status"),
-                    "reason_codes": inputs["decision"].get("reason_codes", []),
-                    "provenance": inputs["decision"].get("provenance", {}),
-                    "tracker_commit": inputs["tracker_revision"].commit,
-                    "tracker_sha256": inputs["tracker_revision"].sha256,
-                    "posting_revision": inputs["posting_revision"],
-                    "postings_sha256": inputs["postings_sha256"],
-                    "freshness_run_date": run_date.isoformat(),
-                    "max_age_days": max_age_days,
-                    "evaluated_at": now_utc(),
+                    key: value for key, value in {
+                        "status": inputs["decision"].get("status"),
+                        "reason_codes": inputs["decision"].get("reason_codes", []),
+                        "provenance": inputs["decision"].get("provenance", {}),
+                        "review_evidence": norm_text(getattr(args, "eligibility_review", None)) or None,
+                        "tracker_commit": inputs["tracker_revision"].commit,
+                        "tracker_sha256": inputs["tracker_revision"].sha256,
+                        "posting_revision": inputs["posting_revision"],
+                        "postings_sha256": inputs["postings_sha256"],
+                        "freshness_run_date": run_date.isoformat(),
+                        "max_age_days": max_age_days,
+                        "evaluated_at": now_utc(),
+                    }.items() if value is not None or key != "review_evidence"
                 }, sort_keys=True, separators=(",", ":")),
             })
             latest[idx] = current
@@ -4235,6 +4252,8 @@ def build_parser():
     c.add_argument("--session-ref", help="required exact browser session reference")
     c.add_argument("--lease-seconds", type=int, default=ATTEMPT_LEASE_SECONDS,
                    help="recovery deadline metadata; expiry never releases ownership")
+    c.add_argument("--eligibility-review",
+                   help="optional specific eligibility review note recorded with an unknown claim")
     c.add_argument("--json", action="store_true")
 
     s = sub.add_parser("status", help="update an item (drain bookkeeping)")

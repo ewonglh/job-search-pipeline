@@ -47,13 +47,22 @@ TEXT_FIELDS = {
 }
 TRACKER_FIELDS = ("company", "role", "link", "pr", "pr_number", "source",
                   "status", "stage", "stage_since", "applied_date", "submitted_at")
+QUEUE_OBSERVATION_FIELDS = (
+    "submitted_at", "claimed_at", "enqueued_at", "approved_at",
+    "failed_at", "blocked_at", "updated_at", "outcome_unknown_at",
+    "browser_released_at", "browser_owner_released_at",
+    "tracker_sync_pending_at", "tracker_sync_started_at",
+    "tracker_sync_failed_at", "tracker_synced_at", "snapshot_prepared_at",
+    "snapshot_finalized_at", "snapshot_captured_at",
+)
 QUEUE_FIELDS = ("company", "role", "link", "pr", "pr_number", "source",
                 "status", "submitted_at", "claimed_at", "enqueued_at", "approved_at",
                 "failed_at", "blocked_at", "updated_at", "outcome_unknown_at",
                 "browser_released_at", "browser_owner_released_at",
                 "tracker_sync_pending_at", "tracker_sync_started_at",
                 "tracker_sync_failed_at", "tracker_synced_at", "snapshot_prepared_at",
-                "snapshot_finalized_at", "attempt_id", "tracker_sync", "snapshot_id",
+                "snapshot_finalized_at", "snapshot_captured_at",
+                "attempt_id", "tracker_sync", "snapshot_id",
                 "prepared_snapshot_id", "snapshot_provenance", "attempt_state",
                 "blocker_code", "browser_ownership_status",
                 "browser_ownership_legacy")
@@ -115,6 +124,17 @@ def _timestamp(value):
     if parsed.tzinfo is None:
         return None
     return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _latest_timestamp(candidates):
+    parsed = []
+    for raw in candidates:
+        ts = _timestamp(raw)
+        if ts is not None:
+            parsed.append((datetime.fromisoformat(ts.replace("Z", "+00:00")), ts))
+    if not parsed:
+        return None
+    return max(parsed, key=lambda pair: pair[0])[1]
 
 
 def _day(value):
@@ -229,12 +249,7 @@ def _compatible_rows(rows, fields, *, queue_statuses=None, tracker_statuses=None
                     value = _day(value) if isinstance(value, str) else None
                     if value is None:
                         raise _InvalidSource()
-                elif key in ("submitted_at", "claimed_at", "enqueued_at", "approved_at",
-                             "failed_at", "blocked_at", "updated_at", "outcome_unknown_at",
-                             "browser_released_at", "browser_owner_released_at",
-                             "tracker_sync_pending_at", "tracker_sync_started_at",
-                             "tracker_sync_failed_at", "tracker_synced_at",
-                             "snapshot_prepared_at", "snapshot_finalized_at"):
+                elif key in QUEUE_OBSERVATION_FIELDS:
                     value = (_timestamp(value) or _day(value)) if isinstance(value, str) else None
                     if value is None:
                         raise _InvalidSource()
@@ -336,8 +351,12 @@ def _read_queue(path):
             queue_statuses = set(queue_module.STATUSES) | {"blocked"}
             parsed = queue_module.parse_queue(source.read(), status_values=queue_statuses)
         projected = []
+        observed_candidates = []
         for row in parsed:
             item = dict(row)
+            for field in QUEUE_OBSERVATION_FIELDS:
+                if row.get(field) is not None:
+                    observed_candidates.append(row.get(field))
             ownership = report_snapshot.queue_owner_projection(row)
             item["browser_ownership_status"] = ownership["status"]
             item["browser_ownership_legacy"] = "true" if ownership["legacy"] else "false"
@@ -353,7 +372,7 @@ def _read_queue(path):
             projected, QUEUE_FIELDS, queue_statuses=queue_statuses)
         partial = bool(quarantined or redacted)
         return {"records": records, "record_count": len(parsed),
-                "observed_at": None,
+                "observed_at": _latest_timestamp(observed_candidates),
                 "error_code": "partial_coverage" if partial else None,
                 "quarantined_count": quarantined, "redacted_count": redacted,
                 "coverage_status": "partial" if partial else "complete",
@@ -529,7 +548,8 @@ def _read_companies(path):
                 clean["source_url"] = _safe_url(row["source_url"])
             records.append(clean)
         return {"records": records, "record_count": len(records),
-                "observed_at": None, "error_code": None,
+                "observed_at": _latest_timestamp([catalog.get("observed_at")]),
+                "error_code": None,
                 "coverage_status": "complete", "quarantined_count": 0}
     except (OSError, UnicodeError, ValueError, TypeError, _InvalidSource) as exc:
         return _source_error(path, exc)
@@ -567,12 +587,19 @@ def _read_activities(path):
         reasons = ["records_quarantined"] if quarantined else []
         if coverage.get("complete") is not True:
             reasons.append("source_declared_incomplete")
+        observed_at = _latest_timestamp(
+            [coverage.get("observed_at")] + [row["completed_at"] for row in records])
         return {"records": records, "record_count": len(activities),
-                "observed_at": None, "coverage_complete": coverage.get("complete") is True,
+                "observed_at": observed_at, "coverage_complete": coverage.get("complete") is True,
                 "error_code": "partial_coverage" if partial else None,
                 "quarantined_count": quarantined,
                 "coverage_status": "partial" if partial else "complete",
                 "coverage_reasons": reasons}
+    except FileNotFoundError:
+        return {"records": [], "record_count": 0, "observed_at": None,
+                "coverage_complete": False, "error_code": "partial_coverage",
+                "quarantined_count": 0, "coverage_status": "partial",
+                "coverage_reasons": ["source_declared_incomplete"]}
     except (OSError, UnicodeError, ValueError, TypeError, _InvalidSource) as exc:
         return _source_error(path, exc)
 
@@ -808,10 +835,14 @@ def _read_preflight(path):
         if (not isinstance(document, dict) or document.get("schema") != 1
                 or not isinstance(rows, list) or len(rows) > MAX_SOURCE_RECORDS):
             raise _InvalidSource()
-        grouped, unknown_heads, observed = {}, 0, None
+        grouped, unknown_heads = {}, 0
+        observed_candidates = [document.get("observed_at")]
         for row in rows:
             if not isinstance(row, dict) or not isinstance(row.get("report"), dict):
                 raise _InvalidSource()
+            owner_row = row.get("owner_record")
+            if isinstance(owner_row, dict):
+                observed_candidates.append(owner_row.get("accepted_at"))
             report = row["report"]
             if type(report.get("schema_version")) is not int or report["schema_version"] != 1:
                 raise _InvalidSource()
@@ -873,9 +904,13 @@ def _read_preflight(path):
                             "provenance_status": provenance_state,
                             "rework_codes": sorted({code for item in entries
                                                     for code in item["rework_codes"]})})
-        return {"records": records, "record_count": len(rows), "observed_at": observed,
+        return {"records": records, "record_count": len(rows),
+                "observed_at": _latest_timestamp(observed_candidates),
                 "unknown_head_count": unknown_heads,
                 "error_code": None, "quarantined_count": 0}
+    except FileNotFoundError:
+        return {"records": [], "record_count": 0, "observed_at": None,
+                "unknown_head_count": 0, "error_code": None, "quarantined_count": 0}
     except (OSError, UnicodeError, ValueError, TypeError, _InvalidSource) as exc:
         return _source_error(path, exc)
 
