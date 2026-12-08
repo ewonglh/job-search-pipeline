@@ -111,10 +111,11 @@ def make_case(root, *, posting_rows=None, item=None, profile=PROFILE,
             "gates": gates_path, "queue": queue_path, "posting": posting}
 
 
-def run_claim(case, error=None):
+def run_claim(case, error=None, extra_args=()):
     args = ["claim", "--queue", case["queue"], "--repo", case["repo"],
             "--profile", case["profile"], "--pr", "12",
-            "--runner-id", "eligibility-runner", "--session-ref", "eligibility-session"]
+            "--runner-id", "eligibility-runner", "--session-ref", "eligibility-session",
+            *extra_args]
     with contextlib.redirect_stdout(io.StringIO()), \
             contextlib.redirect_stderr(error if error is not None else io.StringIO()):
         with mock.patch.object(tailor, "SKIPPED_FILE", case["skipped"]), \
@@ -190,10 +191,35 @@ with tempfile.TemporaryDirectory() as directory:
     assert stale_row["status"] == "queued" and not stale_row.get("attempt_id")
 
 
-# Unknown, conflicting, hostile, owner-skipped, capped, and ambiguous identity
-# inputs all fail before an attempt marker is acquired.
+# Generic unknown requirements (availability_unclear and insufficient_evidence)
+# claim cleanly per the 2026-11-27 owner directive, optionally recording --eligibility-review.
+for unknown_jd, expected_code in (
+    ("Internship dates to be discussed.", "availability_unclear"),
+    ("Role details to be shared.", "insufficient_evidence"),
+):
+    with tempfile.TemporaryDirectory() as directory:
+        case = make_case(directory)
+        with mock.patch.object(tailor, "fetch_jd", return_value={"jd_text": unknown_jd}):
+            assert run_claim(
+                case, extra_args=("--eligibility-review", "confirmed general intern fit")
+            ) == 0
+        claimed = q.load_queue(case["queue"])[0]
+        assert claimed["status"] == "in_progress"
+        evidence = json.loads(claimed["eligibility_evidence"])
+        assert evidence["status"] == "unknown"
+        assert evidence["reason_codes"] == [expected_code]
+        assert evidence["review_evidence"] == "confirmed general intern fit"
+
+
+# School-approval/credit-bearing unknown, conflicting, hostile, owner-skipped,
+# capped, and ambiguous identity inputs all fail before an attempt marker is acquired.
+PROFILE_WITHOUT_SCHOOL_FACTS = "\n".join(
+    line for line in PROFILE.splitlines()
+    if not line.startswith(("credit_bearing_internship:", "school_approval:"))
+) + "\n"
 failure_cases = [
-    ("unknown requirements", {"jd_text": "Internship dates to be discussed."}, PROFILE, "[]\n", "[]\n", None),
+    ("unknown school approval", {"jd_text": "Applicants must obtain school approval for internship."}, PROFILE_WITHOUT_SCHOOL_FACTS, "[]\n", "[]\n", None),
+    ("unknown credit requirement", {"jd_text": "The internship must be credit-bearing."}, PROFILE_WITHOUT_SCHOOL_FACTS, "[]\n", "[]\n", None),
     ("eligibility conflict", {"jd_text": "Internship period: 1 January 2027 to 30 June 2027."}, PROFILE, "[]\n", "[]\n", None),
     ("missing profile facts", {"jd_text": "Applicants must be Singapore citizens."}, "", "[]\n", "[]\n", None),
     ("owner skip", {"jd_text": JD_FIT}, PROFILE,
