@@ -956,15 +956,22 @@ def collect_native(runner=None, *, trajectory_root=None, page_size=PAGE_SIZE_MAX
         native_version, native_commit = native_build
         if time.monotonic() > deadline:
             raise TraceError("collection_timeout")
-        first, first_pages, total, first_bytes, first_quarantined, first_redacted = _read_page_pass(
-            runner, binary=binary, page_size=page_size, max_pages=max_pages, deadline=deadline)
-        # OpenClaw's run-history page has no revision token. Repeat the full
-        # bounded read and compare native page identities before publishing.
-        second, second_pages, second_total, _second_bytes, second_quarantined, second_redacted = _read_page_pass(
-            runner, binary=binary, page_size=page_size, max_pages=max_pages,
-            deadline=deadline, byte_budget=CLI_COLLECTION_BYTES_MAX - first_bytes)
-        if first_pages != second_pages or total != second_total:
-            raise TraceError("snapshot_changed")
+        remaining_budget = CLI_COLLECTION_BYTES_MAX
+        for attempt in range(3):
+            first, first_pages, total, first_bytes, first_quarantined, first_redacted = _read_page_pass(
+                runner, binary=binary, page_size=page_size, max_pages=max_pages,
+                deadline=deadline, byte_budget=remaining_budget)
+            remaining_budget -= first_bytes
+            # OpenClaw's run-history page has no revision token. Repeat the full
+            # bounded read and compare native page identities before publishing.
+            second, second_pages, second_total, second_bytes, second_quarantined, second_redacted = _read_page_pass(
+                runner, binary=binary, page_size=page_size, max_pages=max_pages,
+                deadline=deadline, byte_budget=remaining_budget)
+            remaining_budget -= second_bytes
+            if first_pages == second_pages and total == second_total:
+                break
+            if total == second_total or attempt == 2 or time.monotonic() > deadline:
+                raise TraceError("snapshot_changed")
         runs, duplicate_quarantined = _dedupe_runs(first)
         sessions, export_count, export_quarantined, export_redacted, export_warnings = _read_exports(
             trajectory_root, deadline=deadline)

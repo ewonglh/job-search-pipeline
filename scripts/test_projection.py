@@ -907,5 +907,18 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
     assert projection._with_ledger_scan_time(unreadable, {"records": [
         {"kind": "coverage", "value": {"last_scan_at": "2026-11-16T05:45:00Z"}}]}) is unreadable
 
+    # Queue rows with explicit workflow timestamps report the latest event
+    # timestamp as observed_at rather than staying permanently observation_time_unknown.
+    queue_ts_paths = _fixture(root / "queue-timestamps", queue=[
+        {"company": "Timestamp Co", "role": "Intern", "status": "failed",
+         "pr_number": 91, "enqueued_at": "2026-11-16T05:30:00Z",
+         "approved_at": "2026-11-16T05:55:00Z"}])
+    queue_ts_db = root / "queue-timestamps-db" / "index.sqlite3"
+    _collect(queue_ts_db, queue_ts_paths)
+    queue_ts_sources = projection.read_snapshot(str(queue_ts_db))["sources"]
+    assert queue_ts_sources["queue"]["status"] == "fresh", queue_ts_sources["queue"]
+    assert queue_ts_sources["queue"]["observed_at"] == "2026-11-16T05:55:00Z"
+    assert queue_ts_sources["queue"]["error_code"] is None
+
 _projection_clock.stop()
 print("test_projection: incremental generations, privacy, cached reads and review facts passed")

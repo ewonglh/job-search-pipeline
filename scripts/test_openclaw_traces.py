@@ -346,6 +346,24 @@ with tempfile.TemporaryDirectory(prefix="synthetic-openclaw-traces-") as temp:
     changing = openclaw_traces.collect_native(
         FakeRunner(entries, change_second_pass=True), page_size=2)
     assert changing["records"] is None and changing["error_code"] == "snapshot_changed"
+
+    # A single concurrent cron completion between pass 1 and pass 2 retries cleanly.
+    concurrent_entries = list(entries)
+    concurrent_calls = {"count": 0}
+    def concurrent_runner(argv, **kwargs):
+        if argv == ["openclaw", "--version"]:
+            return SimpleNamespace(returncode=0, stdout="OpenClaw 2026.10.1 (e178c39)\n")
+        offset = int(argv[argv.index("--offset") + 1])
+        limit = int(argv[argv.index("--limit") + 1])
+        concurrent_calls["count"] += 1
+        snapshot_rows = (
+            concurrent_entries if concurrent_calls["count"] <= 3
+            else [_run("run-new", "job-new", "ok", ts=1794815955000)] + concurrent_entries
+        )
+        return SimpleNamespace(returncode=0, stdout=json.dumps(_page(snapshot_rows, offset, limit)))
+    recovered_traces = openclaw_traces.collect_native(concurrent_runner, page_size=2)
+    assert recovered_traces["error_code"] is None
+    assert recovered_traces["records"][0]["native_total"] == len(entries) + 1
     malformed_runner = FakeRunner([
         dict(success, unexpected=CANARIES[4]),
         _run("run-peer", "job-peer", "ok", ts=1794815949000),
