@@ -927,6 +927,21 @@ def _retention_limit(value=None):
     return value
 
 
+def _latest_run_timestamp(runs, fallback=None):
+    timestamps = []
+    for row in runs:
+        if not isinstance(row, dict):
+            continue
+        for field in ("finished_at", "started_at"):
+            ts = _iso_timestamp(row.get(field))
+            if ts is not None:
+                timestamps.append((datetime.fromisoformat(ts.replace("Z", "+00:00")), ts))
+                break
+    if timestamps:
+        return max(timestamps, key=lambda pair: pair[0])[1]
+    return _iso_timestamp(fallback) if fallback is not None else None
+
+
 def collect_native(runner=None, *, trajectory_root=None, page_size=PAGE_SIZE_MAX,
                    max_pages=PAGE_COUNT_MAX, retention_records=None,
                    timeout_seconds=COLLECTION_TIMEOUT_SECONDS, binary=None):
@@ -958,19 +973,23 @@ def collect_native(runner=None, *, trajectory_root=None, page_size=PAGE_SIZE_MAX
             raise TraceError("collection_timeout")
         remaining_budget = CLI_COLLECTION_BYTES_MAX
         for attempt in range(3):
-            first, first_pages, total, first_bytes, first_quarantined, first_redacted = _read_page_pass(
-                runner, binary=binary, page_size=page_size, max_pages=max_pages,
-                deadline=deadline, byte_budget=remaining_budget)
-            remaining_budget -= first_bytes
-            # OpenClaw's run-history page has no revision token. Repeat the full
-            # bounded read and compare native page identities before publishing.
-            second, second_pages, second_total, second_bytes, second_quarantined, second_redacted = _read_page_pass(
-                runner, binary=binary, page_size=page_size, max_pages=max_pages,
-                deadline=deadline, byte_budget=remaining_budget)
-            remaining_budget -= second_bytes
-            if first_pages == second_pages and total == second_total:
-                break
-            if total == second_total or attempt == 2 or time.monotonic() > deadline:
+            try:
+                first, first_pages, total, first_bytes, first_quarantined, first_redacted = _read_page_pass(
+                    runner, binary=binary, page_size=page_size, max_pages=max_pages,
+                    deadline=deadline, byte_budget=remaining_budget)
+                remaining_budget -= first_bytes
+                # OpenClaw's run-history page has no revision token. Repeat the full
+                # bounded read and compare native page identities before publishing.
+                second, second_pages, second_total, second_bytes, second_quarantined, second_redacted = _read_page_pass(
+                    runner, binary=binary, page_size=page_size, max_pages=max_pages,
+                    deadline=deadline, byte_budget=remaining_budget)
+                remaining_budget -= second_bytes
+                if first_pages == second_pages and total == second_total:
+                    break
+            except TraceError as exc:
+                if exc.code != "snapshot_changed":
+                    raise
+            if attempt == 2 or time.monotonic() > deadline:
                 raise TraceError("snapshot_changed")
         runs, duplicate_quarantined = _dedupe_runs(first)
         sessions, export_count, export_quarantined, export_redacted, export_warnings = _read_exports(
@@ -1019,8 +1038,10 @@ def collect_native(runner=None, *, trajectory_root=None, page_size=PAGE_SIZE_MAX
             "trajectory_warning_count": export_warnings,
             "coverage_reasons": coverage_reasons,
         }]
-        records.extend(_run_public(row) for row in retained_runs)
-        return {"records": records, "observed_at": None,
+        public_runs = [_run_public(row) for row in retained_runs]
+        records.extend(public_runs)
+        return {"records": records,
+                "observed_at": _latest_run_timestamp(public_runs),
                 "error_code": "partial_coverage" if partial else None,
                 "coverage_status": "partial" if partial else "complete",
                 "quarantined_count": quarantined_count,
@@ -1228,7 +1249,8 @@ def sanitize_collection(value):
                     and "trajectory_export_warning" not in coverage_reasons)
                 or (coverage_status == "complete" and coverage_reasons)):
             raise TraceError("source_invalid")
-        return {"records": clean, "observed_at": None,
+        return {"records": clean,
+                "observed_at": _latest_run_timestamp(clean[1:], value.get("observed_at")),
                 "error_code": error_code,
                 "coverage_status": coverage_status,
                 "quarantined_count": quarantined_count,

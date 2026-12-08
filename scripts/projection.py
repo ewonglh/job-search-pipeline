@@ -61,7 +61,8 @@ QUEUE_FIELDS = ("company", "role", "link", "pr", "pr_number", "source",
                 "browser_released_at", "browser_owner_released_at",
                 "tracker_sync_pending_at", "tracker_sync_started_at",
                 "tracker_sync_failed_at", "tracker_synced_at", "snapshot_prepared_at",
-                "snapshot_finalized_at", "attempt_id", "tracker_sync", "snapshot_id",
+                "snapshot_finalized_at", "snapshot_captured_at",
+                "attempt_id", "tracker_sync", "snapshot_id",
                 "prepared_snapshot_id", "snapshot_provenance", "attempt_state",
                 "blocker_code", "browser_ownership_status",
                 "browser_ownership_legacy")
@@ -552,7 +553,8 @@ def _read_companies(path):
                 clean["source_url"] = _safe_url(row["source_url"])
             records.append(clean)
         return {"records": records, "record_count": len(records),
-                "observed_at": None, "error_code": None,
+                "observed_at": _latest_timestamp([catalog.get("observed_at")]),
+                "error_code": None,
                 "coverage_status": "complete", "quarantined_count": 0}
     except (OSError, UnicodeError, ValueError, TypeError, _InvalidSource) as exc:
         return _source_error(path, exc)
@@ -590,12 +592,19 @@ def _read_activities(path):
         reasons = ["records_quarantined"] if quarantined else []
         if coverage.get("complete") is not True:
             reasons.append("source_declared_incomplete")
+        observed_at = _latest_timestamp(
+            [coverage.get("observed_at")] + [row["completed_at"] for row in records])
         return {"records": records, "record_count": len(activities),
-                "observed_at": None, "coverage_complete": coverage.get("complete") is True,
+                "observed_at": observed_at, "coverage_complete": coverage.get("complete") is True,
                 "error_code": "partial_coverage" if partial else None,
                 "quarantined_count": quarantined,
                 "coverage_status": "partial" if partial else "complete",
                 "coverage_reasons": reasons}
+    except FileNotFoundError:
+        return {"records": [], "record_count": 0, "observed_at": None,
+                "coverage_complete": False, "error_code": "partial_coverage",
+                "quarantined_count": 0, "coverage_status": "partial",
+                "coverage_reasons": ["source_declared_incomplete"]}
     except (OSError, UnicodeError, ValueError, TypeError, _InvalidSource) as exc:
         return _source_error(path, exc)
 
@@ -832,9 +841,13 @@ def _read_preflight(path):
                 or not isinstance(rows, list) or len(rows) > MAX_SOURCE_RECORDS):
             raise _InvalidSource()
         grouped, unknown_heads, observed = {}, 0, None
+        observed_candidates = [document.get("observed_at")]
         for row in rows:
             if not isinstance(row, dict) or not isinstance(row.get("report"), dict):
                 raise _InvalidSource()
+            owner_row = row.get("owner_record")
+            if isinstance(owner_row, dict):
+                observed_candidates.append(owner_row.get("accepted_at"))
             report = row["report"]
             if type(report.get("schema_version")) is not int or report["schema_version"] != 1:
                 raise _InvalidSource()
@@ -896,9 +909,13 @@ def _read_preflight(path):
                             "provenance_status": provenance_state,
                             "rework_codes": sorted({code for item in entries
                                                     for code in item["rework_codes"]})})
-        return {"records": records, "record_count": len(rows), "observed_at": observed,
+        return {"records": records, "record_count": len(rows),
+                "observed_at": _latest_timestamp(observed_candidates),
                 "unknown_head_count": unknown_heads,
                 "error_code": None, "quarantined_count": 0}
+    except FileNotFoundError:
+        return {"records": [], "record_count": 0, "observed_at": None,
+                "unknown_head_count": 0, "error_code": None, "quarantined_count": 0}
     except (OSError, UnicodeError, ValueError, TypeError, _InvalidSource) as exc:
         return _source_error(path, exc)
 
