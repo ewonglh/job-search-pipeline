@@ -1571,6 +1571,51 @@ SOURCE_IMPACTS = {
 }
 
 
+def _source_health_copy(state, error, coverage, impact):
+    """Return accurate impact and next-step copy without flagging non-failures as failed."""
+    non_failure_errors = (None, "partial_coverage", "observation_time_unknown")
+    is_failure = error not in non_failure_errors
+    if is_failure and state == "stale":
+        return (
+            "The latest collection failed; " + impact.lower()
+            if impact else "The latest collection failed; last-good cached facts may be out of date.",
+            "Check the collection result, then refresh the cache when safe.",
+        )
+    if is_failure or state == "unavailable":
+        return (
+            "No usable cached facts are available. " + impact
+            if impact else "No usable cached facts are available from this source.",
+            "Check the source configuration and collection result before relying on this data.",
+        )
+    if error == "observation_time_unknown" and state == "stale":
+        return (
+            "This source does not record an observation time; " + impact.lower()
+            if impact else "This source does not record an observation time.",
+            "Populate an explicit timestamp if freshness tracking is needed for this source.",
+        )
+    if coverage in ("partial", "incomplete"):
+        return (
+            "Only part of this source was collected; " + impact.lower()
+            if impact else "Only part of this source was collected, so some records may be missing.",
+            "Review the coverage reasons and resolve the collection gap.",
+        )
+    if state == "stale":
+        return (
+            "The last recorded data is older than its freshness window; " + impact.lower()
+            if impact else "The last observed data is older than its freshness window.",
+            "Review the source and refresh its cached data when appropriate.",
+        )
+    if state == "fresh":
+        return (
+            "The latest cached information is within its freshness window.",
+            "No source action is indicated by this snapshot.",
+        )
+    return (
+        "Source freshness is unknown. " + impact if impact else "Source freshness is unknown.",
+        "Check collection metadata before relying on its coverage.",
+    )
+
+
 def _render_sources(sources):
     out = ["<div class='source-list' aria-label='Source freshness'>"]
     if not sources:
@@ -1585,32 +1630,9 @@ def _render_sources(sources):
         state, state_label = _state(value.get("status"))
         age = _age_seconds(value.get("age_seconds"))
         label = SOURCE_LABELS.get(name, _display(name, "unknown", 80))
-        impact = SOURCE_IMPACTS.get(name)
-        error = value.get("error_code")
-        coverage = value.get("coverage_status")
-        if error and state == "stale":
-            impact = ("The latest collection failed; " + impact.lower()
-                      if impact else "The latest collection failed; last-good cached facts may be out of date.")
-            next_step = "Check the collection result, then refresh the cache when safe."
-        elif error or state == "unavailable":
-            impact = ("No usable cached facts are available. " + impact
-                      if impact else "No usable cached facts are available from this source.")
-            next_step = "Check the source configuration and collection result before relying on this data."
-        elif coverage in ("partial", "incomplete"):
-            impact = ("Only part of this source was collected; " + impact.lower()
-                      if impact else "Only part of this source was collected, so some records may be missing.")
-            next_step = "Review the coverage reasons and resolve the collection gap."
-        elif state == "stale":
-            impact = ("The last recorded data is older than its freshness window; " + impact.lower()
-                      if impact else "The last observed data is older than its freshness window.")
-            next_step = "Review the source and refresh its cached data when appropriate."
-        elif state == "fresh":
-            impact = "The latest cached information is within its freshness window."
-            next_step = "No source action is indicated by this snapshot."
-        else:
-            impact = ("Source freshness is unknown. " + impact
-                      if impact else "Source freshness is unknown.")
-            next_step = "Check collection metadata before relying on its coverage."
+        impact, next_step = _source_health_copy(
+            state, value.get("error_code"), value.get("coverage_status"),
+            SOURCE_IMPACTS.get(name))
         out.append("<details class='source-row' id='source-{}'><summary>"
                    "<span class='source-name'>{}</span><span class='state {}'>{}</span>"
                    "<span class='source-meta'>{}</span></summary><div class='source-detail'>".format(
@@ -4202,30 +4224,8 @@ def build_system_health_view_model(snapshot):
         age = _source_age_label(value)
         error = value.get("error_code")
         coverage = value.get("coverage_status")
-        impact = impact_map.get(name)
-        if error and state == "stale":
-            impact = ("The latest collection failed; " + impact.lower() if impact else
-                      "The latest collection failed; last-good cached facts may be out of date.")
-            next_step = "Check the collection result, then refresh the cache when safe."
-        elif error or state == "unavailable":
-            impact = ("No usable cached facts are available. " + impact if impact else
-                      "No usable cached facts are available from this source.")
-            next_step = "Check the source configuration and collection result before relying on this data."
-        elif coverage in ("partial", "incomplete"):
-            impact = ("Only part of this source was collected; " + impact.lower() if impact else
-                      "Only part of this source was collected, so some records may be missing.")
-            next_step = "Review the coverage reasons and resolve the collection gap."
-        elif state == "stale":
-            impact = ("The last recorded data is older than its freshness window; " + impact.lower()
-                      if impact else "The last observed data is older than its freshness window.")
-            next_step = "Review the source and refresh its cached data when appropriate."
-        elif state == "fresh":
-            impact = "The latest cached information is within its freshness window."
-            next_step = "No source action is indicated by this snapshot."
-        else:
-            impact = ("Source freshness is unknown. " + impact if impact else
-                      "Source freshness is unknown.")
-            next_step = "Check collection metadata before relying on its coverage."
+        impact, next_step = _source_health_copy(
+            state, error, coverage, impact_map.get(name))
         provenance = []
         for label, key in (("Source identifier", "identifier"),
                            ("Observed at", "observed_at"),

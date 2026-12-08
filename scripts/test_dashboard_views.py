@@ -1060,6 +1060,27 @@ def test_missing_cache_renders_explicit_unavailable_state_without_paths():
         assert "SYNTHETIC_PRIVATE_PATH" not in page
 
 
+def test_non_failure_error_codes_do_not_report_collection_failed():
+    snapshot = synthetic_snapshot()
+    snapshot["sources"]["events"].update({
+        "status": "fresh", "error_code": "partial_coverage", "coverage_status": "partial",
+    })
+    snapshot["sources"]["companies"] = {
+        "status": "stale", "error_code": "observation_time_unknown",
+        "coverage_status": "complete", "coverage_reasons": [],
+        "collected_at": "2026-11-16T06:00:00Z",
+        "last_success_at": "2026-11-16T06:00:00Z",
+        "freshness_seconds": 86400, "record_count": 0,
+        "quarantined_count": 0, "redacted_count": 0,
+    }
+    health = d.build_system_health_view_model(snapshot)
+    by_id = {row["id"]: row for row in health["rows"]}
+    assert "Only part of this source was collected" in by_id["source-events"]["impact"]
+    assert "No usable cached facts" not in by_id["source-events"]["impact"]
+    assert "does not record an observation time" in by_id["source-companies"]["impact"]
+    assert "The latest collection failed" not in by_id["source-companies"]["impact"]
+
+
 def main():
     tests = [value for name, value in sorted(globals().items())
              if name.startswith("test_") and callable(value)]
