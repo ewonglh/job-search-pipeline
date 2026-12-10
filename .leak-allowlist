@@ -1,0 +1,12 @@
+# Synthetic values that look private but are test or documentation fixtures.
+# Format: <tracked path> <exact matched value>. Read by scripts/check_public_leaks.py.
+# Add an entry only for an invented value, and say why in the pull request.
+# Private host names belong in the untracked .leak-denylist, never here.
+plugins/test_jobs_command.mjs pass@jobs.ts.net
+plugins/test_jobs_command.mjs 192.168.1.4
+scripts/stages.py a@b.com
+scripts/test_stages.py a.b@Meridian.sg
+scripts/check_public_leaks.py 10.0.0.0
+scripts/check_public_leaks.py 172.16.0.0
+scripts/check_public_leaks.py 192.168.0.0
+scripts/check_public_leaks.py 100.64.0.0

@@ -23,6 +23,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Check tracked files for private data
+        working-directory: scripts
+        env:
+          # Private host names and usernames, kept out of Git. Optional.
+          JOBSEARCH_LEAK_DENYLIST: ${{ secrets.LEAK_DENYLIST }}
+        run: python check_public_leaks.py
       - name: Run offline suites
         working-directory: scripts
         run: |
@@ -65,5 +71,6 @@ jobs:
           python test_openclaw_version_contract.py
           python test_openclaw_drain.py
           python test_openclaw_ownership.py
+          python test_check_public_leaks.py
           node test_run_email_ingest.mjs
           node ../plugins/test_jobs_command.mjs
