@@ -34,6 +34,7 @@ jobs:
           python test_submission_snapshot.py
           python test_tracker_compat.py
           python test_posting_admission.py
+          python test_posting_guard.py
           python test_tailor.py
           python test_cv_checks.py
           python test_tailor_preflight.py
