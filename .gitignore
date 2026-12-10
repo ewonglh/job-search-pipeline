@@ -72,3 +72,6 @@ node_modules/
 .DS_Store
 *.bak
 *.broken
+
+# Private leak-check denylist (host names, usernames). Never commit.
+/.leak-denylist
