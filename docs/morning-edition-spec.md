@@ -135,7 +135,7 @@ Keep “Age unknown” explicit where needed. Avoid repeating “Last observatio
 
 ## Delivery
 
-Implement in the current Morning Edition worktree. Keep private captures and runtime cache outside commits. Update the ignored BACKLOG.md with actual working state. The test service reads the existing projection cache from the separate preview worktree on cittagazze.
+Implement in the current Morning Edition worktree. Keep private captures and runtime cache outside commits. Update the ignored BACKLOG.md with actual working state. The test service reads the existing projection cache from the separate preview worktree on the runner host.
 
 The manager owns design decisions and spec interpretation. GPT-6 Luna with xhigh effort performs implementation, routine repository inspection and verification. A separate GPT-6 Luna xhigh task reviews the completed diff against this spec and supported behavior.
 

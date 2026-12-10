@@ -59,17 +59,17 @@ abort signal and reject work after the requester is no longer current. These
 are the observed controls in OpenClaw 2026.10.1 (`e178c39`):
 
 - The installed CLI documents explicit `--session-key` selection in
-  `/home/cittagazze/.npm-global/lib/node_modules/openclaw/docs/cli/agent.md:18,351-359`.
+  `openclaw@2026.10.1: docs/cli/agent.md:18,351-359`.
 - `gateway call` forwards the requested method and params, and the CLI assigns
   session-write scope to `sessions.abort`, in
-  `/home/cittagazze/.npm-global/lib/node_modules/openclaw/dist/gateway-cli-CrxL6kiG.mjs:380-388`
-  and `/home/cittagazze/.npm-global/lib/node_modules/openclaw/dist/call-5IX6yT5Q.mjs:735-740`.
+  `openclaw@2026.10.1: dist/gateway-cli-CrxL6kiG.mjs:380-388`
+  and `openclaw@2026.10.1: dist/call-5IX6yT5Q.mjs:735-740`.
 - `sessions.abort` persists the cancelled event and waits for terminal
   persistence before replying in
-  `/home/cittagazze/.npm-global/lib/node_modules/openclaw/dist/sessions-abort-pB4nadyQ.mjs:224-253,292-298,363-373`.
+  `openclaw@2026.10.1: dist/sessions-abort-pB4nadyQ.mjs:224-253,292-298,363-373`.
 - Browser requests bind to the turn abort signal and check current requester
   authority in
-  `/home/cittagazze/.npm-global/lib/node_modules/openclaw/dist/browser-request-DqgU87BY.mjs:2223-2227,2257-2262,2323-2325`.
+  `openclaw@2026.10.1: dist/browser-request-DqgU87BY.mjs:2223-2227,2257-2262,2323-2325`.
 
 The OpenClaw `2026.11.8` (`2d4ab29`) public-source review confirms the CLI and
 abort interfaces, agent binding validation, terminal persistence wait, and

@@ -15,7 +15,9 @@
 6. Never weaken a test to make a change land. If a test is wrong, fix it in its
    own issue-linked commit and explain why in the message.
 7. Never commit real data. `demo/` holds synthetic data only. See
-   `SANITIZATION.md`.
+   `SANITIZATION.md`. Never publish host names, usernames, home paths, emails
+   or IPs; run `python3 scripts/check_public_leaks.py` before pushing. Coding
+   agents follow `AGENTS.md`.
 8. Keep scripts stdlib-only. A new dependency needs a reason in the pull
    request because it can stop the cron track working.
 9. Put owner-specific settings in a `JOBSEARCH_*` environment variable with a
