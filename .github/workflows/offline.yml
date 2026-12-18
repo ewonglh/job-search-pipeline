@@ -34,6 +34,7 @@ jobs:
         run: |
           python test_queue.py
           python test_queue_eligibility.py
+          python test_queue_retry_later.py
           python test_queue_recovery.py
           python test_queue_intake.py
           python test_attempt_lifecycle.py
