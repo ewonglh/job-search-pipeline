@@ -142,13 +142,13 @@ VARIANT_RE = re.compile(r"^variants/(?:[^/]+/resume|[^/]+)\.tex$")
 TITLE_RE = re.compile(r"^app\((?P<slug>[^)]+)\)\s*:\s*(?P<rest>.*)$")
 
 STATUSES = ("queued", "in_progress", "submitted", "failed", "blocked",
-            "outcome_unknown", "skipped")
+            "outcome_unknown", "skipped", "retry_later")
 # Statuses that still need work: the queue is drained "one item at a time" and
 # ``next`` always returns the oldest of these (never skips past an in-flight
 # item to a newer one).
 UNFINISHED = ("queued", "in_progress")
 APPLICATION_GUARD_STATUSES = ("queued", "in_progress", "submitted", "blocked",
-                              "outcome_unknown")
+                              "outcome_unknown", "retry_later")
 
 # A claim older than this is abandoned, not live. The drain's own budget is
 # 3 hours (10800 s) and its worst observed run is 18 minutes, so 4 hours
@@ -158,6 +158,21 @@ STALE_CLAIM_SECONDS = 4 * 3600
 ATTEMPT_LEASE_SECONDS = 4 * 3600
 OWNER_ID_RE = re.compile(r"^[A-Za-z0-9._:@-]{1,128}$")
 TERMINATION_VERIFIER_CALLBACK = None
+
+# Retry-later lane. A queued item the main lane cannot claim (ineligible, too
+# old, closed, skipped, capped, no fetchable JD) leaves the FIFO head as
+# ``retry_later`` instead of stalling every later item. ``claim --next --lane
+# retry-later`` retries due items; the count includes the first refusal, so an
+# item is retried after 1 day, then 3 days, and is ``blocked`` on its third
+# failed claim.
+RETRY_LANE = "retry-later"
+CLAIM_LANES = ("main", RETRY_LANE)
+RETRY_LATER_MAX_FAILURES = 3
+RETRY_LATER_BACKOFF_SECONDS = {1: 86400, 2: 3 * 86400}
+# The retry lane runs once a day; without slack an item due a few minutes
+# after that run would wait a whole extra day.
+RETRY_LATER_DUE_SLACK_SECONDS = 2 * 3600
+MAX_DEFERRALS_PER_CLAIM = 10
 
 
 def claim_is_stale(item, now=None):
@@ -211,6 +226,18 @@ class QueueStateError(ValueError):
     """The queue cannot be read or safely updated."""
 
 
+class ClaimDeferred(QueueStateError):
+    """This one item cannot be claimed now; the rest of the queue still can.
+
+    ``transient`` marks a refusal (no fetchable JD) that an outage would also
+    cause for every other item, so a deferring claim stops after it.
+    """
+
+    def __init__(self, message, transient=False):
+        super().__init__(message)
+        self.transient = transient
+
+
 class QueueMissingError(QueueStateError):
     """The queue store does not exist. It is not an empty queue."""
 
@@ -240,6 +267,8 @@ QUEUE_HEADER = (
     "# Managed by queue.py (stdlib only); do not hand-edit.\n"
     "# One item per merged tailoring PR. Attempts are durable and never auto-retried.\n"
     "# status: queued -> in_progress -> submitted | blocked | outcome_unknown | failed | skipped\n"
+    "# A queued item that claim refuses moves to retry_later (rechecked after 1 day,\n"
+    "# then 3 days) and becomes blocked on its third refusal.\n"
     "# Merging the variant PR IS the per-CV approval: approved_at/approved_by\n"
     "# are stamped automatically from the merge (mergedAt / mergedBy). No\n"
     "# separate go-ahead is needed before the drain submits the next item.\n"
@@ -930,6 +959,39 @@ def select_next_candidate(items):
     """Shared oldest-first selector, with PR number as the stable tie-breaker."""
     return next((item for item in sort_items(items)
                  if item.get("status", "queued") == "queued"), None)
+
+
+def _utc_stamp(value):
+    """Parse a queue ``...Z`` timestamp; None when missing or malformed."""
+    stamp = norm_ts(value)
+    if not stamp:
+        return None
+    try:
+        return datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def select_retry_candidate(items, now=None):
+    """Oldest due ``retry_later`` item, in the same order as the main FIFO.
+
+    A missing or malformed ``retry_after`` counts as due, so a hand-edited row
+    cannot hide from the retry lane forever.
+    """
+    current = now or datetime.now(timezone.utc)
+    horizon = current + timedelta(seconds=RETRY_LATER_DUE_SLACK_SECONDS)
+    for item in sort_items(items):
+        if item.get("status") != "retry_later":
+            continue
+        due = _utc_stamp(item.get("retry_after"))
+        if due is None or due <= horizon:
+            return item
+    return None
+
+
+def _lane_selector(lane):
+    return select_retry_candidate if lane == RETRY_LANE else select_next_candidate
 
 
 def pr_number_of(item):
@@ -1947,21 +2009,21 @@ def _read_claim_inputs(args, item, queue_items, max_age_days, run_date,
         args.repo, revision)
     matches = identity.matching_routes(item, postings)
     if len(matches) != 1 or not identity.same_posting(matches[0], item):
-        raise QueueStateError("posting link does not identify exactly one current posting")
+        raise ClaimDeferred("posting link does not identify exactly one current posting")
     posting = dict(matches[0])
     clean_meta, meta_verdict, meta_findings = tailor.guard_posting_metadata(posting)
     if (meta_verdict == "hostile" or any(f.get("kind") == "injection"
                                            for f in meta_findings)):
-        raise QueueStateError("current posting metadata requires review")
+        raise ClaimDeferred("current posting metadata requires review")
     if not norm_text(clean_meta.get("company")) or not norm_text(clean_meta.get("role")):
-        raise QueueStateError("current posting lacks verified company or role metadata")
+        raise ClaimDeferred("current posting lacks verified company or role metadata")
     posting["company"] = clean_meta["company"]
     posting["role"] = clean_meta["role"]
     posting["title"] = clean_meta.get("title", "")
     for key in ("posting_url", "posting_link"):
         alias = posting.get(key)
         if alias and "link:" + identity.normalize_posting_url(alias) not in identity.posting_keys(posting):
-            raise QueueStateError("current posting contains a conflicting URL alias")
+            raise ClaimDeferred("current posting contains a conflicting URL alias")
 
     profile_path = args.profile or os.path.join(args.repo, "data", "profile.yaml")
     try:
@@ -1980,27 +2042,35 @@ def _read_claim_inputs(args, item, queue_items, max_age_days, run_date,
     reason = admission_exclusion(posting, skipped, gates, today=run_date,
                                  max_age_days=max_age_days)
     if reason:
-        raise QueueStateError(reason)
+        # Too old, owner-skipped, capped or closed: about this posting only.
+        raise ClaimDeferred(reason)
     skip_sha256 = _optional_file_hash(args.skipped, "owner skip list", True)
     gate_sha256 = _optional_file_hash(args.gates, "owner application caps", True)
 
     fetched = tailor.fetch_jd(posting)
     if not isinstance(fetched, dict) or not isinstance(fetched.get("jd_text"), str) \
             or not fetched["jd_text"].strip():
-        raise QueueStateError("a fresh current job description could not be fetched")
+        # fetch_jd hides the cause (posting gone or network down), so defer
+        # this item but stop the deferring claim after it.
+        raise ClaimDeferred("a fresh current job description could not be fetched",
+                            transient=True)
     guarded_jd = guard_text(fetched["jd_text"])
     if guarded_jd.get("verdict") == "hostile":
-        raise QueueStateError("current job description requires posting-guard review")
+        raise ClaimDeferred("current job description requires posting-guard review")
     if tailor.is_explicitly_closed("\n".join((posting.get("company", ""),
                                                posting.get("role", ""),
                                                posting.get("title", ""),
                                                guarded_jd["clean_text"]))):
-        raise QueueStateError("current posting is explicitly closed")
+        raise ClaimDeferred("current posting is explicitly closed")
     decision = eligibility.evaluate(posting, profile, guarded_jd["clean_text"],
                                     profile_source=profile_source)
     status = decision.get("status") if isinstance(decision, dict) else "unavailable"
     if status not in ("eligible", "unknown"):
-        raise QueueStateError("current eligibility is %s; claim requires eligible" % status)
+        message = "current eligibility is %s; claim requires eligible" % status
+        if status == "unavailable":
+            # The evaluator itself failed: not a fact about this posting.
+            raise QueueStateError(message)
+        raise ClaimDeferred(message)
     if status == "unknown":
         # Owner directive 2026-11-27: a generic unknown decision proceeds like
         # eligible. Credit-bearing and school-approval requirements remain owner
@@ -2013,7 +2083,7 @@ def _read_claim_inputs(args, item, queue_items, max_age_days, run_date,
             or "credit-bearing" in reason or "school approval" in reason
         ]
         if required_owner:
-            raise QueueStateError(
+            raise ClaimDeferred(
                 "current eligibility requires owner review: %s" % ", ".join(required_owner))
     return {
         "posting": posting,
@@ -2030,6 +2100,77 @@ def _read_claim_inputs(args, item, queue_items, max_age_days, run_date,
         "jd_sha256": hashlib.sha256(guarded_jd["clean_text"].encode("utf-8")).hexdigest(),
         "application_id": app_id,
     }
+
+
+def _defer_claim_item(queue_path, pr, lane, reason, expected_identity, log,
+                      now=None):
+    """Move the lane's head item to ``retry_later``, or ``blocked`` when spent.
+
+    Runs under the queue lock and re-checks that the item is still the lane's
+    selection and unchanged, exactly like the claim write does.
+    """
+    current_dt = now or datetime.now(timezone.utc)
+    stamp = current_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    reason = norm_text(reason)
+    with queue_lock(queue_path):
+        rows = load_queue(queue_path)
+        if _browser_owner_from_rows(rows) is not None:
+            raise QueueStateError("browser slot became owned while eligibility was checked")
+        selected = (select_retry_candidate(rows, current_dt) if lane == RETRY_LANE
+                    else select_next_candidate(rows))
+        if selected is None or pr_number_of(selected) != pr:
+            raise QueueStateError("FIFO queue selection changed while eligibility was checked")
+        idx = _unique_item_index(rows, pr)
+        item = dict(rows[idx])
+        expected_status = "retry_later" if lane == RETRY_LANE else "queued"
+        if (item.get("status") != expected_status or item.get("attempt_id")
+                or item.get("submit_gate")):
+            raise QueueStateError("item changed while eligibility was being checked")
+        if _canonical_queue_identity(item) != expected_identity:
+            raise QueueStateError("posting identity changed while eligibility was being checked")
+        previous = 0
+        if lane == RETRY_LANE:
+            try:
+                previous = max(0, int(str(item.get("retry_later_count") or "0")))
+            except ValueError:
+                previous = RETRY_LATER_MAX_FAILURES - 1
+        else:
+            item["retry_later_since"] = stamp
+        failures = previous + 1
+        item["retry_later_count"] = str(failures)
+        item["retry_later_reason"] = reason
+        item["retry_later_last_at"] = stamp
+        if failures >= RETRY_LATER_MAX_FAILURES:
+            item["status"] = "blocked"
+            item["blocked_at"] = stamp
+            item["blocked_evidence"] = json.dumps({
+                "kind": "retry_later_exhausted", "reason": reason,
+                "failed_claims": failures, "checked_at": stamp,
+            }, sort_keys=True, separators=(",", ":"))
+            item.pop("retry_after", None)
+            append_note(item, "retry-later exhausted after %d failed claims: %s"
+                        % (failures, reason))
+        else:
+            item["status"] = "retry_later"
+            item["retry_after"] = (current_dt + timedelta(
+                seconds=RETRY_LATER_BACKOFF_SECONDS[failures])).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ")
+        rows[idx] = item
+        _write_queue_unlocked(queue_path, rows)
+    log("queue: #%s moved to %s (%d failed claim%s): %s" % (
+        pr, item["status"], failures, "" if failures == 1 else "s", reason))
+    return {"pr_number": pr, "reason": reason, "status": item["status"],
+            "retry_after": item.get("retry_after"), "failed_claims": failures}
+
+
+def _emit_no_claim(args, log, defer, deferred):
+    if args.json:
+        print(json.dumps({"claim": None, "deferred": deferred}, ensure_ascii=False)
+              if defer else "null")
+    else:
+        log("queue: no queued items" if not deferred else
+            "queue: no claimable items; %d moved to the retry-later lane" % len(deferred))
+    return 0
 
 
 def cmd_claim(args, log):
@@ -2050,6 +2191,20 @@ def cmd_claim(args, log):
     if not claim_next and not getattr(args, "pr", None):
         log("queue: claim requires --pr or --next")
         return 2
+    lane = getattr(args, "lane", None) or "main"
+    if lane not in CLAIM_LANES:
+        log("queue: --lane must be one of " + ", ".join(CLAIM_LANES))
+        return 2
+    if lane == RETRY_LANE and not claim_next:
+        log("queue: --lane retry-later requires --next")
+        return 2
+    # Deferring is opt-in for the main lane so existing callers keep the old
+    # fail-closed behaviour; the retry lane always defers.
+    defer = claim_next and (bool(getattr(args, "defer_unclaimable", False))
+                            or lane == RETRY_LANE)
+    select = _lane_selector(lane)
+    expected_status = "retry_later" if lane == RETRY_LANE else "queued"
+    deferred = []
     try:
         from posting_admission import configured_max_age_days
         max_age_days = configured_max_age_days()
@@ -2063,52 +2218,65 @@ def cmd_claim(args, log):
         log("queue: claim blocked: " + str(exc))
         return 2
 
-    try:
-        with queue_lock(args.queue):
-            initial = load_queue(args.queue)
-            if _browser_owner_from_rows(initial) is not None:
-                raise QueueStateError("browser slot is still owned; finish the current attempt first")
-            selected = select_next_candidate(initial)
-            if selected is None:
+    while True:
+        try:
+            with queue_lock(args.queue):
+                initial = load_queue(args.queue)
+                if _browser_owner_from_rows(initial) is not None:
+                    raise QueueStateError("browser slot is still owned; finish the current attempt first")
+                selected = select(initial)
+                if selected is None:
+                    if claim_next:
+                        return _emit_no_claim(args, log, defer, deferred)
+                    raise QueueStateError("no queued items")
                 if claim_next:
-                    if args.json:
-                        print("null")
-                    else:
-                        log("queue: no queued items")
-                    return 0
-                raise QueueStateError("no queued items")
-            if claim_next:
-                args.pr = pr_number_of(selected)
-            elif pr_number_of(selected) != args.pr:
-                raise QueueStateError("claim --pr must match FIFO-selected PR #%s" %
-                                      pr_number_of(selected))
-            idx = _unique_item_index(initial, args.pr)
-            item = dict(initial[idx])
-            if item.get("status") != "queued":
-                raise QueueStateError("only a queued item can be claimed")
-            if item.get("attempt_id") or item.get("submit_gate"):
-                raise QueueStateError("queued item retains an unresolved attempt marker")
-    except QueueStateError as exc:
-        log("queue: claim blocked: " + str(exc))
-        return 2
+                    args.pr = pr_number_of(selected)
+                elif pr_number_of(selected) != args.pr:
+                    raise QueueStateError("claim --pr must match FIFO-selected PR #%s" %
+                                          pr_number_of(selected))
+                idx = _unique_item_index(initial, args.pr)
+                item = dict(initial[idx])
+                if item.get("status") != expected_status:
+                    raise QueueStateError("only a queued item can be claimed")
+                if item.get("attempt_id") or item.get("submit_gate"):
+                    raise QueueStateError("queued item retains an unresolved attempt marker")
+        except QueueStateError as exc:
+            log("queue: claim blocked: " + str(exc))
+            return 2
 
-    try:
-        inputs = _read_claim_inputs(args, item, initial, max_age_days, run_date, log)
-    except (OSError, ValueError, RuntimeError) as exc:
-        log("queue: claim blocked: " + str(exc))
-        return 2
+        try:
+            inputs = _read_claim_inputs(args, item, initial, max_age_days, run_date, log)
+        except ClaimDeferred as exc:
+            if not defer:
+                log("queue: claim blocked: " + str(exc))
+                return 2
+            try:
+                deferred.append(_defer_claim_item(
+                    args.queue, args.pr, lane, str(exc),
+                    _canonical_queue_identity(item), log))
+            except (OSError, QueueStateError) as defer_exc:
+                log("queue: claim blocked: %s; could not defer #%s: %s"
+                    % (exc, args.pr, defer_exc))
+                return 2
+            if exc.transient or len(deferred) >= MAX_DEFERRALS_PER_CLAIM:
+                return _emit_no_claim(args, log, defer, deferred)
+            continue
+        except (OSError, ValueError, RuntimeError) as exc:
+            log("queue: claim blocked: " + str(exc))
+            return 2
+        break
 
     try:
         with queue_lock(args.queue):
             latest = load_queue(args.queue)
             if _browser_owner_from_rows(latest) is not None:
                 raise QueueStateError("browser slot became owned while eligibility was checked")
-            selected = select_next_candidate(latest)
+            selected = select(latest)
             if selected is None or pr_number_of(selected) != args.pr:
                 raise QueueStateError("FIFO queue selection changed while eligibility was checked")
             idx = _unique_item_index(latest, args.pr)
             current = dict(latest[idx])
-            if (current.get("status") != "queued" or current.get("attempt_id")
+            if (current.get("status") != expected_status or current.get("attempt_id")
                     or current.get("submit_gate")):
                 raise QueueStateError("item changed while eligibility was being checked")
             if _canonical_queue_identity(current) != inputs["application_id"]:
@@ -2148,6 +2316,9 @@ def cmd_claim(args, log):
                     current[key] = norm_text(inputs["posting"].get(key))
             if inputs.get("apply_url") and not current.get("apply_url"):
                 current["apply_url"] = norm_text(inputs["apply_url"])
+            if lane == RETRY_LANE:
+                current["claim_lane"] = lane
+                current.pop("retry_after", None)
             attempt_id = uuid.uuid4().hex
             runner_id = str(owner_ids[0])
             session_ref = str(owner_ids[1])
@@ -2194,7 +2365,8 @@ def cmd_claim(args, log):
         return 2
     log("queue: claim and browser reservation persisted for #%s" % args.pr)
     if args.json:
-        print(json.dumps(current, indent=2, ensure_ascii=False))
+        payload = {"claim": current, "deferred": deferred} if defer else current
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
         print("claimed: %s" % render_item_line(current))
         print("attempt_id: %s" % attempt_id)
@@ -4248,6 +4420,13 @@ def build_parser():
     claim_target.add_argument("--pr", type=int, help="PR number of the queued item")
     claim_target.add_argument("--next", dest="claim_next", action="store_true",
                               help="atomically claim the oldest queued eligible item")
+    c.add_argument("--lane", choices=CLAIM_LANES, default="main",
+                   help="main: oldest queued item; retry-later: oldest due "
+                        "retry_later item (needs --next, always defers)")
+    c.add_argument("--defer-unclaimable", action="store_true",
+                   help="with --next: move an item that cannot be claimed (ineligible, "
+                        "too old, closed, ...) to retry_later and try the next one; "
+                        "--json then prints {\"claim\": ..., \"deferred\": [...]}")
     c.add_argument("--runner-id", help="required unique browser runner owner")
     c.add_argument("--session-ref", help="required exact browser session reference")
     c.add_argument("--lease-seconds", type=int, default=ATTEMPT_LEASE_SECONDS,

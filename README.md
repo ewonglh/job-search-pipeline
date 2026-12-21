@@ -113,6 +113,16 @@ alternate file. Current tracker rows and owner skip/cap state are checked too.
 The tracker, owner skip list, and cap file must be readable; use an explicit
 `[]` to record a verified empty list. Missing state is unresolved and blocks a
 claim.
+
+A claim refusal about one posting (ineligible or owner review, too old,
+closed, owner-skipped or capped, no fetchable JD, posting-guard review, or a
+posting mismatch) normally blocks the FIFO head. With `claim --next
+--defer-unclaimable`, that item moves to `retry_later` and the claim tries the
+next one; `--json` then prints `{"claim": ..., "deferred": [...]}`. A JD fetch
+failure stops the loop, since an outage would refuse every item. `claim --next
+--lane retry-later` retries the oldest due `retry_later` item, 1 day and then
+3 days after the first refusal; an item is `blocked` on its third failed
+claim.
 Missing, conflicting, or unknown eligibility cannot be overridden with
 `--force` or a generic review note.
 

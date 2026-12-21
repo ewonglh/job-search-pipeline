@@ -87,6 +87,7 @@ def _build_detail_status_labels():
         "outcome_unknown": ("Outcome unverified", "An automated attempt started, but no confirmation was recorded, so it may or may not have been sent."),
         "blocked": ("Blocked", "The attempt stopped at a form question or check that needs you; no submission is implied."),
         "skipped": ("Skipped", "The queue records this item as skipped; no submission is implied."),
+        "retry_later": ("Retry later", "The queue could not claim this item (for example it was ineligible or too old), so the daily retry lane will check it again; no submission is implied."),
     }
     for code in queue_contract.STATUSES:
         labels[("queue", code)] = queue_copy[code]
@@ -1805,6 +1806,7 @@ APPLICATION_STAGE_FILTER_GROUPS = (
 )
 _APPLICATION_QUEUE_BOARD_CODES = frozenset((
     "queued", "in_progress", "failed", "blocked", "skipped", "outcome_unknown",
+    "retry_later",
 ))
 
 
