@@ -417,21 +417,50 @@ def _post(method, payload, token, timeout=20):
         raise RuntimeError("%s %s: %s" % (method, e.code, detail[:300]))
 
 
-def _cfg():
-    with open(os.path.expanduser("~/.openclaw/openclaw.json")) as fh:
-        return json.load(fh)
+SECRETS_ENV = os.path.expanduser("~/.config/secrets/secrets.env")
+DEFAULT_CHAT_ID = 7377889596
+
+
+def _secrets():
+    """KEY=value pairs from the post-OpenClaw secrets home.
+
+    The file is private (0600) and shell-style; surrounding quotes are
+    stripped. Values are never printed.
+    """
+    out = {}
+    try:
+        with open(SECRETS_ENV, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                if key.startswith("export "):
+                    key = key[len("export "):].strip()
+                val = val.strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\"":
+                    val = val[1:-1]
+                out[key] = val
+    except OSError:
+        pass
+    return out
+
+
+def _secret(name, default=None):
+    return os.environ.get(name) or _secrets().get(name) or default
 
 
 def _bot_token():
-    return _cfg()["channels"]["telegram"]["botToken"]
+    token = _secret("TELEGRAM_JOBS_BOT_TOKEN")
+    if not token:
+        raise RuntimeError(
+            "TELEGRAM_JOBS_BOT_TOKEN missing (env or %s)" % SECRETS_ENV)
+    return token
 
 
 def _chat_id():
-    allow = (_cfg().get("commands") or {}).get("ownerAllowFrom") or []
-    for a in allow:
-        if str(a).startswith("telegram:"):
-            return int(str(a).split(":", 1)[1])
-    return 7377889596
+    return int(_secret("TELEGRAM_JOBS_CHAT_ID", DEFAULT_CHAT_ID))
 
 
 def buttons_for(n_yours):

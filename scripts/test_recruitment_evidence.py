@@ -33,6 +33,20 @@ cases = [
     ("OA result", {"body": "You passed the online assessment."}, "oa_passed", "verified"),
     ("interview complete", {"body": "Your technical interview has been completed."},
      "interview_completed", "verified"),
+    ("rejection regret phrasing", {"body": "We regret to inform you that we have chosen to pursue other applicants."},
+     "rejection", "verified"),
+    ("rejection decided other candidates", {"body": "After careful consideration, we've decided to move forward with other candidates for this position."},
+     "rejection", "verified"),
+    ("rejection pursue other candidates", {"body": "At this time, we have decided to pursue other candidates who more closely match this role."},
+     "rejection", "verified"),
+    ("rejection role closed", {"body": "We regret to inform you that the role you applied for has closed and we will keep your application on file."},
+     "rejection", "verified"),
+    ("rejection moved forward another", {"body": "We have moved forward with another candidate for this role."},
+     "rejection", "verified"),
+    ("regret delay is not rejection", {"body": "We regret to inform you of a delay."},
+     "unclassified", "review_required"),
+    ("acknowledgement stays acknowledgement", {"body": "Thank you for applying. We have received your application."},
+     "acknowledgement", "verified"),
 ]
 for label, additions, kind, verification in cases:
     message = dict(BASE)

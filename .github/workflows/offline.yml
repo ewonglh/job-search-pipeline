@@ -34,6 +34,7 @@ jobs:
         run: |
           python test_queue.py
           python test_queue_eligibility.py
+          python test_queue_retry_later.py
           python test_queue_recovery.py
           python test_queue_intake.py
           python test_attempt_lifecycle.py
@@ -62,6 +63,7 @@ jobs:
           python test_outcomes.py
           python test_config.py
           python test_automerge.py
+          python test_review_readiness.py
           python test_review_contract.py
           python test_discover.py
           python test_intake_reporting.py

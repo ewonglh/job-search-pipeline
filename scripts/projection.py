@@ -27,7 +27,7 @@ MAX_BATCH_SIZE = 1000
 MAX_SOURCE_RECORDS = 200000
 SNAPSHOT_HISTORY = 8
 SOURCES = ("tracker", "queue", "events", "ingestion", "intake", "snapshots",
-           "reviews", "preflight", "activities", "companies", "traces")
+           "reviews", "preflight", "activities", "companies")
 HASH40_RE = re.compile(r"^[0-9a-f]{40}$")
 HASH64_RE = re.compile(r"^[0-9a-f]{64}$")
 CODE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
@@ -86,7 +86,14 @@ QUEUE_ENUMS = {
 SOURCE_FRESHNESS = dict(report_snapshot.SOURCE_FRESHNESS_SECONDS)
 SOURCE_FRESHNESS.update({"reviews": 86400, "preflight": 86400,
                          "activities": 14 * 86400, "companies": 30 * 86400,
-                         "intake": 45 * 86400, "traces": 3600})
+                         "intake": 45 * 86400})
+# Source state is automation health, not data age:
+#   fresh    - the scheduled collection completed successfully
+#   running  - a collection is in progress for this source
+#   stale    - a collection was due but failed or gave no conclusive result
+#   unavailable - the source has never been collected successfully
+# SOURCE_FRESHNESS remains as the per-source collection interval for legacy
+# readers; the dashboard derives Stale from failed/never-ran runs instead.
 
 
 class ProjectionError(Exception):
@@ -1107,7 +1114,10 @@ def _record_id(source, position, payload, occurrence):
 
 def _source_success(connection, source, generation, value, collected_at):
     observed = value.get("observed_at")
-    status = "stale" if observed is None else "fresh"
+    # A successful collection is Fresh: the scheduled run completed and gave a
+    # conclusive result. Data age no longer demotes a source to Stale; Stale
+    # means a due run failed or was inconclusive (see _source_failure).
+    status = "fresh"
     coverage_status = value.get("coverage_status", "complete")
     if coverage_status not in ("complete", "partial"):
         coverage_status = "partial"
@@ -1118,13 +1128,9 @@ def _source_success(connection, source, generation, value, collected_at):
     reasons = sorted(set(reasons))
     if coverage_status == "partial" and not reasons:
         reasons = ["partial_coverage"]
-    error = ("partial_coverage" if coverage_status == "partial" else
-             "observation_time_unknown" if observed is None else None)
-    if observed is not None:
-        age = max(0, (datetime.fromisoformat(collected_at.replace("Z", "+00:00"))
-                      - datetime.fromisoformat(observed.replace("Z", "+00:00"))).total_seconds())
-        if age > SOURCE_FRESHNESS[source]:
-            status = "stale"
+    # Observation time is informational only: a successful collection is
+    # Fresh, so a missing time never becomes a Stale trigger or error code.
+    error = "partial_coverage" if coverage_status == "partial" else None
     count = value.get("record_count", len(value["records"]))
     connection.execute("""UPDATE source_state SET active_generation=?,status=?,observed_at=?,
         collected_at=?,last_success_at=?,freshness_seconds=?,error_code=?,record_count=?,
@@ -1368,7 +1374,7 @@ def _make_snapshot(connection, *, as_of, generated_at, snapshot_root):
     snapshot["facts"]["activities"] = activities
     snapshot["facts"]["activity_unmatched_count"] = activity_unmatched
     snapshot["facts"]["activity_coverage"] = {
-        "complete": (activity_source.get("status") in ("fresh", "stale")
+        "complete": (activity_source.get("status") in ("fresh", "stale", "running")
                      and activity_source.get("coverage_status") == "complete"
                      and activity_unmatched == 0)}
     review_rows = _read_active_records(connection, "reviews")
@@ -1379,19 +1385,16 @@ def _make_snapshot(connection, *, as_of, generated_at, snapshot_root):
         review_rows, preflight_rows,
         review_meta[0] if review_meta else 0,
         preflight_meta[0] if preflight_meta else 0)
-    trace_records = _read_active_records(connection, "traces")
-    trace_collection = next((item for item in trace_records
-                             if item.get("kind") == "collection"), None)
-    trace_runs = [item for item in trace_records if item.get("kind") == "run"]
-    snapshot["facts"]["traces"] = {
-        "collection": trace_collection,
-        "runs": trace_runs,
-        "cost_status": "unavailable",
-        "usage_aggregation": "not_computed_overlapping_scopes",
-    }
+    # The traces source (OpenClaw cron run history) was retired 2026-12-13:
+    # scheduling moved to systemd timers, and the gateway-backed collector
+    # could no longer run. Legacy rows may remain in source_state/source_records.
     snapshot["sources"] = sources
+    # observed_at is a freshness signal, not content: sources without an
+    # explicit observation time fall back to the collection time, which would
+    # otherwise make snapshot_id drift on every rebuild. Exclude it so the id
+    # stays stable for identical content.
     source_identity = {name: {key: value.get(key) for key in
-                       ("observed_at", "freshness_seconds", "error_code", "record_count",
+                       ("freshness_seconds", "error_code", "record_count",
                         "quarantined_count", "redacted_count", "coverage_status",
                         "coverage_reasons", "error_quarantined_count")}
                        for name, value in sorted(sources.items())}
@@ -1463,7 +1466,7 @@ def _with_ledger_scan_time(ingestion, events):
     return dict(ingestion, observed_at=scan)
 
 
-def _collect_inputs(paths, trace_data=None):
+def _collect_inputs(paths):
     inputs = {
         "tracker": _read_tracker(paths["tracker"]),
         "queue": _read_queue(paths["queue"]),
@@ -1477,17 +1480,14 @@ def _collect_inputs(paths, trace_data=None):
         "companies": _read_companies(paths["companies"]),
     }
     inputs["ingestion"] = _with_ledger_scan_time(inputs["ingestion"], inputs["events"])
-    if trace_data is not None:
-        import openclaw_traces
-        inputs["traces"] = openclaw_traces.sanitize_collection(trace_data)
+    # The traces source was retired 2026-12-13 (OpenClaw gateway collector).
     return {name: _source_payload(name, value) for name, value in inputs.items()}
 
 
 def collect_projection(*, db_path=None, repo=None, tracker=None, queue=None, ledger=None,
                        ingestion=None, snapshot_root=None, review_state=None,
                        preflight_state=None, intake_dir=None, as_of=None, now=None,
-                       batch_size=DEFAULT_BATCH_SIZE, interrupt_after_batches=None,
-                       trace_data=None):
+                       batch_size=DEFAULT_BATCH_SIZE, interrupt_after_batches=None):
     """Collect local sources and atomically publish the newly assembled view.
 
     ``interrupt_after_batches`` is an in-process test seam. A return with
@@ -1502,7 +1502,7 @@ def collect_projection(*, db_path=None, repo=None, tracker=None, queue=None, led
     generated_at = _now(now)
     paths = _input_paths(repo, tracker, queue, ledger, ingestion, snapshot_root,
                          review_state, preflight_state, intake_dir)
-    inputs = _collect_inputs(paths, trace_data=trace_data)
+    inputs = _collect_inputs(paths)
     connection = _connect_writer(db_path or _db_default())
     try:
         progress_row = connection.execute("SELECT value FROM meta WHERE key='collection_progress'").fetchone()
@@ -1515,11 +1515,7 @@ def collect_projection(*, db_path=None, repo=None, tracker=None, queue=None, led
         connection.commit()
         batches_done = 0
         for source in SOURCES:
-            if source == "traces" and trace_data is None:
-                progress["sources"][source] = {"status": "not_requested"}
-                _put_progress(connection, progress)
-                connection.commit()
-                continue
+            # (The retired traces source no longer needs a not-requested skip.)
             value = inputs[source]
             done, used = _replace_source(connection, source, value, generated_at, batch_size,
                                          batch_limit=interrupt_after_batches,
@@ -1571,9 +1567,8 @@ def read_snapshot(db_path=None):
             source["collection_age_seconds"] = (
                 max(0, int((read_at - datetime.fromisoformat(collected.replace("Z", "+00:00"))).total_seconds()))
                 if collected else None)
-            if (source.get("status") == "fresh" and source["age_seconds"] is not None
-                    and source["age_seconds"] > source.get("freshness_seconds", 0)):
-                source["status"] = "stale"
+            # State is automation health (fresh=run completed, stale=run due
+            # but failed/inconclusive), so data age never demotes a source.
         progress_row = connection.execute("SELECT value FROM meta WHERE key='collection_progress'").fetchone()
         progress = json.loads(progress_row[0]) if progress_row else {"status": "idle"}
         if progress.get("status") == "in_progress":
@@ -1582,6 +1577,12 @@ def read_snapshot(db_path=None):
                 "started_at": progress.get("started_at"),
                 "sources": progress.get("sources", {}),
             }
+            # Sources still being collected in this run are Running.
+            for name, state in (progress.get("sources") or {}).items():
+                if isinstance(state, dict) and state.get("status") == "incomplete":
+                    source = snapshot.get("sources", {}).get(name)
+                    if isinstance(source, dict):
+                        source["status"] = "running"
         else:
             snapshot["collection"] = {"status": "complete"}
         return snapshot
@@ -1650,7 +1651,7 @@ def format_compact(snapshot):
     queue_summary = (
         (", ".join("{} {}".format(key, value)
                    for key, value in sorted(statuses.items())) or "empty")
-        if queue_source.get("status") in ("fresh", "stale") else "unavailable"
+        if queue_source.get("status") in ("fresh", "stale", "running") else "unavailable"
     )
     review = facts.get("review_quality", {})
     model = review.get("first_pass", {}).get("model", {})
@@ -1679,10 +1680,6 @@ def format_compact(snapshot):
             review.get("unique_artifact_heads", 0), model.get("accepted", 0),
             model.get("not_accepted", 0), model.get("unknown", 0),
             owner.get("accepted", 0), owner.get("not_accepted", 0), owner.get("unknown", 0)),
-        "Trace runs: {} · attention: {} · cost unavailable".format(
-            len(facts.get("traces", {}).get("runs", [])),
-            sum(1 for item in facts.get("traces", {}).get("runs", [])
-                if item.get("attention_codes"))),
         "Sources: " + health]
     collection = snapshot.get("collection", {})
     if collection.get("status") == "in_progress":
@@ -1690,46 +1687,6 @@ def format_compact(snapshot):
                       if state.get("status") == "incomplete"]
         lines.append("Collection: in progress" + (" (" + ", ".join(unfinished) + ")" if unfinished else ""))
     return "\n".join(lines)
-
-
-def build_trace_report(snapshot):
-    """Return the allowlisted run drilldown from one cached snapshot."""
-    source = snapshot.get("sources", {}).get("traces", {})
-    facts = snapshot.get("facts", {}).get("traces", {})
-    runs = facts.get("runs", [])
-    return {
-        "schema_version": 1,
-        "snapshot_id": snapshot.get("snapshot_id"),
-        "source": source,
-        "collection": facts.get("collection"),
-        "runs": runs,
-        "cost_status": "unavailable",
-        "usage_aggregation": "not_computed_overlapping_scopes",
-    }
-
-
-def format_traces(snapshot):
-    report = build_trace_report(snapshot)
-    lines = ["Native runs: {} · source {} · cost unavailable".format(
-        len(report["runs"]), report.get("source", {}).get("status", "unavailable"))]
-    for run in report["runs"]:
-        codes = ", ".join(run.get("attention_codes", [])) or "none"
-        tools = run.get("tool_events", [])
-        lines.append("{} / {}: execution={} completion={} business={} application_join={} artifact_join={} delivery={} tools={} trace={} attention={}".format(
-            run.get("job_id") or "unknown", run.get("run_id") or "unknown",
-            run.get("execution_result", "unknown"), run.get("completion_status", "unknown"),
-            run.get("business_result", "unknown"),
-            run.get("application_join_status", "unknown"), run.get("artifact_join_status", "unknown"),
-            run.get("delivery_status", "unknown"), len(tools),
-            run.get("tool_trace_status", "missing"), codes))
-        for tool in tools:
-            lines.append("  {} {} start={} end={} duration_ms={} result={} retry={}".format(
-                tool.get("tool_call_id") or "unknown", tool.get("name") or "unknown",
-                tool.get("started_at") or "unknown", tool.get("finished_at") or "unknown",
-                tool.get("duration_ms") if tool.get("duration_ms") is not None else "unknown",
-                tool.get("result", "unknown"), tool.get("retry_context", "unknown")))
-    return "\n".join(lines)
-
 
 def _parser():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1751,7 +1708,7 @@ def _parser():
     read.add_argument("--db", default=None)
     read.add_argument("--json", action="store_true")
     report = commands.add_parser("report", help="render a cached report (read-only)")
-    report.add_argument("kind", choices=("compact", "health", "funnel", "traces", "analytics"))
+    report.add_argument("kind", choices=("compact", "health", "funnel", "analytics"))
     report.add_argument("--db", default=None)
     report.add_argument("--as-of", default=None)
     report.add_argument("--period", choices=("last12weeks", "thisweek", "thismonth",
@@ -1796,11 +1753,7 @@ def main(argv=None):
             else:
                 print(format_compact(snapshot))
             return 0
-        if args.kind == "traces":
-            result = build_trace_report(snapshot)
-            print(json.dumps(result, indent=2, ensure_ascii=False)
-                  if args.json else format_traces(snapshot))
-            return 0
+
         if args.kind == "analytics":
             import activity_analytics
             report = activity_analytics.build_report(

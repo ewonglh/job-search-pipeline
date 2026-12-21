@@ -23,7 +23,7 @@ JEV_FALLBACK_MODEL (default ``glm-5.3-flash``) and a stable
 malformed replies are not retried on the Go tier.
 
 Auth: ``ZEN_API_KEY`` / ``OPENCODE_ZEN_API_KEY`` env, else the 0600 key file
-``~/.openclaw/credentials/opencode/zen.key`` (same Zen key as the
+``~/.config/secrets/zen.key`` (same Zen key as the
 ``opencode-go`` provider). Egress follows the standard proxy env vars, so the
 gateway-environ inheritance pattern in run-*.sh works unchanged.
 
@@ -46,7 +46,7 @@ FALLBACK_ENDPOINT = os.environ.get(
 FALLBACK_MODEL = os.environ.get("JEV_FALLBACK_MODEL", "glm-5.3-flash")
 KEY_FILE = os.environ.get(
     "JEV_KEY_FILE",
-    os.path.expanduser("~/.openclaw/credentials/opencode/zen.key"))
+    os.path.expanduser("~/.config/secrets/zen.key"))
 TIMEOUT = int(os.environ.get("JEV_TIMEOUT", "15"))
 # The Go tier 400s with MissingSessionID without this header; one stable id
 # per process.

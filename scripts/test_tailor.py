@@ -341,4 +341,11 @@ finally:
     t.fetch = _real_fetch
 assert _hit and _calls == [], _calls
 
+# ---------------------------------------------------------------- url safety
+for _bad in ("file:///etc/passwd", "ftp://example.com/x", "http://127.0.0.1/",
+             "http://10.0.0.5/", "http://169.254.169.254/", "http://[::1]/",
+             "http://localhost:8080/"):
+    assert t.normalize_url(_bad) == "", (_bad, t.normalize_url(_bad))
+    assert t.fetch_jd_html(_bad, attempts=1) is None, _bad
+
 print("test_tailor: all assertions passed")

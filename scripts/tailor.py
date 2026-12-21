@@ -29,10 +29,12 @@ Usage:
 import argparse
 import hashlib
 import html as html_mod
+import ipaddress
 import json
 import os
 from posting_guard import guard_text
 import re
+import socket
 import ssl
 import subprocess
 import sys
@@ -208,9 +210,89 @@ def guard_posting_metadata(posting):
     return clean, verdict, findings
 
 
+def _public_ip(address):
+    try:
+        ip = ipaddress.ip_address(str(address).split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return (ip.is_global and not ip.is_private and not ip.is_loopback
+            and not ip.is_link_local and not ip.is_multicast
+            and not ip.is_reserved and not ip.is_unspecified)
+
+
+def _host_is_blocked(host):
+    host = str(host or "").strip().strip("[]").rstrip(".").lower()
+    if not host:
+        return True
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".localhost"):
+        return True
+    try:
+        ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return False
+    return not _public_ip(host)
+
+
+def validate_url(url):
+    raw = str(url or "").strip()
+    if not raw:
+        raise ValueError("empty URL")
+    if any(ch.isspace() for ch in raw):
+        raise ValueError("URL contains whitespace")
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except ValueError as exc:
+        raise ValueError("malformed URL") from exc
+    if parts.scheme.lower() not in ("http", "https"):
+        raise ValueError("unsupported URL scheme: %s" % (parts.scheme or "none"))
+    if parts.username or parts.password:
+        raise ValueError("URL credentials are not allowed")
+    if not parts.hostname:
+        raise ValueError("URL has no host")
+    if _host_is_blocked(parts.hostname):
+        raise ValueError("URL target host is not public")
+    try:
+        parts.port
+    except ValueError as exc:
+        raise ValueError("URL has an invalid port") from exc
+    return raw
+
+
+def validate_fetch_url(url):
+    raw = validate_url(url)
+    parts = urllib.parse.urlsplit(raw)
+    host = parts.hostname
+    try:
+        ipaddress.ip_address(host.split("%", 1)[0])
+        return raw
+    except ValueError:
+        pass
+    port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError("URL host cannot be resolved: %s" % host) from exc
+    if not infos:
+        raise ValueError("URL host resolved to no addresses: %s" % host)
+    for info in infos:
+        address = info[4][0]
+        if not _public_ip(address):
+            raise ValueError("URL host resolves to a non-public address")
+    return raw
+
+
 def normalize_url(url):
     from application_identity import normalize_posting_url
-    return normalize_posting_url(url)
+    normalized = normalize_posting_url(url)
+    if not normalized:
+        return ""
+    try:
+        validate_url(normalized)
+    except ValueError:
+        return ""
+    return normalized
 
 
 def _ssl_context():
@@ -221,9 +303,17 @@ def _ssl_context():
         return ssl.create_default_context()
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        validate_fetch_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch(url, timeout=30):
+    url = validate_fetch_url(url)
     opener = urllib.request.build_opener(
-        urllib.request.HTTPSHandler(context=_ssl_context()))
+        urllib.request.HTTPSHandler(context=_ssl_context()),
+        _SafeRedirectHandler())
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with opener.open(req, timeout=timeout) as r:
         return r.read().decode("utf-8", "replace")
@@ -243,10 +333,18 @@ def _retry_after(exc, default):
 def fetch_jd_html(url, attempts=3, log=lambda *a: None):
     """GET with bounded retries/backoff; honours Retry-After (capped at 60s)."""
     import time
+    try:
+        url = validate_url(url)
+    except ValueError as exc:
+        log(f"tailor: refusing unsafe URL {url}: {exc}")
+        return None
     last = None
     for i in range(attempts):
         try:
             return fetch(url)
+        except ValueError as exc:
+            log(f"tailor: refusing unsafe URL {url}: {exc}")
+            return None
         except urllib.error.HTTPError as exc:
             last = exc
             retryable = exc.code in (429, 500, 502, 503, 504)

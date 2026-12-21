@@ -280,7 +280,9 @@ with tempfile.TemporaryDirectory() as root:
         ingestion_path=ingest_path, snapshot_root=snapshots_path,
         as_of="2026-02-10", now=NOW)
     assert collected["sources"]["events"]["status"] == "fresh"
-    # Touching or recopied ledger bytes cannot refresh the source observation.
+    # A collection that succeeds is Fresh: data age no longer demotes state.
+    # Touching or recopied ledger bytes cannot refresh the observation time,
+    # but the run itself still completed.
     with open(ledger_path, "w", encoding="utf-8") as fh:
         json.dump({"schema": 1, "coverage": {"complete": False,
                    "observed_at": "2026-01-01T00:00:00Z"}, "events": []}, fh)
@@ -289,7 +291,7 @@ with tempfile.TemporaryDirectory() as root:
         tracker_path=tracker_path, queue_path=queue_path, ledger_path=ledger_path,
         ingestion_path=ingest_path, snapshot_root=snapshots_path,
         as_of="2026-02-10", now=NOW)
-    assert touched["sources"]["events"]["status"] == "stale"
+    assert touched["sources"]["events"]["status"] == "fresh"
     assert touched["sources"]["events"]["observed_at"] == "2026-01-01T00:00:00Z"
     assert touched["sources"]["events"]["last_success_at"] == "2026-02-10T12:00:00Z"
     with open(ledger_path, "w", encoding="utf-8") as fh:
@@ -300,7 +302,7 @@ with tempfile.TemporaryDirectory() as root:
         as_of="2026-02-10", now=NOW)
     assert unknown_observation["sources"]["events"]["observed_at"] is None
     assert unknown_observation["sources"]["events"]["error_code"] == "observation_time_unknown"
-    assert unknown_observation["sources"]["events"]["status"] == "stale"
+    assert unknown_observation["sources"]["events"]["status"] == "fresh"
     os.remove(ledger_path)
     missing = report_snapshot.collect_snapshot(
         tracker_path=tracker_path, queue_path=queue_path, ledger_path=ledger_path,

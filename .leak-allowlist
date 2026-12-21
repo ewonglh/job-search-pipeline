@@ -10,3 +10,4 @@ scripts/check_public_leaks.py 10.0.0.0
 scripts/check_public_leaks.py 172.16.0.0
 scripts/check_public_leaks.py 192.168.0.0
 scripts/check_public_leaks.py 100.64.0.0
+scripts/test_tailor.py 10.0.0.5

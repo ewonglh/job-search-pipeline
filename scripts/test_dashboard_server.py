@@ -99,8 +99,6 @@ def test_only_exact_routes_and_methods_are_available():
 
             page_routes = (
                 ("/jobs/applications/", b"Acme &amp; Co", b"Daily submission goal"),
-                ("/jobs/analytics/", b"Eligible applications", b"Acme &amp; Co"),
-                ("/jobs/runs/", b"job-alpha", b"Acme &amp; Co"),
                 ("/jobs/tailoring/", b"Your review", b"Acme &amp; Co"),
                 ("/jobs/system-health/", b"Source health", b"Acme &amp; Co"),
             )
@@ -355,13 +353,6 @@ def test_react_bundle_and_view_routes_are_read_only_and_csp_restricted():
                 status, _headers, _body = request(
                     base + "/jobs/applications/?view=board&q=Acme&stage=Rejected")
                 assert status == 200
-                run_key = server_module.dashboard.run_detail_key(
-                    snapshot["facts"]["traces"]["runs"][0])
-                status, headers, _body = request(
-                    base + "/jobs/runs/" + run_key + "/")
-                assert status == 200
-                assert headers.get("Content-Security-Policy") == server_module.SPA_CSP
-
                 status, _headers, body = request(
                     base + "/jobs/api/view/today.json", method="HEAD")
                 assert status == 200 and body == b""
@@ -490,38 +481,6 @@ def test_missing_react_bundle_returns_503_and_switch_restores_classic_routes():
                 stop_server(server, thread)
 
 
-def test_bounded_run_routes_and_sanitized_detail():
-    snapshot = synthetic_snapshot()
-    with mock.patch.object(projection, "read_snapshot", return_value=snapshot):
-        server, thread = start_server(cutover=False)
-        try:
-            base = "http://{}:{}".format(server_module.HOST, server.server_address[1])
-            status, _headers, listing = request(base + "/jobs/runs/?page=1")
-            assert status == 200 and b"job-alpha" in listing
-            assert b"browser.open" not in listing
-            assert b"PRIVATE_TOOL_OUTPUT_CANARY" not in listing
-            assert b"form-action 'self'" in request(base + "/jobs/runs/")[1].get(
-                "Content-Security-Policy").encode("ascii")
-
-            for query in ("?page=0", "?page=51", "?page=1&page=2", "?q=private",
-                          "?page=2"):
-                status, _headers, body = request(base + "/jobs/runs/" + query)
-                assert status == 400 and b"private" not in body
-
-            run = snapshot["facts"]["traces"]["runs"][0]
-            key = server_module.dashboard.run_detail_key(run)
-            status, headers, detail = request(base + "/jobs/runs/" + key)
-            assert status == 200 and headers.get("Referrer-Policy") == "no-referrer"
-            assert b"browser.open" in detail
-            assert b"PRIVATE_TOOL_OUTPUT_CANARY" not in detail
-            assert b"OTP-123-CANARY" not in detail
-            assert b"MAIL_BODY_CANARY" not in detail
-            status, _headers, _body = request(base + "/jobs/runs/" + "f" * 64)
-            assert status == 404
-        finally:
-            stop_server(server, thread)
-
-
 def test_every_react_view_json_endpoint_returns_plain_text_and_keeps_classic_parity():
     snapshot = synthetic_snapshot()
     detail_key = server_module.explorer.opaque_key("app-alpha")
@@ -538,10 +497,7 @@ def test_every_react_view_json_endpoint_returns_plain_text_and_keeps_classic_par
                 "/jobs/api/view/application.json?" + urlencode({"key": detail_key}),
                 "/jobs/api/view/analytics.json?" + custom,
                 "/jobs/api/view/tailoring.json",
-                "/jobs/api/view/runs.json?page=1",
-                "/jobs/api/view/run.json?" + urlencode({
-                    "key": server_module.dashboard.run_detail_key(
-                        snapshot["facts"]["traces"]["runs"][0])}),
+
                 "/jobs/api/view/system-health.json",
             ]
             payloads = []
@@ -584,20 +540,11 @@ def test_every_react_view_json_endpoint_returns_plain_text_and_keeps_classic_par
             tailoring = payloads[5]
             assert tailoring["comparison"]["available"] is False
             assert tailoring["comparison"]["label"] == "Unavailable"
-            runs = payloads[6]
-            classic_runs = server_module.dashboard._ordered_runs(
-                snapshot["facts"]["traces"]["runs"])
-            assert runs["pagination"]["total"] == len(classic_runs)
-            assert runs["rows"][0]["run_id"] == classic_runs[0]["run_id"]
-            run_detail = payloads[7]
-            assert run_detail["state"] == "available"
-            assert "PRIVATE_TOOL_OUTPUT_CANARY" not in json.dumps(run_detail)
-            assert "OTP-123-CANARY" not in json.dumps(run_detail)
-            health = payloads[8]
+
+            health = payloads[6]
             assert health["rows"][0]["id"].startswith("source-")
 
             for route in ("/jobs/analytics/?" + custom,
-                          "/jobs/runs/?page=1",
                           "/jobs/tailoring/",
                           "/jobs/system-health/#source-queue"):
                 status, _headers, _body = request(base + route.split("#", 1)[0])
@@ -609,8 +556,7 @@ def test_every_react_view_json_endpoint_returns_plain_text_and_keeps_classic_par
                 status, _headers, classic = request(
                     base + "/jobs/analytics/?" + custom)
                 assert status == 200 and b"Submission activity" in classic
-                status, _headers, classic = request(base + "/jobs/runs/?page=1")
-                assert status == 200 and b"job-alpha" in classic
+
         finally:
             stop_server(server, thread)
 

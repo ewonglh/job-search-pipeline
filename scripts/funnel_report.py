@@ -285,9 +285,9 @@ def build_report(snapshot, *, as_of=None, timezone_name="Asia/Singapore"):
     event_source = sources.get("events", {})
     applications_available = any(
         isinstance(sources.get(name), dict)
-        and sources[name].get("status") in ("fresh", "stale")
+        and sources[name].get("status") in ("fresh", "stale", "running")
         for name in ("tracker", "queue"))
-    events_available = event_source.get("status") in ("fresh", "stale")
+    events_available = event_source.get("status") in ("fresh", "stale", "running")
     return {
         "schema_version": 1,
         "snapshot_id": snapshot.get("snapshot_id"),
@@ -313,10 +313,10 @@ def facts_diagnostics(snapshot):
     facts = snapshot.get("facts", {})
     sources = snapshot.get("sources", {})
     apps_available = any(isinstance(sources.get(name), dict)
-                         and sources[name].get("status") in ("fresh", "stale")
+                         and sources[name].get("status") in ("fresh", "stale", "running")
                          for name in ("tracker", "queue"))
     events_available = (isinstance(sources.get("events"), dict)
-                        and sources["events"].get("status") in ("fresh", "stale"))
+                        and sources["events"].get("status") in ("fresh", "stale", "running"))
     return {"identity_conflict_count": len(facts.get("identity_conflicts", []))
             if apps_available else None,
             "identity_conflict_reasons": dict(sorted(

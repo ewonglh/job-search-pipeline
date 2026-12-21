@@ -60,7 +60,6 @@ PAGES = (
     ("home", "Today", "/jobs/"),
     ("applications", "Applications", "/jobs/applications/"),
     ("analytics", "Analytics", "/jobs/analytics/"),
-    ("runs", "Runs", "/jobs/runs/"),
     ("tailoring", "Tailoring", "/jobs/tailoring/"),
     ("system-health", "System health", "/jobs/system-health/"),
 )

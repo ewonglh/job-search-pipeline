@@ -33,7 +33,7 @@ ROUTES = {
     "/jobs/applications": "page:applications",
     "/jobs/applications/": "page:applications",
     "/jobs/analytics": "page:analytics", "/jobs/analytics/": "page:analytics",
-    "/jobs/runs": "page:runs", "/jobs/runs/": "page:runs",
+
     "/jobs/tailoring": "page:tailoring", "/jobs/tailoring/": "page:tailoring",
     "/jobs/system-health": "page:system-health",
     "/jobs/system-health/": "page:system-health",
@@ -44,8 +44,7 @@ ROUTES = {
     "/jobs/api/view/application.json": "view:application-detail",
     "/jobs/api/view/analytics.json": "view:analytics",
     "/jobs/api/view/tailoring.json": "view:tailoring",
-    "/jobs/api/view/runs.json": "view:runs",
-    "/jobs/api/view/run.json": "view:run-detail",
+
     "/jobs/api/view/system-health.json": "view:system-health",
 }
 SECURITY_HEADERS = (
@@ -68,7 +67,7 @@ SPA_CSP = (
 SPA_SECURITY_HEADERS = tuple(
     (name, SPA_CSP) if name == "Content-Security-Policy" else (name, value)
     for name, value in SECURITY_HEADERS)
-SPA_PAGES = {"applications", "analytics", "runs", "tailoring", "system-health"}
+SPA_PAGES = {"applications", "analytics", "tailoring", "system-health"}
 REACT_JOBS_CUTOVER = True
 VIEW_CACHE_SECONDS = 60
 
@@ -94,8 +93,7 @@ def _classify_web_request(path):
                 or any(not re.fullmatch(r"[A-Za-z0-9._-]+", part) for part in parts)):
             return None
         return "asset", "assets/" + asset
-    if (re.fullmatch(r"applications/[0-9a-f]{64}/?", relative)
-            or re.fullmatch(r"runs/[0-9a-f]{64}/?", relative)):
+    if re.fullmatch(r"applications/[0-9a-f]{64}/?", relative):
         return "index", None
     page = relative[:-1] if relative.endswith("/") else relative
     if page in SPA_PAGES:
@@ -128,21 +126,6 @@ def _parse_application_detail_query(query):
     return key, from_href
 
 
-def _parse_run_detail_query(query):
-    """Accept one bounded opaque key for an existing run-detail URL."""
-    if not isinstance(query, str) or len(query) > 80:
-        raise ValueError("query too long")
-    try:
-        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True,
-                          max_num_fields=1, encoding="utf-8", errors="strict") if query else []
-    except (ValueError, UnicodeError):
-        raise ValueError("malformed query")
-    if (len(pairs) != 1 or pairs[0][0] != "key"
-            or not re.fullmatch(r"[0-9a-f]{64}", pairs[0][1])):
-        raise ValueError("invalid run key")
-    return pairs[0][1]
-
-
 def _parse_shell_view_query(query):
     """Resolve one bounded route path for the shell's active navigation state."""
     if not isinstance(query, str) or len(query) > 512:
@@ -161,22 +144,22 @@ def _parse_shell_view_query(query):
         "/jobs", "/jobs/",
         "/jobs/applications", "/jobs/applications/",
         "/jobs/analytics", "/jobs/analytics/",
-        "/jobs/runs", "/jobs/runs/",
+
         "/jobs/tailoring", "/jobs/tailoring/",
         "/jobs/system-health", "/jobs/system-health/",
         "/jobs/next", "/jobs/next/",
         "/jobs/next/applications", "/jobs/next/applications/",
         "/jobs/next/analytics", "/jobs/next/analytics/",
-        "/jobs/next/runs", "/jobs/next/runs/",
+
         "/jobs/next/tailoring", "/jobs/next/tailoring/",
         "/jobs/next/system-health", "/jobs/next/system-health/",
         "/jobs/analytics", "/jobs/analytics/",
-        "/jobs/runs", "/jobs/runs/",
+
         "/jobs/tailoring", "/jobs/tailoring/",
         "/jobs/system-health", "/jobs/system-health/",
     }
     if (path not in known_paths and not re.fullmatch(
-            r"/jobs/(?:applications|runs)/[0-9a-f]{64}/?", path)
+            r"/jobs/applications/[0-9a-f]{64}/?", path)
             and not re.fullmatch(
                 r"/jobs/next/applications/[0-9a-f]{64}/?", path)):
         raise ValueError("invalid route path")
@@ -242,10 +225,6 @@ def _application_detail_response(snapshot, key, from_href):
     if detail == "ambiguous":
         return 409, {"status": "unavailable", "code": "application_ambiguous"}
     return 200, detail
-
-
-def _run_detail_response(snapshot, key):
-    return 200, dashboard.build_run_detail_view_model(snapshot, key)
 
 
 class DashboardHTTPServer(ThreadingHTTPServer):
@@ -530,7 +509,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 headers=(("Location", "/jobs/"),))
             return
         detail_match = re.fullmatch(r"/jobs/applications/([0-9a-f]{64})", path)
-        run_detail_match = re.fullmatch(r"/jobs/runs/([0-9a-f]{64})", path)
+
         web_path = REACT_JOBS_CUTOVER and (
             path in ("/jobs", "/jobs/", "/jobs/home", "/jobs/home/",
                      "/jobs/index.html")
@@ -540,47 +519,43 @@ class DashboardHandler(BaseHTTPRequestHandler):
         web_request = _classify_web_request(path) if web_path else None
         spa_applications_path = path in ("/jobs/applications", "/jobs/applications/")
         spa_analytics_path = path in ("/jobs/analytics", "/jobs/analytics/")
-        spa_runs_path = path in ("/jobs/runs", "/jobs/runs/")
+
         spa_application_detail_match = re.fullmatch(
             r"/jobs/applications/([0-9a-f]{64})/?", path)
-        spa_run_detail_match = re.fullmatch(
-            r"/jobs/runs/([0-9a-f]{64})", path)
+
         applications_view_path = path == "/jobs/api/view/applications.json"
         application_detail_view_path = path == "/jobs/api/view/application.json"
-        run_detail_view_path = path == "/jobs/api/view/run.json"
+
         shell_view_path = path == "/jobs/api/view/shell.json"
         analytics_view_path = path == "/jobs/api/view/analytics.json"
-        runs_view_path = path == "/jobs/api/view/runs.json"
+
         app_path = path in ("/jobs/applications", "/jobs/applications/")
         analytics_path = path in ("/jobs/analytics", "/jobs/analytics/")
-        runs_path = path in ("/jobs/runs", "/jobs/runs/")
+
         if (web_path and (web_request is None or
                           (separator and not (spa_applications_path
-                                              or spa_analytics_path or spa_runs_path
-                                              or spa_application_detail_match
-                                              or spa_run_detail_match)))
+                                              or spa_analytics_path
+                                              or spa_application_detail_match)))
                 or "%" in path
                 or (not web_path and path not in ROUTES
-                    and not detail_match and not run_detail_match)):
+                    and not detail_match)):
             self._write_response(404, "text/plain; charset=utf-8", b"not found\n")
             return
-        query_path_allowed = (app_path or analytics_path or runs_path
+        query_path_allowed = (app_path or analytics_path
                               or spa_applications_path or spa_analytics_path
-                              or spa_runs_path or spa_application_detail_match
+                              or spa_application_detail_match
                               or applications_view_path or application_detail_view_path
-                              or shell_view_path or analytics_view_path or runs_view_path
-                              or run_detail_view_path)
+                              or shell_view_path or analytics_view_path)
         allow_application_detail_query = (
             REACT_JOBS_CUTOVER and spa_application_detail_match is not None)
         if separator and (
                 not query_path_allowed
-                or (detail_match and not allow_application_detail_query)
-                or run_detail_match):
+                or (detail_match and not allow_application_detail_query)):
             self._write_response(404, "text/plain; charset=utf-8", b"not found\n")
             return
         query_state = None
         application_detail_query = (None, None)
-        run_detail_query = None
+
         shell_current_path = "/jobs/"
         if (app_path or analytics_path or applications_view_path
                 or spa_applications_path or spa_analytics_path
@@ -597,31 +572,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self._write_response(400, "text/plain; charset=utf-8", b"bad request\n")
                 return
-        elif run_detail_view_path:
-            try:
-                run_detail_query = _parse_run_detail_query(query if separator else "")
-            except ValueError:
-                self._write_response(400, "text/plain; charset=utf-8", b"bad request\n")
-                return
+
         elif shell_view_path:
             try:
                 shell_current_path = _parse_shell_view_query(query if separator else "")
             except ValueError:
                 self._write_response(400, "text/plain; charset=utf-8", b"bad request\n")
                 return
-        elif runs_path or spa_runs_path or runs_view_path:
-            try:
-                query_state = dashboard.parse_runs_query(query if separator else "")
-            except ValueError:
-                self._write_response(400, "text/plain; charset=utf-8", b"bad request\n")
-                return
+
         if not self._safe_get_only():
             return
         if web_request is not None:
             self._serve_web_request(*web_request)
             return
-        route = ("page:application-detail" if detail_match else
-                 "page:run-detail" if run_detail_match else ROUTES[path])
+        route = ("page:application-detail" if detail_match else ROUTES[path])
         is_page = route.startswith("page:")
         try:
             snapshot = self._read_snapshot()
@@ -671,15 +635,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "status": "unavailable", "code": "application_view_unavailable"})
                 return
             return
-        if route == "view:run-detail":
-            try:
-                self._send_cached_view_json(
-                    snapshot, route, {"key": run_detail_query},
-                    lambda: _run_detail_response(snapshot, run_detail_query))
-            except (ValueError, KeyError, TypeError, ZeroDivisionError):
-                self._send_json(503, {
-                    "status": "unavailable", "code": "run_view_unavailable"})
-            return
+
         if route == "view:analytics":
             try:
                 self._send_cached_view_json(
@@ -699,15 +655,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(503, {
                     "status": "unavailable", "code": "tailoring_view_unavailable"})
             return
-        if route == "view:runs":
-            try:
-                self._send_cached_view_json(
-                    snapshot, route, query_state,
-                    lambda: dashboard.build_runs_view_model(snapshot, query_state))
-            except (ValueError, KeyError, TypeError, ZeroDivisionError):
-                self._send_json(503, {
-                    "status": "unavailable", "code": "runs_view_unavailable"})
-            return
+
         if route == "view:system-health":
             try:
                 self._send_cached_view_json(
@@ -735,37 +683,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         return
                     body = dashboard.render_snapshot_html(snapshot, page=page,
                         application_key=detail_match.group(1)).encode("utf-8")
-                elif page == "run-detail":
-                    detail = dashboard._run_detail(snapshot, run_detail_match.group(1))
-                    if detail is None:
-                        self._write_response(404, "text/html; charset=utf-8",
-                            dashboard.render_snapshot_html(snapshot, page=page,
-                                run_key=run_detail_match.group(1)).encode("utf-8"))
-                        return
-                    if detail == "ambiguous":
-                        self._write_response(409, "text/html; charset=utf-8",
-                            dashboard.render_snapshot_html(snapshot, page=page,
-                                run_key=run_detail_match.group(1)).encode("utf-8"))
-                        return
-                    body = dashboard.render_snapshot_html(snapshot, page=page,
-                        run_key=run_detail_match.group(1)).encode("utf-8")
+
                 elif page == "applications":
                     body = dashboard.render_snapshot_html(snapshot, page=page,
                         query_state=query_state).encode("utf-8")
                 elif page == "analytics":
                     body = dashboard.render_snapshot_html(snapshot, page=page,
                         query_state=query_state).encode("utf-8")
-                elif page == "runs":
-                    trace_data = dashboard._as_dict(
-                        dashboard._as_dict(snapshot.get("facts")).get("traces"))
-                    total_runs = len(dashboard._ordered_runs(trace_data.get("runs", [])))
-                    total_pages = max(1, (total_runs + dashboard.RUNS_PAGE_SIZE - 1)
-                                      // dashboard.RUNS_PAGE_SIZE)
-                    if query_state > total_pages:
-                        self._write_response(400, "text/plain; charset=utf-8", b"bad request\n")
-                        return
-                    body = dashboard.render_snapshot_html(snapshot, page=page,
-                        query_state=query_state).encode("utf-8")
+
                 else:
                     body = dashboard.render_snapshot_html(snapshot, page=page).encode("utf-8")
             except (ValueError, KeyError, TypeError, ZeroDivisionError):
