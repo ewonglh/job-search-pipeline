@@ -33,7 +33,6 @@ GIT = ["git", "-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.i
        "-c", "commit.gpgsign=false"]
 
 
-
 def git(repo, *args):
     done = subprocess.run(GIT + ["-C", repo, *args], capture_output=True, text=True)
     assert done.returncode == 0, (args, done.stderr)
@@ -249,6 +248,7 @@ prA = {"number": 20, "title": "app(dup-co): tailored 1-page resume variant \u201
        "headRefName": "app/dup-co", "mergedAt": "2026-10-06T09:00:00Z",
        "url": "https://github.com/demo-user/resume/pull/20",
        "mergeCommit": {"oid": "o20"}, "mergedBy": {"login": "demo-user"},
+       "body": "Posting: https://example.com/jobs/dup-co",
        "files": [{"path": "variants/dup-co/resume.tex"}], "_tracker": None}
 prB = dict(prA, number=21, url="https://github.com/demo-user/resume/pull/21",
            mergedAt="2026-10-06T09:30:00Z",
@@ -273,7 +273,8 @@ TRACKER_TWO_ROWS = """
   pr_number: 196
 """
 orion_pr = {
-    "number": 272, "title": "Tailor resume: Orion Games — Intern, Game Programmer",
+    "number": 272,
+    "title": "app(orion-games): tailored 1-page resume variant — Intern, Game Programmer",
     "headRefName": "app/orion-games", "mergedAt": "2026-11-02T15:32:44Z",
     "url": "https://github.com/demo-user/resume/pull/272",
     "mergedBy": {"login": "demo-user"},
@@ -765,6 +766,27 @@ with tempfile.TemporaryDirectory() as root:
     rows = q.load_queue(path)
     assert len(rows) == 1 and rows[0]["status"] == "queued", rows
 
+
+# ---------------------------------------------------------------- incomplete identity
+# Rows without a role or posting link must never enter queue.yaml.
+pr_no_link = {"number": 9022,
+              "title": "app(no-link-co): tailored 1-page resume variant \u2014 Software Intern",
+              "headRefName": "app/no-link-co", "mergedAt": "2026-10-06T10:00:00Z",
+              "url": "https://github.com/demo-user/resume/pull/9022",
+              "mergeCommit": {"oid": "o9022"}, "mergedBy": {"login": "demo-user"},
+              "body": "tailored resume only, no posting URL",
+              "files": [{"path": "variants/no-link-co/resume.tex"}], "_tracker": None}
+pr_no_role = {"number": 9023, "title": "app(no-role-co):",
+              "headRefName": "app/no-role-co", "mergedAt": "2026-10-06T10:30:00Z",
+              "url": "https://github.com/demo-user/resume/pull/9023",
+              "mergeCommit": {"oid": "o9023"}, "mergedBy": {"login": "demo-user"},
+              "body": "Posting: https://example.invalid/jobs/no-role-co",
+              "files": [{"path": "variants/no-role-co/resume.tex"}], "_tracker": None}
+_, added_i, skipped_i = q.enqueue([], [pr_no_link, pr_no_role])
+assert added_i == [], added_i
+reasons_i = dict(skipped_i)
+assert reasons_i[9022] == "incomplete queue item: missing link", skipped_i
+assert reasons_i[9023] == "incomplete queue item: missing role", skipped_i
 
 # ---------------------------------------------------------------- tracker write-back
 # Offline git exercise: a local "origin" bare repo + clone replaces GitHub, so

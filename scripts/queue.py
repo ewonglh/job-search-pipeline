@@ -1288,11 +1288,15 @@ def _gh_merged_prs_paginated(log, on_page=None):
 
 
 def gh_pr_files(number, log):
-    """All changed files of one PR, or None when file metadata is unavailable."""
-    path = f"repos/{GH_REPO}/pulls/{int(number)}/files"
+    """All changed files of one PR, or None when file metadata is unavailable.
+
+    Reads the PR's file list through ``gh pr view`` so an old ``gh`` without
+    ``api --slurp`` and the GET-turned-POST behaviour of ``api -F`` cannot
+    break enqueue metadata.
+    """
     try:
-        proc = _run(["gh", "api", "--paginate", "--slurp", path,
-                     "-F", "per_page=100"], timeout=120)
+        proc = _run(["gh", "pr", "view", str(int(number)), "--repo", GH_REPO,
+                     "--json", "files"], timeout=120)
     except Exception as exc:  # noqa: BLE001
         log(f"queue: file check failed for #{number}: {exc}")
         return None
@@ -1301,22 +1305,14 @@ def gh_pr_files(number, log):
             f"{proc.stderr.strip() or proc.returncode}")
         return None
     try:
-        pages = json.loads(proc.stdout or "[]")
-        if not isinstance(pages, list):
-            raise ValueError("expected page list")
-        if not pages:
-            return []
-        if all(isinstance(page, list) for page in pages):
-            files = [item for page in pages for item in page]
-        elif all(isinstance(item, dict) for item in pages):
-            files = pages
-        else:
-            raise ValueError("malformed file page")
+        files = json.loads(proc.stdout or "{}").get("files", [])
+        if not isinstance(files, list):
+            raise ValueError("expected file list")
         if any(not isinstance(item, dict) or not isinstance(item.get("path"), str)
                or not item.get("path") for item in files):
             raise ValueError("malformed file record")
         return [{"path": item["path"]} for item in files]
-    except (TypeError, ValueError):
+    except (AttributeError, ValueError):
         log(f"queue: file check returned invalid JSON for #{number}")
         return None
 
@@ -3027,6 +3023,14 @@ def enqueue(existing, prs_with_trackers, include_submitted=False, limit=0):
         if postings:
             item.update(identity_evidence(postings[0]))
             item["link"] = normalize_url(postings[0].get("link")) or item["link"]
+            if not norm_text(item.get("role")):
+                # A PR title outside the app(slug): convention carries no role;
+                # the matched posting is the authoritative requisition.
+                item["role"] = norm_text(postings[0].get("role"))
+        missing =[key for key in ("role", "link") if not norm_text(item.get(key))]
+        if missing:
+            skipped.append((number, "incomplete queue item: missing " + ", ".join(missing)))
+            continue
         if any(same_posting(item, row)
                or (not posting_keys(item) and active_key(item) == active_key(row))
                for row in active):
@@ -3455,10 +3459,28 @@ def cmd_status(args, log):
     if args.dry_run:
         log("queue: attempt outcomes must be durably recorded; --dry-run is not allowed")
         return 2
+    manual_override = bool(getattr(args, "manual_override", False))
+    if manual_override and (new != "submitted" or not (
+            args.date and args.sent and args.confirmation_evidence)):
+        log("queue: --manual-override applies only to submitted with --date, "
+            "--sent and --confirmation-evidence")
+        return 2
+    if manual_override:
+        try:
+            datetime.strptime(args.date, "%Y-%m-%d")
+        except (TypeError, ValueError):
+            log("queue: --date must be YYYY-MM-DD")
+            return 2
+        try:
+            import submission_snapshot
+            submission_snapshot.validate_confirmation_evidence(args.confirmation_evidence)
+        except (ImportError, ValueError) as exc:
+            log("queue: confirmation evidence cannot be safely recorded: " + str(exc))
+            return 2
     if args.force:
         log("queue: --force cannot override attempt, eligibility, or terminal-state gates")
         return 2
-    if new == "submitted":
+    if new == "submitted" and not manual_override:
         if not args.date or not args.sent or not args.attempt_id \
                 or not args.confirmation_evidence:
             log("queue: submitted requires --attempt-id, --date, --sent, and "
@@ -3485,7 +3507,7 @@ def cmd_status(args, log):
     if new == "submitted" and not _valid_confirmation_evidence(args.confirmation_evidence):
         log("queue: confirmation evidence must describe the observed success")
         return 2
-    if new == "submitted":
+    if new == "submitted" and not manual_override:
         try:
             import submission_snapshot
             submission_snapshot.validate_confirmation_evidence(args.confirmation_evidence)
@@ -3520,6 +3542,21 @@ def cmd_status(args, log):
                                "failed_at": now_utc(), "failure_evidence": norm_text(args.notes)})
                 else:
                     raise QueueStateError("failed applies only before claim or to the current attempt")
+            elif manual_override:
+                if new != "submitted":
+                    raise QueueStateError("--manual-override applies only to submitted")
+                if cur not in ("queued", "retry_later", "failed", "blocked", "skipped"):
+                    raise QueueStateError("--manual-override applies only to an unclaimed or terminally failed item")
+                if it.get("attempt_id"):
+                    raise QueueStateError("a claimed attempt requires the normal claim flow; use reconcile")
+                _record_submission_confirmation(
+                    it, "manual-" + hashlib.sha256(
+                        ("%s|%s" % (args.pr, args.date)).encode()).hexdigest()[:24],
+                    args.date, args.sent, args.confirmation_evidence, args.route)
+                it["manual_override"] = "true"
+                it["manual_override_at"] = now_utc()
+                it["manual_override_note"] = norm_text(args.notes) or "owner-submitted application recorded manually"
+                it.pop("next_action", None)
             else:
                 if (cur != "in_progress" or it.get("attempt_state") != "authorized"
                         or it.get("submit_gate") != "durable"):
@@ -4454,6 +4491,9 @@ def build_parser():
                     help="observed employer confirmation, required for submitted")
     s.add_argument("--route", help="submission route (site/ATS or LinkedIn Easy Apply)")
     s.add_argument("--notes", help="free-form note (required for failed)")
+    s.add_argument("--manual-override", action="store_true",
+                   help="record an owner-submitted application without a claim "
+                        "(submitted only; requires --date, --sent, --confirmation-evidence)")
     s.add_argument("--evidence-source", help="specific source for blocked or skipped outcome")
     s.add_argument("--evidence-observation", help="concrete blocker or exclusion evidence")
     s.add_argument("--no-tracker", action="store_true",
