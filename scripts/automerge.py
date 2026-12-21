@@ -27,12 +27,14 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 
 from application_identity import (application_id, normalize_posting_url as normalize_url,
                                   posting_keys)
 from posting_admission import configured_max_age_days, freshness_exclusion
 from review_contract import approval_result, canonical_sha256, posting_evidence
+import review_readiness
 from config import (default_repo_dir, default_runtime_path, github_repo_setting,
                     path_setting)
 
@@ -44,6 +46,13 @@ REVIEW_STATE = path_setting("JOBSEARCH_REVIEW_STATE",
 SKIPPED_YAML = path_setting("JOBSEARCH_SKIPPED",
                             default_runtime_path("skipped.yaml"))
 WORK_DIR = path_setting("JOBSEARCH_WORK", default_runtime_path("work"))
+AUTOMERGE_STATE = os.environ.get(
+    "ORCA_AUTOMERGE_STATE",
+    os.path.join(os.path.expanduser("~"), ".local", "state", "orca-pipelines",
+                 "automerge-state.json"))
+# Terminal queue rows are historical audit records: a skipped or failed row
+# may share an application identity with the row that was submitted instead.
+TERMINAL_QUEUE_STATUSES = frozenset({"failed", "skipped"})
 
 
 def log(*a):
@@ -320,18 +329,11 @@ def preflight_candidate(pr, review, work_item=None, queue_module=None,
         if normalize_url(review["audit"].get("posting_url", "")) != posting_link:
             return False, "review posting identity differs from the work item"
         if not isinstance(work_item.get("jd_text"), str) or not work_item["jd_text"].strip():
-            return False, "current job description is unavailable"
-        observed = posting_evidence(work_item, work_item["jd_text"])
-        for key in ("posting_evidence_version", "posting_identity"):
-            if provenance.get(key) != observed[key]:
-                return False, "review requisition evidence requires revalidation"
-        profile = work_item.get("profile")
-        if not isinstance(profile, dict):
-            return False, "current profile is unavailable"
-        if provenance.get("current_jd_sha256") != observed["current_jd_sha256"]:
-            return False, "review is for a different job description"
-        if provenance.get("profile_sha256") != canonical_sha256(profile):
-            return False, "review is for a different profile"
+            return False, review_readiness.MESSAGE_JD_UNAVAILABLE
+        observed = review_readiness.posting_evidence(work_item, work_item["jd_text"])
+        allowed, detail = review_readiness.preflight_work_item_drift(review, work_item)
+        if not allowed:
+            return False, detail
         if work_item.get("master") != "master/resume.tex":
             return False, "work item has an unexpected master resume path"
 
@@ -352,8 +354,9 @@ def preflight_candidate(pr, review, work_item=None, queue_module=None,
             return False, "master resume provenance is stale or mismatched"
         profile_text = _git_output(repo, "show", main_commit + ":" + tailor.PROFILE_PATH)
         current_profile = tailor.parse_yaml_map(profile_text)
-        if canonical_sha256(current_profile) != provenance["profile_sha256"]:
-            return False, "current profile differs from the reviewed profile"
+        allowed, detail = review_readiness.preflight_profile_drift(review, current_profile)
+        if not allowed:
+            return False, detail
         pr_number = int(pr["number"])
         fetched = q._git(repo, "fetch", "--quiet", "--no-tags", "origin",
                          "refs/pull/{}/head".format(pr_number))
@@ -389,6 +392,8 @@ def preflight_candidate(pr, review, work_item=None, queue_module=None,
                     or not normalize_url(item.get("link", ""))
                     or q.entry_pr_number(item) < 1):
                 return False, "queue snapshot has an incomplete application identity"
+            if item.get("status") in TERMINAL_QUEUE_STATUSES:
+                continue
             key = q.active_key(item)
             if key in queue_keys:
                 return False, "queue snapshot has duplicate application identities"
@@ -474,11 +479,11 @@ def preflight_candidate(pr, review, work_item=None, queue_module=None,
         fetched = tailor.fetch_jd(posting)
         if not isinstance(fetched, dict):
             return False, "current job description is unavailable"
-        current = posting_evidence(posting, fetched.get("jd_text"))
+        current = review_readiness.posting_evidence(posting, fetched.get("jd_text"))
         if tailor.is_explicitly_closed(fetched["jd_text"]):
             return False, "current posting is explicitly closed"
         if current != observed:
-            return False, "current job description differs from the reviewed evidence"
+            return False, review_readiness.MESSAGE_CURRENT_JD_CHANGED
         return True, "clear"
     except Exception as exc:
         return False, "preflight failed: " + str(exc)
@@ -569,6 +574,59 @@ def evaluate_readiness(prs, reviewed, skip_prs, skip_links, merged_index,
     return results
 
 
+def write_readiness_state(results, reviewed, path=None):
+    """Persist the latest readiness rows for pipeline-health to inspect.
+
+    The automerge unit exits 0 by design even when every approved PR is
+    blocked, so the health gate reads this state instead of parsing the
+    journal. Writes are atomic so a probe never sees a partial file.
+    """
+    target = path or AUTOMERGE_STATE
+    blocked = []
+    ready = []
+    for row in results:
+        number = row.get("number")
+        entry = reviewed.get(str(number)) if number is not None else None
+        verdict = entry.get("verdict") if isinstance(entry, dict) else None
+        record = {
+            "number": number,
+            "title": str(row.get("title") or "")[:160],
+            "verdict": verdict,
+            "ready": bool(row.get("ready")),
+            "reason": row.get("reason") or "clear",
+        }
+        if record["ready"]:
+            ready.append(number)
+        else:
+            blocked.append(record)
+    payload = {
+        "generated_at": datetime.datetime.now(datetime.timezone.utc)
+        .strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "source": "job-search-automerge",
+        "open_prs": len(results),
+        "ready": ready,
+        "blocked": blocked,
+    }
+    directory = os.path.dirname(os.path.abspath(target))
+    os.makedirs(directory, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".automerge-state.", suffix=".tmp",
+                                     dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temporary, target)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    return payload
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true",
@@ -591,6 +649,10 @@ def main(argv=None):
 
     results = evaluate_readiness(prs, reviewed, skip_prs, skip_links, merged_index,
                                  preflight=command_preflight)
+    try:
+        write_readiness_state(results, reviewed)
+    except Exception as exc:
+        log("automerge: could not write readiness state: " + str(exc))
     if not results:
         print("automerge: no open app/* PRs")
         return 0

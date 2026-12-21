@@ -84,6 +84,8 @@ def test_main_reports_ready_without_merge():
             json.dump(item, fh)
         calls, output = [], io.StringIO()
         with mock.patch.object(am, "WORK_DIR", work_dir), \
+                mock.patch.object(am, "AUTOMERGE_STATE",
+                                  os.path.join(work_dir, "automerge-state.json")), \
                 mock.patch.object(am, "load_reviewed", return_value={"11": review(item=item)}), \
                 mock.patch.object(am, "load_skips", return_value=(set(), set())), \
                 mock.patch.object(am, "load_merged_pr_index", return_value={}), \
@@ -96,6 +98,10 @@ def test_main_reports_ready_without_merge():
         assert "ready-for-owner-merge #11" in output.getvalue(), output.getvalue()
         assert not any("merge" in [str(part).lower() for part in call] for call in calls), calls
         assert calls == [], calls
+        with open(os.path.join(work_dir, "automerge-state.json"), encoding="utf-8") as fh:
+            state = json.load(fh)
+        assert state["ready"] == [11], state
+        assert state["blocked"] == [], state
 
 
 def test_invalid_freshness_config_blocks_even_without_candidates():
@@ -446,6 +452,34 @@ def test_provenance_preflight_and_cap():
                                return_value={"jd_text": item["jd_text"]}):
             allowed, reason = am.preflight_candidate(*args, **kwargs)
         assert allowed, reason
+
+        # Terminal (skipped/failed) historical rows may share an identity with
+        # a submitted row; only active duplicate identities block readiness.
+        terminal_duplicates = (
+            "- company: Synthetic Co\n  role: Software Intern\n"
+            "  link: " + alias_link + "\n  status: submitted\n  pr_number: 21\n"
+            "- company: Synthetic Co\n  role: Software Intern\n"
+            "  link: " + alias_link + "\n  status: skipped\n  pr_number: 22\n"
+            "- company: Synthetic Co\n  role: Software Intern\n"
+            "  link: " + alias_link + "\n  status: failed\n  pr_number: 23\n")
+        with open(queue_file, "w", encoding="utf-8") as fh:
+            fh.write(terminal_duplicates)
+        with mock.patch.object(tailor_module, "fetch_jd",
+                               return_value={"jd_text": item["jd_text"]}):
+            allowed, reason = am.preflight_candidate(*args, **kwargs)
+        assert allowed, reason
+
+        active_duplicates = terminal_duplicates.replace(
+            "status: skipped", "status: submitted").replace(
+            "status: failed", "status: in_progress")
+        with open(queue_file, "w", encoding="utf-8") as fh:
+            fh.write(active_duplicates)
+        with mock.patch.object(tailor_module, "fetch_jd",
+                               return_value={"jd_text": item["jd_text"]}):
+            allowed, reason = am.preflight_candidate(*args, **kwargs)
+        assert not allowed and "duplicate application identities" in reason, (allowed, reason)
+        with open(queue_file, "w", encoding="utf-8") as fh:
+            fh.write("[]\n")
 
         publish("- company: Other Synthetic Co\n  role: Software Intern\n"
                 "  link: https://example.invalid/jobs/other-role\n"
