@@ -160,19 +160,11 @@ _PRIVATE_QUEUE_OWNER_FIELDS = (
 def _source(name, status, now, *, observed_at=None, error_code=None, count=None):
     observed = _timestamp(observed_at)
     collected = _iso_now(now)
-    state = status
-    if status == "fresh" and observed is None:
-        state = "stale"
+    # A successful collection is Fresh regardless of data age; a missing
+    # observation time is informational only, not a Stale trigger.
+    if status == "fresh" and observed is None and not count:
         error_code = error_code or "observation_time_unknown"
-    if status == "fresh" and observed:
-        try:
-            age = max(0, (datetime.fromisoformat(collected.replace("Z", "+00:00"))
-                          - datetime.fromisoformat(observed.replace("Z", "+00:00"))).total_seconds())
-            if age > SOURCE_FRESHNESS_SECONDS[name]:
-                state = "stale"
-        except ValueError:
-            observed = None
-    return {"status": state, "observed_at": observed,
+    return {"status": status, "observed_at": observed,
             "collected_at": collected,
             "last_success_at": collected if status == "fresh" else None,
             "freshness_seconds": SOURCE_FRESHNESS_SECONDS[name],
@@ -296,7 +288,7 @@ def normalize_snapshot(tracker_rows, queue_rows, event_doc, ingestion_state,
             if stamp:
                 submission_moments.append(stamp)
         resume_hash = None
-        snapshots_available = (sources.get("snapshots", {}).get("status") in ("fresh", "stale"))
+        snapshots_available = (sources.get("snapshots", {}).get("status") in ("fresh", "stale", "running"))
         for attempt in qr:
             attempt["snapshot_manifest_status"] = "not_claimed"
             if (attempt.get("status") != "submitted"

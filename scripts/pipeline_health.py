@@ -53,7 +53,7 @@ def _submission_day(application, zone):
 
 
 def _source_usable(source):
-    return isinstance(source, dict) and source.get("status") in ("fresh", "stale")
+    return isinstance(source, dict) and source.get("status") in ("fresh", "stale", "running")
 
 
 def _age_summary(rows, timestamp_fields, reference, zone):
@@ -171,9 +171,9 @@ def build_report(snapshot, *, timezone_name, weekday_goal, weekend_goal,
     last_scan = _local_datetime(ingestion.get("last_scan_at"), zone)
     ingestion_age = (max(0, int((reference - last_scan).total_seconds()))
                      if reference and last_scan else None)
-    scan_status = ("unknown" if ingestion_age is None else
-                   "stale" if ingestion_age > ingestion_source.get("freshness_seconds", 86400)
-                   else "fresh")
+    # Source state is automation health, not data age: the scheduled ingestion
+    # run either completed (fresh) or failed/was inconclusive (stale).
+    scan_status = ingestion_source.get("status", "unknown")
     queue_usable = bool(queue_ok)
     ready_ages = _age_summary(ready_rows, ("enqueued_at", "approved_at"), reference, zone)
     blocked_ages = _age_summary(blocked_rows,

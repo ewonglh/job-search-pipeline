@@ -219,8 +219,13 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
     assert first["published"] is True, first
     snapshot = projection.read_snapshot(str(db))
     assert snapshot["schema_version"] == 1
-    assert snapshot["sources"]["tracker"]["status"] == "stale"
-    assert snapshot["sources"]["tracker"]["error_code"] == "observation_time_unknown"
+    # A successful collection is Fresh by definition: the scheduled run
+    # completed. Without an explicit observation time the source keeps its
+    # recorded observed_at (None when absent); only collection failures or
+    # inconclusive runs produce Stale.
+    assert snapshot["sources"]["tracker"]["status"] == "fresh"
+    assert snapshot["sources"]["tracker"]["observed_at"] is None
+    assert snapshot["sources"]["tracker"]["error_code"] is None
     assert snapshot["sources"]["events"]["status"] == "fresh", snapshot["sources"]["events"]
     assert snapshot["facts"]["events"][0]["event_type"] == "offer"
     review_quality = snapshot["facts"]["review_quality"]
@@ -253,7 +258,34 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
     assert "Daily goal (Asia/Singapore): 1 / 1 confirmed" in compact, compact
     assert "Queue: queued 1" in compact, compact
     assert "Attention: stale in progress 0" in compact, compact
-    assert "Sources: " in compact and "tracker=stale" in compact, compact
+    assert "Sources: " in compact and "tracker=fresh" in compact, compact
+
+    # Running: a source whose progress entry is still incomplete at read time
+    # reports running while the scheduled run executes.
+    running_db = root / "runtime" / "running" / "index.sqlite3"
+    running_paths = _fixture(root / "running",
+                             tracker=[{"company": "Run Co", "role": "Intern",
+                                       "status": "Applied"}])
+    _collect(running_db, running_paths)
+    run_conn = sqlite3.connect(str(running_db))
+    run_conn.execute(
+        "INSERT OR REPLACE INTO meta(key,value) VALUES('collection_progress',?)",
+        (json.dumps({"status": "in_progress", "started_at": "2026-11-16T05:58:00Z",
+                     "sources": {"tracker": {"status": "incomplete"}}}),),)
+    run_conn.commit()
+    run_conn.close()
+    running_sources = projection.read_snapshot(str(running_db))["sources"]
+    assert running_sources["tracker"]["status"] == "running"
+    assert running_sources["queue"]["status"] == "fresh"
+    # A completed run is no longer running: progress flips back to idle/complete.
+    run_conn = sqlite3.connect(str(running_db))
+    run_conn.execute(
+        "INSERT OR REPLACE INTO meta(key,value) VALUES('collection_progress',?)",
+        (json.dumps({"status": "complete"}),),)
+    run_conn.commit()
+    run_conn.close()
+    done_sources = projection.read_snapshot(str(running_db))["sources"]
+    assert done_sources["tracker"]["status"] == "fresh"
     cold_unavailable = {
         "schema_version": 1, "snapshot_id": "c" * 64,
         "generated_at": "2026-11-16T06:00:00Z", "as_of": "2026-11-16",
@@ -361,11 +393,11 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
     recovered_snapshot = projection.read_snapshot(str(db))
     assert recovered_snapshot["sources"]["events"]["status"] == "fresh"
     assert recovered_snapshot["sources"]["events"]["error_code"] is None
-    assert recovered_snapshot["sources"]["tracker"]["error_code"] == "observation_time_unknown"
+    assert recovered_snapshot["sources"]["tracker"]["error_code"] is None
     assert recovered_snapshot["facts"]["events"][0]["event_type"] == "interview_invitation"
 
     # Cold failures stay unavailable; a valid empty source is collected as
-    # empty/stale, never confused with a cold error.
+    # empty/fresh, never confused with a cold error.
     cold_root = root / "cold"
     cold_paths = _fixture(cold_root)
     os.remove(cold_paths["tracker"])
@@ -375,7 +407,7 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
     cold_snapshot = projection.read_snapshot(str(cold_db))
     assert cold_snapshot["sources"]["tracker"]["status"] == "unavailable"
     assert cold_snapshot["sources"]["tracker"]["error_code"] == "source_missing"
-    assert cold_snapshot["sources"]["queue"]["status"] == "stale"
+    assert cold_snapshot["sources"]["queue"]["status"] == "fresh"
     assert cold_snapshot["sources"]["queue"]["record_count"] == 0
     assert cold_snapshot["sources"]["queue"]["empty"] is True
     assert cold_snapshot["sources"]["events"]["status"] == "unavailable"
@@ -922,16 +954,17 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
     assert queue_ts_sources["queue"]["redacted_count"] == 0
     assert queue_ts_sources["queue"]["error_code"] is None
 
-    # Missing optional preflight and activity ledgers do not report source_missing
-    # on a fresh installation; populated timestamps set observed_at accurately.
+    # Missing optional preflight and activity ledgers are successful reads of
+    # empty/declared-incomplete sources, so they are Fresh with their real
+    # error codes; missing observation times are informational only.
     optional_paths = _fixture(root / "optional-missing")
     os.remove(optional_paths["preflight_state"])
     optional_db = root / "optional-missing-db" / "index.sqlite3"
     _collect(optional_db, optional_paths)
     optional_sources = projection.read_snapshot(str(optional_db))["sources"]
-    assert optional_sources["preflight"]["status"] == "stale"
-    assert optional_sources["preflight"]["error_code"] == "observation_time_unknown"
-    assert optional_sources["activities"]["status"] == "stale"
+    assert optional_sources["preflight"]["status"] == "fresh"
+    assert optional_sources["preflight"]["error_code"] is None
+    assert optional_sources["activities"]["status"] == "fresh"
     assert optional_sources["activities"]["error_code"] == "partial_coverage"
 
     ts_preflight = root / "ts-preflight.json"

@@ -50,8 +50,7 @@ def synthetic_snapshot():
                         "age_seconds": 0, "error_code": None},
             "preflight": {"status": "fresh", "observed_at": "2026-11-16T00:00:00Z",
                           "age_seconds": 0, "error_code": None},
-            "traces": {"status": "fresh", "observed_at": "2026-11-16T00:00:00Z",
-                       "age_seconds": 0, "error_code": None},
+
         },
         "facts": {
             "applications": [
@@ -120,22 +119,7 @@ def synthetic_snapshot():
                 ],
                 "interpretation": "Model and owner acceptance remain separate.",
             },
-            "traces": {
-                "collection": {"status": "complete"},
-                "runs": [{
-                    "job_id": "job-alpha", "run_id": "run-alpha",
-                    "execution_result": "succeeded", "completion_status": "succeeded",
-                    "business_result": "unknown", "application_join_status": "matched",
-                    "artifact_join_status": "unknown", "delivery_status": "unknown",
-                    "tool_trace_status": "complete", "attention_codes": ["business_result_unknown"],
-                    "tool_events": [{"name": "browser.open", "started_at": "2026-11-15T09:00:00Z",
-                                     "finished_at": "2026-11-15T09:00:02Z", "duration_ms": 2000,
-                                     "result": "succeeded", "retry_context": "none",
-                                     "raw_arguments": "OTP-123-CANARY",
-                                     "raw_output": "PRIVATE_TOOL_OUTPUT_CANARY"}],
-                }],
-                "cost_status": "unavailable",
-            },
+
         },
     }
 
@@ -222,82 +206,6 @@ def test_stale_blocked_and_unknown_states_remain_visible():
     assert sources["ingestion"]["status"] == "unavailable"
     assert data["funnel"]["mature_cohorts"][0]["eligible_denominator"] == 1
     assert data["funnel"]["mature_cohorts"][0]["coverage"]["status"] == "partial"
-
-
-def test_operations_run_order_detail_privacy_and_paging():
-    snapshot = synthetic_snapshot()
-    traces = snapshot["facts"]["traces"]
-    success = traces["runs"][0]
-    success["application_join_status"] = "unknown"
-    success["artifact_join_status"] = "unknown"
-    success["tool_events"][0]["name"] = "<script>tool</script>"
-    failed = dict(success, run_id="run-failed", execution_result="failed",
-                  completion_status="failed", attention_codes=["scheduler_failed"])
-    incomplete = dict(success, run_id="run-incomplete", execution_result="unknown",
-                      completion_status="unknown", tool_trace_status="incomplete",
-                      attention_codes=["completion_unknown"])
-    traces["runs"] = [success, failed, incomplete]
-    data = d.build_snapshot_data(snapshot)
-    listing = d.render_snapshot_html(snapshot, data=data, page="runs")
-    assert listing.index("Failure") < listing.index("Incomplete / unknown") < listing.index("Successful")
-    assert "run-failed" in listing and "Redacted tool details" not in listing
-    assert "PRIVATE_TOOL_OUTPUT_CANARY" not in listing and "OTP-123-CANARY" not in listing
-
-    key = d.run_detail_key(success)
-    assert key == d.run_detail_key(dict(success, execution_result="failed"))
-    partial = dict(success, run_id="partial", tool_trace_status="partial")
-    assert d._ordered_runs([success, partial])[0] is partial
-    untraced = dict(success, run_id="untraced", tool_trace_status="missing")
-    assert d._run_priority(untraced) == d._run_priority(success) == 2
-    untraced_snapshot = copy.deepcopy(snapshot)
-    untraced_snapshot["facts"]["traces"]["runs"] = [untraced]
-    untraced_rows = d.build_runs_view_model(untraced_snapshot)["rows"]
-    assert untraced_rows[0]["label"] == "Successful"
-    assert untraced_rows[0]["tool_trace"] == "not collected"
-    session_run = dict(success, run_id=None, session_id="synthetic-session")
-    session_key = d.run_detail_key(session_run)
-    assert session_key and session_key != key
-    assert session_key != d.run_detail_key(dict(session_run, session_id="another-session"))
-    session_snapshot = copy.deepcopy(snapshot)
-    session_snapshot["facts"]["traces"]["runs"] = [session_run]
-    assert "Redacted tool timeline" in d.render_snapshot_html(
-        session_snapshot, page="run-detail", run_key=session_key)
-    session_snapshot["facts"]["traces"]["runs"].append(dict(session_run))
-    assert d._run_detail(session_snapshot, session_key) == "ambiguous"
-    detail = d.render_snapshot_html(snapshot, page="run-detail", run_key=key)
-    assert "Redacted tool timeline" in detail
-    assert "&lt;script&gt;tool&lt;/script&gt;" in detail
-    assert "Duration (ms)</dt><dd>2000</dd>" in detail
-    assert "Retry context</dt><dd>none</dd>" in detail
-    assert "Application join</dt><dd>unknown</dd>" in detail
-    for canary in ("PRIVATE_TOOL_OUTPUT_CANARY", "OTP-123-CANARY", "MAIL_BODY_CANARY"):
-        assert canary not in detail
-
-    many = [dict(success, run_id="paged-{}".format(index)) for index in range(22)]
-    report = {"source": {"status": "fresh"}, "runs": many}
-    first = d._render_runs(report, 1)
-    second = d._render_runs(report, 2)
-    assert first.count("<article class='run-card'>") == 20
-    assert second.count("<article class='run-card'>") == 2
-    assert "page 2 of 2" in second and "Previous page" in second
-    report["runs"] = [dict(success, run_id="cap-{}".format(index)) for index in range(1001)]
-    final_page = d._render_runs(report, 50)
-    assert "page 50 of 50" in final_page and "?page=51" not in final_page
-    assert "limited to the first 1000 prioritized runs" in final_page
-    assert d.parse_runs_query("") == 1 and d.parse_runs_query("page=2") == 2
-    for query in ("page=0", "page=51", "page=1&page=2", "q=private", "page=%3Cscript%3E"):
-        try:
-            d.parse_runs_query(query)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("Runs query was accepted: {!r}".format(query))
-    assert "Run history is unverified" in d._render_runs(
-        {"source": {"status": "unavailable"}, "runs": []})
-    assert "No run records were observed" in d._render_runs(
-        {"source": {"status": "fresh"}, "runs": []})
-    assert "cannot establish whether runs occurred" in d._render_runs(
-        {"source": {"status": "stale"}, "runs": []})
 
 
 def test_today_prioritizes_queue_checks_and_sorts_recent_canonical_records():
@@ -901,25 +809,6 @@ def test_react_reporting_models_keep_populations_unknowns_pairs_and_health_ancho
     assert tailoring["comparison"]["label"] == "Unavailable"
     assert "<" not in tailoring["summary"]
 
-    snapshot["sources"]["traces"]["status"] = "unavailable"
-    snapshot["facts"]["traces"]["runs"] = []
-    runs = d.build_runs_view_model(snapshot, 1)
-    assert runs["empty_label"] == "Run history is unverified."
-    assert "0 runs" not in runs["empty_label"]
-    assert runs["empty_href"] == "/jobs/system-health/#source-traces"
-    now = d.dt.datetime(2026, 12, 2, 13, 0, tzinfo=d.dt.timezone.utc)
-    traces_source = {"status": "stale", "error_code": "unsupported_version",
-                     "last_success_at": "2026-11-24T07:14:36Z",
-                     "quarantined_count": 3760, "age_seconds": None}
-    assert d._runs_unverified_label(traces_source, now) == (
-        "Run history is unverified: the installed OpenClaw version is not on the "
-        "collector's supported list. Last successful collection 8d ago; "
-        "3,760 records quarantined.")
-    assert d._runs_unverified_label({"error_code": "<new_code>"}, now) == (
-        "Run history is unverified.")
-    assert d._source_age_label(traces_source, now) == "Last success 8d ago"
-    assert d._source_age_label({"age_seconds": 780}, now) == "13m ago"
-    assert d._source_age_label({"age_seconds": None}, now) == "Age unknown"
 
     health = d.build_system_health_view_model(snapshot)
     assert health["rows"][0]["state"] == "unavailable"
@@ -946,16 +835,7 @@ def test_render_escapes_html_svg_attributes_and_embedded_json():
     assert "Snapshot provenance" in rendered and "Snapshot ID" in rendered
     for canary in ("MAIL_BODY_CANARY", "OTP-123-CANARY", "PRIVATE_TOOL_OUTPUT_CANARY"):
         assert canary not in rendered
-    runs_page = d.render_snapshot_html(snapshot, page="runs")
-    assert "OTP-123-CANARY" not in runs_page
-    assert "PRIVATE_TOOL_OUTPUT_CANARY" not in runs_page
-    assert "browser.open" not in runs_page
-    trace_run_key = d.run_detail_key(snapshot["facts"]["traces"]["runs"][0])
-    run_detail = d.render_snapshot_html(snapshot, page="run-detail",
-                                        run_key=trace_run_key)
-    assert "browser.open" in run_detail
-    assert "OTP-123-CANARY" not in run_detail
-    assert "PRIVATE_TOOL_OUTPUT_CANARY" not in run_detail
+
     assert "Tailoring quality" not in rendered and "Hiring funnel" not in rendered
     assert "Applications" in rendered and "Current status" not in rendered
     detail_key = d._application_rows(snapshot)[0]["application_key"]
@@ -1012,7 +892,6 @@ def test_page_routes_render_only_their_view_and_keep_non_board_pages_bounded():
         "home": ("Daily submission goal", "job-alpha"),
         "applications": ("Acme &amp; Co", "Daily submission goal"),
         "analytics": ("Eligible applications", "Acme &amp; Co"),
-        "runs": ("job-alpha", "Acme &amp; Co"),
         "tailoring": ("Your review", "Acme &amp; Co"),
         "system-health": ("Source health", "Acme &amp; Co"),
     }
@@ -1034,7 +913,7 @@ def test_page_routes_render_only_their_view_and_keep_non_board_pages_bounded():
     expanded["applications"] = list(data["applications"]) + [
         {"company": "Application volume canary", "role": "Synthetic", "status": "Found"}
         for _index in range(500)]
-    for page in ("home", "runs", "tailoring", "system-health"):
+    for page in ("home", "tailoring", "system-health"):
         assert d.render_snapshot_html(snapshot, data=expanded, page=page) == \
             d.render_snapshot_html(snapshot, data=data, page=page)
 

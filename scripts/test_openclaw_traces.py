@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from datetime import datetime, timezone
 
 import openclaw_traces
-import projection
 
 
 CANARIES = (
@@ -93,33 +92,6 @@ def _write_export(root, name, events, *, session_id="session-1", version=1, warn
     (directory / "events.jsonl").write_text(
         "".join(json.dumps(item, sort_keys=True) + "\n" for item in events), encoding="utf-8")
     return directory
-
-
-def _trace_paths(root):
-    root.mkdir(parents=True)
-    repo = root / "repo"
-    runtime = root / "runtime"
-    repo.mkdir()
-    runtime.mkdir()
-    tracker = repo / "applications.yaml"
-    queue = runtime / "queue.yaml"
-    events = runtime / "events.json"
-    ingestion = runtime / "ingestion.json"
-    snapshots = runtime / "snapshots"
-    reviews = runtime / "reviews.json"
-    preflight = runtime / "preflight.json"
-    tracker.write_text("[]\n", encoding="utf-8")
-    queue.write_text("[]\n", encoding="utf-8")
-    events.write_text(json.dumps({"schema": 1, "coverage": {"complete": True}, "events": []}),
-                      encoding="utf-8")
-    ingestion.write_text(json.dumps({"schema": 1, "scopes": {}}), encoding="utf-8")
-    snapshots.mkdir()
-    reviews.write_text(json.dumps({"reviewed": {}}), encoding="utf-8")
-    preflight.write_text(json.dumps({"schema": 1, "records": []}), encoding="utf-8")
-    return {"repo": str(repo), "tracker": str(tracker), "queue": str(queue),
-            "ledger": str(events), "ingestion": str(ingestion),
-            "snapshot_root": str(snapshots), "review_state": str(reviews),
-            "preflight_state": str(preflight)}
 
 
 success = _run("run-1", "job-1", "ok", ts=1794815940000, session_id="session-1",
@@ -537,67 +509,6 @@ with tempfile.TemporaryDirectory(prefix="synthetic-openclaw-traces-") as temp:
         FakeRunner(entries), trajectory_root=Path(__file__).resolve().parents[1])
     assert in_repo["records"] is None and in_repo["error_code"] == "trajectory_root_invalid"
 
-    # Projection accepts only the re-sanitized adapter contract, retains
-    # last-good data on collection failure, and exposes a read-only drilldown.
-    paths = _trace_paths(root / "projection")
-    db_path = root / "projection" / "private" / "index.sqlite3"
-    collected = projection.collect_projection(
-        db_path=str(db_path), as_of="2026-11-16", now=NOW,
-        trace_data=result, **paths)
-    assert collected["published"] is True
-    assert collected["sources"]["traces"]["status"] == "fresh"
-    assert collected["sources"]["traces"]["observed_at"] == "2026-11-16T07:59:04Z"
-    snapshot = projection.read_snapshot(str(db_path))
-    assert snapshot["sources"]["traces"]["observed_at"] == "2026-11-16T07:59:04Z"
-    assert snapshot["facts"]["traces"]["runs"]
-    report = projection.build_trace_report(snapshot)
-    report_text = json.dumps(report, sort_keys=True)
-    assert all(canary not in report_text for canary in CANARIES)
-    warned_snapshot = projection.collect_projection(
-        db_path=str(root / "warned-index.sqlite3"), as_of="2026-11-16", now=NOW,
-        trace_data=warned, **paths)
-    assert warned_snapshot["published"] is True
-    assert warned_snapshot["sources"]["traces"]["coverage_status"] == "partial"
-    assert CANARIES[0].encode() not in (root / "warned-index.sqlite3").read_bytes()
-    assert all(canary not in b"".join(path.read_bytes() for path in db_path.parent.glob("index.sqlite3*"))
-               for canary in (value.encode() for value in CANARIES))
-    failed_refresh = projection.collect_projection(
-        db_path=str(db_path), as_of="2026-11-16", now=NOW,
-        trace_data={"records": None, "error_code": "page_incomplete"}, **paths)
-    assert failed_refresh["published"] is True
-    after_failure = projection.read_snapshot(str(db_path))
-    assert after_failure["sources"]["traces"]["status"] == "stale"
-    assert after_failure["sources"]["traces"]["error_code"] == "page_incomplete"
-    assert len(after_failure["facts"]["traces"]["runs"]) == len(snapshot["facts"]["traces"]["runs"])
-    formatted = projection.format_traces(after_failure)
-    assert "cost unavailable" in formatted
-    assert "application_join=unknown artifact_join=unknown" in formatted
-    assert "tool-call-1" in formatted and "retry=unknown" in formatted
-    assert "start=2026-11-16T07:59:00Z" in formatted
-
-    # Existing projection generation cursors make sanitized trace records
-    # resumable when publication stops between bounded write batches.
-    changed_data = openclaw_traces.collect_native(
-        FakeRunner(entries + [_run("run-6", "job-6", "ok", ts=1794815945000,
-                                   triggerFired=True)]),
-        page_size=2, retention_records=10)
-    assert changed_data["error_code"] is None
-    partial = projection.collect_projection(
-        db_path=str(db_path), as_of="2026-11-16", now=NOW,
-        batch_size=1, interrupt_after_batches=3, trace_data=changed_data, **paths)
-    assert partial["published"] is False
-    check = sqlite3.connect(str(db_path))
-    try:
-        staging = check.execute(
-            "SELECT cursor,total FROM source_generations WHERE source='traces' AND state='staging'").fetchone()
-        assert staging is not None
-        assert 0 <= staging[0] <= staging[1]
-    finally:
-        check.close()
-    resumed = projection.collect_projection(
-        db_path=str(db_path), as_of="2026-11-16", now=NOW,
-        batch_size=1, trace_data=changed_data, **paths)
-    assert resumed["published"] is True
 
 # OpenClaw 2026.11.8 run entries also carry ISO copies of their timestamps.
 iso_entry = _run("run-iso", "job-iso", "ok", ts=1763280000000,

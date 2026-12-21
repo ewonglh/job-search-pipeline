@@ -117,8 +117,7 @@ def _detail_status_entry(field, code):
 
 SOURCE_MIN = 3   # sources with fewer postings collapse into "Other"
 OTHER = "Other"
-RUNS_PAGE_SIZE = 20
-RUNS_MAX_PAGE = 50
+
 
 # Named SVG colours (avoid the '#' in the inline HTML doc; fill via attribute).
 FLOW_COLORS = ["#4c78a8", "#f58518", "#54a24b", "#e45756", "#72b7b2",
@@ -1340,7 +1339,7 @@ def build_snapshot_data(snapshot, timezone_name=None):
         ready_buffer=1, as_of=snapshot.get("as_of"))
     funnel = funnel_report.build_report(
         snapshot, as_of=snapshot.get("as_of"), timezone_name=zone)
-    traces = projection.build_trace_report(snapshot)
+
     facts = _as_dict(snapshot.get("facts"))
     quality_source = _as_dict(facts.get("review_quality"))
     quality = {key: value for key, value in quality_source.items() if key != "records"}
@@ -1396,7 +1395,6 @@ def build_snapshot_data(snapshot, timezone_name=None):
         "applications": _application_rows(snapshot),
         "queue_check_targets": _queue_check_targets(snapshot),
         "sankey": build_snapshot_sankey(snapshot),
-        "runs": traces,
         "quality": quality,
         "funnel": funnel,
         "analytics": dashboard_charts.build_view(snapshot),
@@ -1462,86 +1460,8 @@ SOURCE_ERROR_REASONS = {
 
 
 def _state(value):
-    state = value if value in ("fresh", "stale", "unavailable") else "unknown"
+    state = value if value in ("fresh", "stale", "unavailable", "running") else "unknown"
     return state, state.capitalize()
-
-
-def parse_runs_query(query=""):
-    """Parse a deliberately small, bounded Runs page query."""
-    if query == "":
-        return 1
-    try:
-        values = parse_qs(query, keep_blank_values=True, strict_parsing=True,
-                          max_num_fields=1)
-    except (ValueError, TypeError):
-        raise ValueError("invalid runs query")
-    if not values:
-        return 1
-    if set(values) != {"page"} or len(values["page"]) != 1:
-        raise ValueError("invalid runs query")
-    raw = values["page"][0]
-    if not raw.isdigit() or len(raw) > 2:
-        raise ValueError("invalid runs page")
-    page = int(raw)
-    if page < 1 or page > RUNS_MAX_PAGE:
-        raise ValueError("invalid runs page")
-    return page
-
-
-def run_detail_key(run):
-    """Hash native identity, or supported session/time facts when run ID is absent."""
-    job_id = run.get("job_id")
-    run_id = run.get("run_id")
-    if (not isinstance(job_id, str) or not job_id or len(job_id) > 100
-            or (run_id is not None and
-                (not isinstance(run_id, str) or not run_id or len(run_id) > 100))):
-        return None
-    if run_id is not None:
-        identity = [job_id, run_id]
-    else:
-        identity = [job_id, None] + [run.get(field) for field in
-            ("session_id", "session_key", "started_at", "finished_at")]
-    # Identical incomplete identities resolve to the existing ambiguous state.
-    return hashlib.sha256(json.dumps(identity, separators=(",", ":"),
-                                    ensure_ascii=True).encode("utf-8")).hexdigest()
-
-
-def _run_field(run, key_name):
-    """Return a run field, naming an absent optional tool trace plainly."""
-    value = run.get(key_name)
-    if key_name == "tool_trace_status" and value == "missing":
-        return "not collected"
-    return value
-
-
-def _run_priority(run):
-    execution = run.get("execution_result")
-    completion = run.get("completion_status")
-    if execution in ("failed", "interrupted") or completion == "failed":
-        return 0
-    # Tool traces are an optional source. A missing trace means no detail was
-    # collected, not that the run is in doubt; partial traces still count.
-    if (execution in (None, "unknown") or completion in (None, "unknown")
-            or run.get("tool_trace_status") in ("partial", "incomplete", "unsupported_schema")):
-        return 1
-    if execution == "succeeded" and completion == "succeeded":
-        return 2
-    return 3
-
-
-def _ordered_runs(runs):
-    return sorted((run for run in runs if isinstance(run, dict)), key=lambda run: (
-        _run_priority(run), str(run.get("finished_at") or ""),
-        str(run.get("job_id") or ""), str(run.get("run_id") or "")))
-
-
-def _run_detail(snapshot, key):
-    facts = _as_dict(_as_dict(snapshot.get("facts")).get("traces"))
-    matches = [run for run in facts.get("runs", [])
-               if isinstance(run, dict) and run_detail_key(run) == key]
-    if len(matches) > 1:
-        return "ambiguous"
-    return matches[0] if matches else None
 
 
 SOURCE_LABELS = {
@@ -1550,7 +1470,7 @@ SOURCE_LABELS = {
     "snapshots": "Submission snapshots",
     "reviews": "Review decisions",
     "preflight": "Pre-submission checks",
-    "traces": "Run history",
+
     "events": "Recruiter and interview events",
     "ingestion": "Source ingestion",
     "activities": "Application activity",
@@ -1564,7 +1484,7 @@ SOURCE_IMPACTS = {
     "snapshots": "Confirmed submission counts may be incomplete.",
     "reviews": "Model review decisions may be incomplete.",
     "preflight": "Your review decisions and recorded rework reasons may be incomplete.",
-    "traces": "Run history may be incomplete.",
+
     "events": "Recorded recruiter and interview outcomes may be incomplete.",
     "ingestion": "Some source data may not have been collected.",
     "activities": "Recorded tailoring activity may be incomplete.",
@@ -1588,27 +1508,44 @@ def _source_health_copy(state, error, coverage, impact):
             if impact else "No usable cached facts are available from this source.",
             "Check the source configuration and collection result before relying on this data.",
         )
-    if error == "observation_time_unknown" and state == "stale":
+    if state == "running":
         return (
-            "This source does not record an observation time; " + impact.lower()
-            if impact else "This source does not record an observation time.",
-            "Populate an explicit timestamp if freshness tracking is needed for this source.",
-        )
-    if coverage in ("partial", "incomplete"):
-        return (
-            "Only part of this source was collected; " + impact.lower()
-            if impact else "Only part of this source was collected, so some records may be missing.",
-            "Review the coverage reasons and resolve the collection gap.",
+            "A collection is running for this source.",
+            "No action is needed; this updates when the run completes.",
         )
     if state == "stale":
+        if error == "observation_time_unknown":
+            return (
+                "This source does not record an observation time; " + impact.lower()
+                if impact else "This source does not record an observation time.",
+                "Populate an explicit timestamp if freshness tracking is needed for this source.",
+            )
+        if coverage in ("partial", "incomplete"):
+            return (
+                "Only part of this source was collected; " + impact.lower()
+                if impact else "Only part of this source was collected, so some records may be missing.",
+                "Review the coverage reasons and resolve the collection gap.",
+            )
         return (
-            "The last recorded data is older than its freshness window; " + impact.lower()
-            if impact else "The last observed data is older than its freshness window.",
-            "Review the source and refresh its cached data when appropriate.",
+            "The last scheduled collection did not complete or gave no conclusive result; " + impact.lower()
+            if impact else "The last scheduled collection did not complete or gave no conclusive result.",
+            "Check the collection result and run it again when safe.",
         )
     if state == "fresh":
+        if error == "observation_time_unknown":
+            return (
+                "This source does not record an observation time; " + impact.lower()
+                if impact else "This source does not record an observation time.",
+                "Populate an explicit timestamp if freshness tracking is needed for this source.",
+            )
+        if coverage in ("partial", "incomplete"):
+            return (
+                "Only part of this source was collected; " + impact.lower()
+                if impact else "Only part of this source was collected, so some records may be missing.",
+                "Review the coverage reasons and resolve the collection gap.",
+            )
         return (
-            "The latest cached information is within its freshness window.",
+            "The latest scheduled collection completed successfully.",
             "No source action is indicated by this snapshot.",
         )
     return (
@@ -1624,7 +1561,7 @@ def _render_sources(sources):
     else:
         out.append("<div class='source-ledger-head'><span>Source</span>"
                    "<span>Freshness</span><span>Last update</span></div>")
-    priority = {"unavailable": 0, "stale": 1, "unknown": 2, "fresh": 3}
+    priority = {"unavailable": 0, "stale": 1, "running": 2, "unknown": 3, "fresh": 4}
     for name, value in sorted(sources.items(), key=lambda pair: (
             priority[_state(_as_dict(pair[1]).get("status"))[0]], pair[0])):
         value = _as_dict(value)
@@ -1646,7 +1583,7 @@ def _render_sources(sources):
         for detail_label, key in (("Observed at", "observed_at"),
                            ("Collected", "collected_at"),
                            ("Last successful collection", "last_success_at"),
-                           ("Freshness window (seconds)", "freshness_seconds"),
+                           ("Expected run window (seconds)", "freshness_seconds"),
                            ("Source error code", "error_code"),
                            ("Coverage status", "coverage_status"),
                            ("Coverage reasons", "coverage_reasons"),
@@ -1899,7 +1836,7 @@ def _render_applications(applications, sankey, sources, state=None, selection_no
         out.append("<p class='result-count' role='status'>{}</p>".format(_e(selection_note)))
     if all(value == "unavailable" for value in app_source_status.values()):
         out.append("<p class='caveat' role='status'>Application data unavailable. <a href='/jobs/system-health/'>Source health</a></p>")
-    elif any(value != "fresh" for value in app_source_status.values()):
+    elif any(value not in ("fresh", "running") for value in app_source_status.values()):
         states = ", ".join("{}: {}".format(name, value)
                             for name, value in sorted(app_source_status.items()))
         out.append("<p class='caveat' role='status'>{} · <a href='/jobs/system-health/'>Source health</a></p>".format(_e(states.capitalize())))
@@ -2060,7 +1997,7 @@ def _render_edition_status(generated_at, sources):
             timestamp = "Snapshot <time datetime='{}'>{}</time>".format(_e(generated_at), _e(label))
     counts = Counter(_state(_as_dict(source).get("status"))[0] for source in sources.values())
     summary = " · ".join("{} {}".format(counts[state], state)
-                         for state in ("stale", "unavailable", "unknown") if counts[state])
+                         for state in ("stale", "running", "unavailable", "unknown") if counts[state])
     if not summary:
         summary = "Sources up to date" if counts else "Source status unknown"
     return ("<div class='edition-status'><span>{}</span>"
@@ -2075,16 +2012,17 @@ def build_shell_view_model(sources, current_path="/jobs/"):
                      for value in source_rows.values())
     summary = " · ".join(
         "{} {}".format(counts[state], state)
-        for state in ("stale", "unavailable", "unknown") if counts[state])
+        for state in ("stale", "running", "unavailable", "unknown") if counts[state])
     short_summary = " · ".join(
         "{} {}".format(counts[state], label)
-        for state, label in (("stale", "stale"), ("unavailable", "down"),
-                             ("unknown", "unknown")) if counts[state])
+        for state, label in (("stale", "stale"), ("running", "running"),
+                             ("unavailable", "down"), ("unknown", "unknown"))
+        if counts[state])
     if not summary:
         summary = "Sources up to date" if counts else "Source status unknown"
         short_summary = summary
-    priorities = {"unavailable": 0, "stale": 1, "unknown": 2, "fresh": 3}
-    icons = {"fresh": "check", "stale": "clock",
+    priorities = {"unavailable": 0, "stale": 1, "running": 2, "unknown": 3, "fresh": 4}
+    icons = {"fresh": "check", "stale": "clock", "running": "loader-circle",
              "unavailable": "circle-alert", "unknown": "circle-help"}
     rows = []
     for name, value in sorted(source_rows.items(), key=lambda pair: (
@@ -2102,13 +2040,12 @@ def build_shell_view_model(sources, current_path="/jobs/"):
         ("Today", "/jobs/"),
         ("Applications", "/jobs/applications/"),
         ("Analytics", "/jobs/analytics/"),
-        ("Runs", "/jobs/runs/"),
         ("Tailoring", "/jobs/tailoring/"),
         ("System health", "/jobs/system-health/"),
     )
     phone_labels = {
         "Today": "Today", "Applications": "Apps", "Analytics": "Analytics",
-        "Runs": "Runs", "Tailoring": "Tailoring", "System health": "Health",
+        "Tailoring": "Tailoring", "System health": "Health",
     }
     current_path = current_path if isinstance(current_path, str) else "/jobs/"
 
@@ -2117,8 +2054,6 @@ def build_shell_view_model(sources, current_path="/jobs/"):
             return current_path in ("/jobs", "/jobs/")
         if href == "/jobs/applications/":
             return current_path.startswith("/jobs/applications")
-        if href == "/jobs/runs/":
-            return current_path.startswith("/jobs/runs/")
         return current_path in (href, href[:-1])
 
     return {
@@ -2137,7 +2072,7 @@ def build_shell_view_model(sources, current_path="/jobs/"):
             "health_label": "System health",
             "sources": rows,
             "counts": {state: counts[state] for state in
-                       ("fresh", "stale", "unavailable", "unknown")},
+                       ("fresh", "stale", "running", "unavailable", "unknown")},
         },
     }
 
@@ -2325,11 +2260,11 @@ def build_today_view_model(data):
         ready_note = "Stale source · {}".format(
             _age_seconds(queue_source.get("age_seconds")))
     else:
-        ready_label = {"fresh": "Ready in queue",
+        ready_label = {"fresh": "Ready in queue", "running": "Ready in queue",
                        "unavailable": "Queue count unavailable",
                        "unknown": "Queue count unknown"}[queue_state]
         ready_note = (_age_seconds(queue_source.get("age_seconds"))
-                      if queue_state == "fresh" else "Count not available")
+                      if queue_state in ("fresh", "running") else "Count not available")
     if ready is None:
         ready = "Unavailable" if queue_state == "unavailable" else "Unknown"
     if queue_state == "stale" and has_attempt_check:
@@ -2462,7 +2397,7 @@ def build_today_view_model(data):
         "Daily goal", goal_number, goal_display, goal_state,
         None, goal_info)
 
-    queue_value = (ready if queue_state in ("fresh", "stale")
+    queue_value = (ready if queue_state in ("fresh", "stale", "running")
                    and type(ready) is int and ready >= 0 else None)
     if queue_state == "stale":
         queue_display = ("Last recorded {}".format(queue_value)
@@ -2478,6 +2413,12 @@ def build_today_view_model(data):
         queue_info = (
             "Shows items recorded as ready in the queue. Source freshness is listed "
             "in the top bar.")
+    elif queue_state == "running":
+        queue_display = "Refreshing" if queue_value is not None else "Unknown"
+        queue_label = "Running"
+        queue_info = (
+            "Shows items recorded as ready in the queue. A collection is running; "
+            "the count updates when it completes.")
     else:
         queue_display = "Unavailable" if queue_state == "unavailable" else "Unknown"
         queue_label = queue_state_label
@@ -2606,6 +2547,8 @@ def _render_recent_applications(applications, sources, view_rows=None):
            "<h2 id='recent-heading'>Recent applications</h2>"]
     if tracker_state == "stale":
         out.append("<p class='caveat recent-note'>Application tracker evidence is stale; recorded stages may have changed.</p>")
+    elif tracker_state == "running":
+        out.append("<p class='caveat recent-note'>Application tracker collection is running; recorded stages may update shortly.</p>")
     elif tracker_state == "unavailable":
         out.append("<p class='caveat recent-note'>Application tracker evidence is unavailable.</p>")
     out.append("<ol class='recent-list'>")
@@ -2895,143 +2838,6 @@ def _render_company_analytics(view, state):
     if len(companies) > 20:
         out.append("<li>{} additional companies are omitted from this summary.</li>".format(len(companies) - 20))
     out.append("</ul></section>")
-    return "".join(out)
-
-
-def _render_runs(trace_report, page=1):
-    source = _as_dict(trace_report.get("source"))
-    state, state_label = _state(source.get("status"))
-    collection = _as_dict(trace_report.get("collection"))
-    incomplete = (state != "fresh" or source.get("coverage_status") in ("partial", "incomplete")
-                  or collection.get("status") in ("partial", "incomplete"))
-    all_runs = _ordered_runs(trace_report.get("runs", []))
-    page_count = min(RUNS_MAX_PAGE, max(1, (len(all_runs) + RUNS_PAGE_SIZE - 1) // RUNS_PAGE_SIZE))
-    page = min(max(1, page), page_count)
-    runs = all_runs[(page - 1) * RUNS_PAGE_SIZE:page * RUNS_PAGE_SIZE]
-    opening = ("Run history is unverified. Incomplete history cannot establish whether runs occurred."
-               if incomplete else "Cached run records appear below, with failures and incomplete runs first.")
-    if not runs:
-        message = ("Run history is unverified; incomplete history cannot establish whether runs occurred."
-                   if incomplete else "No run records were observed in this snapshot.")
-        out = ["<p class='empty' role='status'>{} <a href='/jobs/system-health/#source-traces'>"
-               "Inspect run history source</a></p>".format(_e(message)),
-               "<details class='report-disclosure'><summary>Run collection details</summary>"
-               "<p>Tool details are sanitized. Application and artifact joins remain unknown when the source cannot establish them; cost is not estimated.</p>"]
-        if source.get("error_code") or collection:
-            out.append("<dl class='key-value'>")
-            for label, value in (("Source error code", source.get("error_code")),
-                                 ("Collection status", collection.get("status"))):
-                if value is not None:
-                    out.append("<dt>{}</dt><dd>{}</dd>".format(
-                        _e(label), _e(_display(value, "unknown", 80))))
-            out.append("</dl>")
-        return "".join(out) + "</details>"
-    out = ["<p class='intro'>{}</p>".format(_e(opening)),
-           "<p><span class='state {}'>Run history: {}</span></p>".format(
-               state, _e(state_label)),
-           "<details class='report-disclosure'><summary>How run history is collected</summary>"
-           "<p>Tool details are sanitized. Application and artifact joins remain unknown when the source cannot establish them; cost is not estimated.</p>"]
-    if source.get("error_code") or collection:
-        out.append("<dl class='key-value'>")
-        for label, value in (("Source error code", source.get("error_code")),
-                             ("Collection status", collection.get("status"))):
-            if value is not None:
-                out.append("<dt>{}</dt><dd>{}</dd>".format(
-                    _e(label), _e(_display(value, "unknown", 80))))
-        out.append("</dl>")
-    out.append("</details>")
-    out.append("<p class='result-count' role='status'>{} runs · page {} of {}</p>".format(
-        len(all_runs), page, page_count))
-    if len(all_runs) > RUNS_MAX_PAGE * RUNS_PAGE_SIZE:
-        out.append("<p class='caveat'>This view is limited to the first {} prioritized runs.</p>".format(
-            RUNS_MAX_PAGE * RUNS_PAGE_SIZE))
-    out.append("<div class='run-list'>")
-    for run in runs:
-        job = _display(run.get("job_id"), "Unknown job", 100)
-        run_id = _display(run.get("run_id"), "Unknown run", 100)
-        priority = _run_priority(run)
-        label = {0: "Failure", 1: "Incomplete / unknown", 2: "Successful"}.get(priority, "Needs review")
-        key = run_detail_key(run)
-        heading = "{} · {}".format(_e(job), _e(run_id))
-        if key:
-            heading = "<a href='/jobs/runs/{}'>{}</a>".format(key, heading)
-        out.append("<article class='run-card'><h3><span class='state'>{}</span> {}</h3>".format(
-            _e(label), heading))
-        out.append("<dl class='key-value'>")
-        for label, key_name in (("Execution", "execution_result"),
-                                ("Completion", "completion_status"),
-                                ("Tool trace", "tool_trace_status")):
-            out.append("<dt>{}</dt><dd>{}</dd>".format(
-                _e(label), _e(_display(_run_field(run, key_name), "unknown", 100))))
-        out.append("</dl><details><summary>Additional run evidence</summary>")
-        attention = run.get("attention_codes") or []
-        out.append("<p class='details'>Attention codes: {}</p>".format(
-            _e(", ".join(_display(code, "unknown", 80) for code in attention) or "none")))
-        out.append("<p><strong>Business result:</strong> {} · <strong>Application join:</strong> {} · <strong>Artifact join:</strong> {} · <strong>Delivery:</strong> {}</p></details>".format(
-            *[_e(_display(run.get(key_name), "unknown", 80)) for key_name in
-              ("business_result", "application_join_status", "artifact_join_status", "delivery_status")]))
-        out.append("</article>")
-    out.append("</div><nav class='pagination' aria-label='Run pages'>")
-    if page > 1:
-        out.append("<a href='/jobs/runs/?page={}'>Previous page</a>".format(page - 1))
-    if page < page_count:
-        out.append("<a href='/jobs/runs/?page={}'>Next page</a>".format(page + 1))
-    out.append("</nav><details><summary>Run evidence notes</summary><p>Tool timeline details open on each run page. Cost is unavailable and is not estimated.</p></details>")
-    return "".join(out)
-
-def _render_run_detail(run):
-    if run == "ambiguous":
-        return "<p class='empty' role='status'>This run key matches multiple records. Return to Runs and choose a specific run.</p>"
-    if run is None:
-        return "<p class='empty' role='status'>Run details are unavailable in this snapshot.</p>"
-    out = ["<p><a href='/jobs/runs/'>Back to runs</a></p>",
-           "<section class='panel run-card'><h3>{} · {}</h3><dl class='key-value'>".format(
-               _e(_display(run.get("job_id"), "Unknown job", 100)),
-               _e(_display(run.get("run_id"), "Unknown run", 100)))]
-    for label, key_name in (("Execution", "execution_result"),
-                            ("Completion", "completion_status"),
-                            ("Business result", "business_result"),
-                            ("Tool trace", "tool_trace_status"),
-                            ("Run duration (ms)", "duration_ms"),
-                            ("Retry context", "retry_context"),
-                            ("Started", "started_at"), ("Finished", "finished_at")):
-        value = _run_field(run, key_name)
-        if key_name.endswith("_ms") and (type(value) is not int or value < 0):
-            value = "unknown"
-        elif key_name.endswith("_at") and value:
-            value = _visible_datetime(value)
-        out.append("<dt>{}</dt><dd>{}</dd>".format(
-            _e(label), _e(_display(value, "unknown", 100))))
-    out.append("</dl><details><summary>Application and artifact joins</summary><dl class='key-value'>")
-    for label, key_name in (("Application join", "application_join_status"),
-                            ("Artifact join", "artifact_join_status"),
-                            ("Delivery", "delivery_status")):
-        out.append("<dt>{}</dt><dd>{}</dd>".format(
-            _e(label), _e(_display(run.get(key_name), "unknown", 100))))
-    out.append("</dl></details><p>Attention codes: {}</p></section>".format(
-        _e(", ".join(_display(code, "unknown", 80)
-                      for code in run.get("attention_codes", [])) or "none")))
-    tools = run.get("tool_events") or []
-    if tools:
-        out.append("<section class='panel'><h3>Redacted tool timeline</h3>"
-                   "<details><summary>What is included</summary><p>Only sanitized tool names, event times, durations, results, and retry context are shown. Raw arguments and output are omitted.</p></details><ol class='timeline'>")
-        for tool in tools:
-            if not isinstance(tool, dict):
-                continue
-            duration = tool.get("duration_ms")
-            if type(duration) is not int or duration < 0:
-                duration = "unknown"
-            out.append("<li><strong>{}</strong><p class='meta'>Tool call: {}</p><dl class='key-value'><dt>Started</dt><dd>{}</dd><dt>Finished</dt><dd>{}</dd><dt>Duration (ms)</dt><dd>{}</dd><dt>Result</dt><dd>{}</dd><dt>Retry context</dt><dd>{}</dd></dl></li>".format(
-                _e(_display(tool.get("name"), "Unknown tool", 100)),
-                _e(_display(tool.get("tool_call_id"), "unknown", 100)),
-                 _e(_visible_datetime(tool.get("started_at") or tool.get("at"))),
-                 _e(_visible_datetime(tool.get("finished_at"))),
-                _e(_display(duration, "unknown", 40)),
-                _e(_display(tool.get("result"), "unknown", 48)),
-                _e(_display(tool.get("retry_context"), "unknown", 80))))
-        out.append("</ol></section>")
-    else:
-        out.append("<p class='empty'>No redacted tool details are available for this run.</p>")
     return "".join(out)
 
 
@@ -3619,7 +3425,7 @@ def _render_status_groups(report, tracker_source=None):
     tracker_state = tracker_source.get("status", "unknown")
     freshness = ("stale · " + _age_seconds(tracker_source.get("age_seconds"))
                  if tracker_state == "stale" else tracker_state
-                 if tracker_state in ("fresh", "unavailable") else "unknown")
+                 if tracker_state in ("fresh", "unavailable", "running") else "unknown")
     out = ["<section class='status-summary' aria-labelledby='status-heading'>"
            "<h2 id='status-heading'>Application status</h2>"
            "<p class='meta'>All dates · {} unique tracked application records</p>"
@@ -4009,6 +3815,7 @@ def build_tailoring_view_model(snapshot):
         freshness.append({"label": label, "state": state,
                           "state_label": state_label,
                           "icon": {"fresh": "check", "stale": "clock",
+                                   "running": "loader-circle",
                                    "unavailable": "circle-alert",
                                    "unknown": "circle-help"}[state],
                           "age": _age_seconds(source_ages.get(key))})
@@ -4049,174 +3856,10 @@ def build_tailoring_view_model(snapshot):
     }
 
 
-def _runs_unverified_label(source, now=None):
-    """Say why run history is unverified, using only known source metadata."""
-    source = _as_dict(source)
-    reason = SOURCE_ERROR_REASONS.get(source.get("error_code"))
-    parts = ["Run history is unverified: {}.".format(reason) if reason
-             else "Run history is unverified."]
-    details = []
-    success = _seconds_since(source.get("last_success_at"), now)
-    if success is not None:
-        details.append("last successful collection " + _age_seconds(success))
-    quarantined = source.get("quarantined_count")
-    if type(quarantined) is int and quarantined > 0:
-        details.append("{:,} record{} quarantined".format(
-            quarantined, "" if quarantined == 1 else "s"))
-    if details:
-        detail_text = "; ".join(details)
-        parts.append(detail_text[0].upper() + detail_text[1:] + ".")
-    return " ".join(parts)
-
-
-def build_runs_view_model(snapshot, page=1):
-    """Build prioritized run rows and classic-compatible pagination."""
-    data = build_snapshot_data(snapshot)
-    report = _as_dict(data.get("runs"))
-    source = _as_dict(report.get("source"))
-    state, state_label = _state(source.get("status"))
-    all_runs = _ordered_runs(report.get("runs", []))
-    page_count = min(RUNS_MAX_PAGE, max(1,
-        (len(all_runs) + RUNS_PAGE_SIZE - 1) // RUNS_PAGE_SIZE))
-    current = min(max(1, page), page_count)
-    runs = all_runs[(current - 1) * RUNS_PAGE_SIZE:current * RUNS_PAGE_SIZE]
-    collection = _as_dict(report.get("collection"))
-    incomplete = (state != "fresh" or source.get("coverage_status") in
-                  ("partial", "incomplete") or collection.get("status") in
-                  ("partial", "incomplete"))
-    rows = []
-    for run in runs:
-        priority = _run_priority(run)
-        label = {0: "Failure", 1: "Incomplete / unknown", 2: "Successful"}.get(
-            priority, "Needs review")
-        icon = {0: "circle-alert", 1: "circle-help", 2: "check"}.get(
-            priority, "clock")
-        key = run_detail_key(run)
-        rows.append({
-            "label": label, "icon": icon,
-            "job": _display(run.get("job_id"), "Unknown job", 100),
-            "run_id": _display(run.get("run_id"), "Unknown run", 100),
-            "href": "/jobs/runs/{}".format(key) if key else None,
-            "execution": _display(run.get("execution_result"), "unknown", 100),
-            "completion": _display(run.get("completion_status"), "unknown", 100),
-            "tool_trace": _display(_run_field(run, "tool_trace_status"), "unknown", 100),
-            "attention": ", ".join(_display(code, "unknown", 80)
-                                    for code in run.get("attention_codes", [])) or "none",
-            "business_result": _display(run.get("business_result"), "unknown", 80),
-            "application_join": _display(run.get("application_join_status"), "unknown", 80),
-            "artifact_join": _display(run.get("artifact_join_status"), "unknown", 80),
-            "delivery": _display(run.get("delivery_status"), "unknown", 80),
-            "started": _visible_datetime(run.get("started_at")) if run.get("started_at") else "Unknown",
-            "finished": _visible_datetime(run.get("finished_at")) if run.get("finished_at") else "Unknown",
-            "duration_ms": run.get("duration_ms") if type(run.get("duration_ms")) is int
-                          and run.get("duration_ms") >= 0 else None,
-        })
-    if not all_runs:
-        empty = (_runs_unverified_label(source) if incomplete
-                 else "No run records were observed in this snapshot.")
-    else:
-        empty = None
-    return {
-        "title": "Runs",
-        "empty_label": empty,
-        "empty_icon": "circle-help" if incomplete or not all_runs else "check",
-        "empty_href": "/jobs/system-health/#source-traces",
-        "source_state": state,
-        "source_state_label": state_label,
-        "collection_status": _display(collection.get("status"), "unknown", 80),
-        "source_error": _display(source.get("error_code"), "", 80) if source.get("error_code") else None,
-        "rows": rows,
-        "pagination": {
-            "page": current, "pages": page_count,
-            "label": "Page {} of {}".format(current, page_count),
-            "previous_href": _spa_page_href("runs/", page=current - 1)
-                             if current > 1 else None,
-            "next_href": _spa_page_href("runs/", page=current + 1)
-                         if current < page_count else None,
-            "total": len(all_runs),
-        },
-        "methodology": ("Failures and incomplete runs appear first. Tool details are sanitized; "
-                        "application and artifact joins remain unknown when the source cannot establish them."),
-    }
-
-
-def build_run_detail_view_model(snapshot, key):
-    """Build a sanitized plain-text view of one existing run-detail URL."""
-    run = _run_detail(snapshot, key)
-    base = {"title": "Run details", "back_href": "/jobs/runs/"}
-    if run == "ambiguous":
-        return dict(base, state="ambiguous", message=(
-            "This run key matches multiple records. Return to Runs and choose a specific run."))
-    if run is None:
-        return dict(base, state="unavailable", message=(
-            "Run details are unavailable in this snapshot."))
-
-    def display_field(label, key_name):
-        value = _run_field(run, key_name)
-        if key_name == "duration_ms":
-            value = value if type(value) is int and value >= 0 else "unknown"
-        elif key_name.endswith("_at") and value:
-            value = _visible_datetime(value)
-        return {"label": label, "value": _display(value, "unknown", 100)}
-
-    attention = run.get("attention_codes")
-    attention = attention if isinstance(attention, list) else []
-    tools = run.get("tool_events")
-    tools = tools if isinstance(tools, list) else []
-    tool_rows = []
-    for tool in tools:
-        if not isinstance(tool, dict):
-            continue
-        duration = tool.get("duration_ms")
-        if type(duration) is not int or duration < 0:
-            duration = "unknown"
-        tool_rows.append({
-            "name": _display(tool.get("name"), "Unknown tool", 100),
-            "tool_call": _display(tool.get("tool_call_id"), "unknown", 100),
-            "started": _visible_datetime(tool.get("started_at") or tool.get("at")),
-            "finished": _visible_datetime(tool.get("finished_at")),
-            "duration_ms": _display(duration, "unknown", 40),
-            "result": _display(tool.get("result"), "unknown", 48),
-            "retry_context": _display(tool.get("retry_context"), "unknown", 48),
-        })
-    return dict(
-        base,
-        state="available",
-        message=None,
-        identity="{} · {}".format(
-            _display(run.get("job_id"), "Unknown job", 100),
-            _display(run.get("run_id"), "Unknown run", 100)),
-        fields=[
-            display_field(label, key_name)
-            for label, key_name in (
-                ("Execution", "execution_result"),
-                ("Completion", "completion_status"),
-                ("Business result", "business_result"),
-                ("Tool trace", "tool_trace_status"),
-                ("Run duration (ms)", "duration_ms"),
-                ("Retry context", "retry_context"),
-                ("Started", "started_at"),
-                ("Finished", "finished_at"),
-            )
-        ],
-        joins=[
-            display_field(label, key_name)
-            for label, key_name in (
-                ("Application join", "application_join_status"),
-                ("Artifact join", "artifact_join_status"),
-                ("Delivery", "delivery_status"),
-            )
-        ],
-        attention=", ".join(
-            _display(code, "unknown", 80) for code in attention) or "none",
-        tools=tool_rows,
-    )
-
-
 def build_system_health_view_model(snapshot):
     """Build severity-sorted source states with expandable plain-text evidence."""
     sources = _as_dict(snapshot.get("sources"))
-    priority = {"unavailable": 0, "stale": 1, "unknown": 2, "fresh": 3}
+    priority = {"unavailable": 0, "stale": 1, "running": 2, "unknown": 3, "fresh": 4}
     impact_map = SOURCE_IMPACTS
     rows = []
     for name, raw in sorted(sources.items(), key=lambda pair: (
@@ -4233,7 +3876,7 @@ def build_system_health_view_model(snapshot):
                            ("Observed at", "observed_at"),
                            ("Collected", "collected_at"),
                            ("Last successful collection", "last_success_at"),
-                           ("Freshness window (seconds)", "freshness_seconds"),
+                           ("Expected run window (seconds)", "freshness_seconds"),
                            ("Source error code", "error_code"),
                            ("Coverage status", "coverage_status"),
                            ("Coverage reasons", "coverage_reasons"),
@@ -4252,7 +3895,7 @@ def build_system_health_view_model(snapshot):
             "id": "source-" + anchor,
             "name": SOURCE_LABELS.get(name, _display(name, "Unknown source", 80)),
             "state": state, "state_label": state_label,
-            "icon": {"fresh": "check", "stale": "clock",
+            "icon": {"fresh": "check", "stale": "clock", "running": "loader-circle",
                      "unavailable": "circle-alert", "unknown": "circle-help"}[state],
             "age": age,
             "impact": impact,
@@ -4303,10 +3946,6 @@ def _render_analytics(data, snapshot, state):
     return "".join(out)
 
 
-def _render_runs_page(data, page=1):
-    return _render_runs(data["runs"], page)
-
-
 def _render_tailoring(data):
     return _render_quality(data["quality"])
 
@@ -4320,18 +3959,17 @@ PAGE_RENDERERS = {
     "home": _render_home,
     "applications": _render_applications_page,
     "analytics": _render_analytics,
-    "runs": _render_runs_page,
+
     "tailoring": _render_tailoring,
     "system-health": _render_system_health,
 }
 
 
 def render_snapshot_html(snapshot, data=None, page="home", query_state=None,
-                         application_key=None, run_key=None):
+                         application_key=None):
     """Render exactly one dashboard page from a cached snapshot."""
     detail_page = page == "application-detail"
-    run_detail_page = page == "run-detail"
-    if page not in PAGE_RENDERERS and not detail_page and not run_detail_page:
+    if page not in PAGE_RENDERERS and not detail_page:
         raise ValueError("unknown dashboard page")
     heading_override = None
     if detail_page:
@@ -4340,9 +3978,6 @@ def render_snapshot_html(snapshot, data=None, page="home", query_state=None,
         if isinstance(detail, dict):
             heading_override = detail["company"]
         shell_page = "applications"
-    elif page == "run-detail":
-        content = _render_run_detail(_run_detail(snapshot, run_key))
-        shell_page = "runs"
     else:
         data = data or build_snapshot_data(snapshot)
         if page == "applications":
@@ -4355,8 +3990,6 @@ def render_snapshot_html(snapshot, data=None, page="home", query_state=None,
         elif page == "analytics":
             state = query_state or explorer.parse_query("")
             content = _render_analytics(data, snapshot, state)
-        elif page == "runs":
-            content = PAGE_RENDERERS[page](data, query_state or 1)
         else:
             content = PAGE_RENDERERS[page](data)
         shell_page = page

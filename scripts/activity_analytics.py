@@ -155,7 +155,7 @@ def _unique_dates(entries, value_key):
 def _coverage(source):
     source = source if isinstance(source, dict) else {}
     state = source.get("status", "unknown")
-    return state in ("fresh", "stale") and source.get("coverage_status") != "partial"
+    return state in ("fresh", "stale", "running") and source.get("coverage_status") != "partial"
 
 
 def build_report(snapshot, period="last12weeks", *, start=None, end=None,
