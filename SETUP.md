@@ -43,19 +43,26 @@ jobpipe rank -- --top 10         # arguments after -- go to the script
 
 ### SQLite store (shadow mode)
 
-The flat files are still the only state the lanes read. These two commands build
-and check a SQLite copy at `<data_dir>/jobpipe.sqlite3`:
+The flat files are still the only state the lanes read. These commands build and
+check a SQLite copy at `<data_dir>/jobpipe.sqlite3`:
 
 ```bash
 jobpipe import-legacy --dry-run  # counts, duplicates and conflicts; writes nothing
 jobpipe import-legacy            # repeatable; never changes a flat file
 jobpipe shadow-diff              # exits 1 when the copy and the files differ
+jobpipe requeue-due --dry-run    # blocked rows whose retry time has passed
 ```
 
 - States and legal moves: [`jobpipe/states.py`](jobpipe/states.py).
 - Rows for one posting become one application. The order of preference is outcome,
   submitted, queued or claimed, blocked, skipped, failed. Every original row is
   kept in `payload_json`.
+- `gates.yaml` becomes one `policy` row for each company alias and host. A gate
+  without a date, or dated 2099 or later, is a ban; any other is a hold that
+  includes its last day. A gate removed from the file is switched off.
+- A queued row on the skip list, or under an active ban or hold, cannot be claimed.
+- Do not run `requeue-due` without `--dry-run` while the flat files decide: the
+  importer keeps rows moved in SQLite, so `shadow-diff` would report them.
 - The database holds the same private notes as the flat files. Keep it out of Git.
 
 | Command | Script |

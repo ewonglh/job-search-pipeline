@@ -6,6 +6,8 @@ checks the move, updates the row and appends the audit event in one transaction.
 import enum
 import json
 import re
+from datetime import date, datetime, time, timedelta
+from urllib.parse import urlsplit
 
 from jobpipe import db
 
@@ -59,10 +61,16 @@ HASHES = ("head_sha", "master_sha", "jd_sha", "profile_sha", "artifact_sha")
 HASH_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 # Reason prefix for an attempt that may or may not have been sent.
 OUTCOME_UNKNOWN = "outcome_unknown"
+# Actor of events that copy the flat files, as opposed to moves made here.
+LEGACY_ACTOR = "legacy-import"
 
 
 class TransitionError(ValueError):
     """The requested state change is not allowed."""
+
+
+class PolicyError(TransitionError):
+    """The owner's skip list, a ban or a hold covers this application."""
 
 
 class ApprovalError(TransitionError):
@@ -154,6 +162,75 @@ def check_approval(conn, app_id, current_hashes=None):
         raise ApprovalError("the approval is stale: %s changed" % ", ".join(stale))
 
 
+def company_pattern(name):
+    return "company:" + " ".join(str(name or "").split()).casefold()
+
+
+def host_pattern(host):
+    return "host:" + str(host).strip().strip(".").lower()
+
+
+def _patterns(row):
+    """Every policy pattern that covers this application."""
+    try:
+        host = (urlsplit(row["link"]).hostname or "").strip(".")
+    except ValueError:
+        host = ""
+    labels = host.split(".") if host else []
+    return [company_pattern(row["company"])] + [
+        host_pattern(".".join(labels[n:])) for n in range(len(labels))]
+
+
+def _posting_name(row):
+    name = tuple(" ".join(str(row[key] or "").split()).casefold() for key in ("company", "role"))
+    return name if all(name) else None
+
+
+def owner_exclusions(conn, *, now=None):
+    """Return ``check(application)`` -> None or (reason, retry_after or None).
+
+    Covers the imported skip list and the active ``policy`` rows. As in the
+    flat-file lanes, a skip covers its posting and any with the same company and
+    role, and a hold includes its last day in local time.
+    """
+    today = datetime.fromisoformat(
+        db.timestamp(now).replace("Z", "+00:00")).astimezone().date().isoformat()
+    policy = {}
+    # Holds first and the longest last, then bans, so the strongest rule wins.
+    for rule in conn.execute("SELECT * FROM policy WHERE active = 1 "
+                             "ORDER BY action = 'hold' DESC, hold_until"):
+        if rule["action"] != "hold" or not rule["hold_until"] or rule["hold_until"] >= today:
+            policy[rule["match_pattern"]] = rule
+    # Skipped in the file, unless somebody has since taken it off the skip list here.
+    skipped_ids, skipped_names = set(), set()
+    for app in conn.execute(
+            "SELECT id, company, role, payload_json FROM applications "
+            "WHERE payload_json LIKE '%\"skipped\"%' AND id NOT IN (SELECT application_id "
+            "FROM events WHERE from_state = 'skipped' AND actor <> ?)", (LEGACY_ACTOR,)):
+        rows = json.loads(app["payload_json"]).get("skipped")
+        if rows:
+            skipped_ids.add(app["id"])
+            skipped_names |= {_posting_name({"company": row.get("company"),
+                                             "role": row.get("role")}) for row in rows}
+    skipped_names.discard(None)
+
+    def check(app):
+        if app["id"] in skipped_ids or _posting_name(app) in skipped_names:
+            return "skip_list: the owner skipped this posting", None
+        rules = [policy[name] for name in _patterns(app) if name in policy]
+        if not rules:
+            return None
+        rule = max(rules, key=lambda r: (r["action"] != "hold" or not r["hold_until"],
+                                         r["hold_until"] or ""))
+        if rule["action"] == "hold" and rule["hold_until"]:
+            after = date.fromisoformat(rule["hold_until"][:10]) + timedelta(days=1)
+            return ("policy hold until %s: %s" % (rule["hold_until"], rule["reason"]),
+                    db.timestamp(datetime.combine(after, time()).astimezone()))
+        return "policy %s: %s" % (rule["action"], rule["reason"]), None
+
+    return check
+
+
 def transition(conn, app_id, to_state, *, actor, reason="", evidence=None, retry_after=None,
                current_hashes=None, claim_owner=None, submitted_at=None, pr_number=None,
                variant=None, now=None):
@@ -181,6 +258,10 @@ def transition(conn, app_id, to_state, *, actor, reason="", evidence=None, retry
         source = State(app["state"])
         if target not in TRANSITIONS[source]:
             raise TransitionError("illegal transition: %s -> %s" % (source.value, target.value))
+        if target is S.CLAIMED:
+            excluded = owner_exclusions(conn, now=now)(app)
+            if excluded:
+                raise PolicyError(excluded[0])
         # enqueued_at marks a row that already passed the approval guard. Going
         # back before the queue clears it, so a parked row cannot skip review.
         if target is S.QUEUED and (source is S.APPROVED or current_hashes
@@ -221,13 +302,62 @@ def transition(conn, app_id, to_state, *, actor, reason="", evidence=None, retry
         return _application(conn, app_id)
 
 
-def select_next_claimable(conn, *, now=None):
-    """Return the next claimable row or None. One bad row never hides the rest."""
+def _claimable(conn, now):
     return conn.execute(
         "SELECT * FROM applications WHERE state = 'queued' "
         "AND (retry_after IS NULL OR retry_after <= ?) "
-        "ORDER BY priority DESC, enqueued_at ASC, pr_number ASC, id ASC LIMIT 1",
-        (db.timestamp(now),)).fetchone()
+        "ORDER BY priority DESC, enqueued_at ASC, pr_number ASC, id ASC",
+        (db.timestamp(now),)).fetchall()
+
+
+def select_next_claimable(conn, *, now=None):
+    """Return the next claimable row or None. One bad row never hides the rest.
+
+    Rows on the skip list or under a ban or hold are passed over, not changed.
+    """
+    check = owner_exclusions(conn, now=now)
+    return next((row for row in _claimable(conn, now) if not check(row)), None)
+
+
+def claim_next(conn, *, actor, claim_owner=None, now=None):
+    """Claim the next row and return it, or None when nothing is claimable.
+
+    Excluded rows ahead of it are parked as blocked. A held row gets the end of
+    its hold as ``retry_after``, so ``requeue_due_blocked`` brings it back.
+    """
+    with db.transaction(conn):
+        check = owner_exclusions(conn, now=now)
+        for row in _claimable(conn, now):
+            excluded = check(row)
+            if not excluded:
+                return transition(conn, row["id"], S.CLAIMED, actor=actor,
+                                  claim_owner=claim_owner, now=now)
+            park_blocked(conn, row["id"], actor=actor, reason=excluded[0],
+                         retry_after=excluded[1], now=now)
+    return None
+
+
+def requeue_due_blocked(conn, *, now=None, actor="scheduler"):
+    """Queue every blocked row whose ``retry_after`` has passed.
+
+    Returns ``requeued`` rows and ``refused`` ones, each with why. A refused row,
+    such as an unknown outcome, stays blocked and does not stop the others.
+    """
+    result = {"requeued": [], "refused": []}
+    with db.transaction(conn):
+        due = conn.execute(
+            "SELECT * FROM applications WHERE state = 'blocked' AND retry_after IS NOT NULL "
+            "AND retry_after <= ? ORDER BY retry_after, id", (db.timestamp(now),)).fetchall()
+        for row in due:
+            item = {"id": row["id"], "pr_number": row["pr_number"],
+                    "retry_after": row["retry_after"], "reason": row["reason"]}
+            try:
+                transition(conn, row["id"], S.QUEUED, actor=actor, now=now,
+                           reason="retry_after %s passed" % row["retry_after"])
+                result["requeued"].append(item)
+            except TransitionError as exc:
+                result["refused"].append(dict(item, error=str(exc)))
+    return result
 
 
 def park_blocked(conn, app_id, *, actor, reason, retry_after=None, evidence=None, now=None):

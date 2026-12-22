@@ -8,6 +8,8 @@ import json
 import os
 import sys
 
+import _probe  # beside this file, which is sys.path[0] until main() replaces it
+
 
 def _read(path):
     """Return the text, or None when the file does not exist."""
@@ -84,7 +86,7 @@ def main():
 
     request = json.load(sys.stdin)
     out = {"queue": [], "tracker": [], "skipped": [], "work": [], "reviews": [],
-           "missing": [], "ignored_work_files": 0}
+           "gates": None, "missing": [], "ignored_work_files": 0}
     for source in ("queue", "tracker", "skipped"):
         path = request.get(source)
         if not path:
@@ -106,6 +108,11 @@ def main():
             out["missing"].append("work")
     for source in ("queue", "tracker", "skipped", "work"):
         out[source] = [_describe(row, q, identity) for row in out[source]]
+    if request.get("gates"):
+        if os.path.exists(request["gates"]):
+            out["gates"] = _probe.gates(request)
+        else:
+            out["missing"].append("gates")
     text = _read(request["reviews"])
     if text is None:
         out["missing"].append("reviews")

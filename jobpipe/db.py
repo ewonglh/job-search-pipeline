@@ -92,6 +92,12 @@ MIGRATIONS = (
         )""",
         "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     )),
+    # origin tells rows copied from gates.yaml, which an import may switch off,
+    # from rows added here, which it must leave alone.
+    (2, (
+        "ALTER TABLE policy ADD COLUMN origin TEXT NOT NULL DEFAULT 'native'",
+        "CREATE UNIQUE INDEX policy_pattern ON policy (origin, match_pattern)",
+    )),
 )
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 

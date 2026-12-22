@@ -47,14 +47,15 @@ class DatabaseTests(unittest.TestCase):
 
     def test_later_migration_applies_once_and_failure_leaves_no_trace(self):
         conn = self.open()
-        broken = db.MIGRATIONS + ((2, ("CREATE TABLE extra (x)", "NOT SQL")),)
-        with mock.patch.multiple(db, MIGRATIONS=broken, SCHEMA_VERSION=2):
+        last = db.SCHEMA_VERSION
+        broken = db.MIGRATIONS + ((last + 1, ("CREATE TABLE extra (x)", "NOT SQL")),)
+        with mock.patch.multiple(db, MIGRATIONS=broken, SCHEMA_VERSION=last + 1):
             with self.assertRaises(sqlite3.Error):
                 db.migrate(conn)
-        self.assertEqual(db.schema_version(conn), 1)
-        good = db.MIGRATIONS + ((2, ("CREATE TABLE extra (x)",)),)
-        with mock.patch.multiple(db, MIGRATIONS=good, SCHEMA_VERSION=2):
-            self.assertEqual(db.migrate(conn), [2])
+        self.assertEqual(db.schema_version(conn), last)
+        good = db.MIGRATIONS + ((last + 1, ("CREATE TABLE extra (x)",)),)
+        with mock.patch.multiple(db, MIGRATIONS=good, SCHEMA_VERSION=last + 1):
+            self.assertEqual(db.migrate(conn), [last + 1])
             self.assertEqual(db.migrate(conn), [])
 
     def test_newer_database_is_refused(self):

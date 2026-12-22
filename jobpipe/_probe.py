@@ -21,6 +21,7 @@ def _gate_key(entry):
 
 
 def gates(request):
+    """Return the entries, or raise when a lane could misread one."""
     import queue as q  # scripts/queue.py
     import tailor
     from datetime import datetime
@@ -38,6 +39,7 @@ def gates(request):
     if [_gate_key(e) for e in strict] != [_gate_key(e) for e in tailor.load_gates(request["gates"])]:
         raise ValueError("tailor.py and queue.py read this file differently; "
                          "use the documented inline format")
+    return strict
 
 
 def companies(request):

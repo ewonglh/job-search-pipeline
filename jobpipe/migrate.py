@@ -10,11 +10,12 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime
 
 from jobpipe import db, paths, states
 from jobpipe.states import State as S
 
-ACTOR = "legacy-import"
+ACTOR = states.LEGACY_ACTOR
 SOURCES = ("queue", "tracker", "skipped", "work")
 
 QUEUE_STATES = {
@@ -39,6 +40,9 @@ TRACKER_STATES = {
 # Used for a posting that only has a work item, from its newest review.
 REVIEW_STATES = {"approve": S.APPROVED, "merged": S.APPROVED, "closed": S.SKIPPED}
 
+# gates.yaml has no permanent hold, so a date this far out means "never".
+BAN_FROM = "2099-01-01"
+
 SENT = states.OUTCOMES | {S.SUBMITTED}
 
 
@@ -55,10 +59,11 @@ class LegacyError(ValueError):
 
 
 def read_legacy(*, queue_path, skipped_path, review_state_path, work_dir=None,
-                applications_path=None):
+                applications_path=None, gates_path=None):
     """Parse the flat files with the scripts' own parsers, in a child process."""
     request = {"queue": queue_path, "skipped": skipped_path, "reviews": review_state_path,
-               "work": work_dir, "tracker": applications_path}
+               "work": work_dir, "tracker": applications_path,
+               "gates": gates_path}
     request = {key: os.path.abspath(os.fspath(value)) if value else None
                for key, value in request.items()}
     proc = subprocess.run(
@@ -298,6 +303,60 @@ def _write_review(conn, app_id, review):
     return "created"
 
 
+def policy_rows(gates):
+    """Return {pattern: columns}, one row for each company alias and host in ``gates``."""
+    wanted = {}
+    for entry in gates:
+        until = str(entry.get("gate_until") or "")
+        until = datetime.strptime(until, "%Y-%m-%d").date().isoformat() if until else None
+        if until and until >= BAN_FROM:
+            until = None
+        values = {"action": "hold" if until else "ban", "hold_until": until,
+                  "reason": str(entry.get("reason") or ""), "active": 1}
+        aliases = entry.get("company_aliases") or []
+        patterns = [states.company_pattern(alias) for alias in aliases]
+        if entry.get("host"):
+            patterns.append(states.host_pattern(entry["host"]))
+        for pattern in patterns:
+            current = wanted.get(pattern)
+            # A pattern listed twice keeps the longer block.
+            if current is None or current["hold_until"] and (
+                    not until or until > current["hold_until"]):
+                wanted[pattern] = values
+    return wanted
+
+
+def import_policy(conn, gates):
+    """Make the imported policy rows match the parsed gates.yaml; return counts.
+
+    A rule that left the file is switched off, not deleted. Rules that did not
+    come from the file are never touched.
+    """
+    counts = dict.fromkeys(("created", "updated", "unchanged", "deactivated"), 0)
+    wanted = policy_rows(gates)
+    with db.transaction(conn):
+        existing = {row["match_pattern"]: row for row in
+                    conn.execute("SELECT * FROM policy WHERE origin = 'legacy'")}
+        for pattern, values in wanted.items():
+            row = existing.get(pattern)
+            if row is None:
+                conn.execute("INSERT INTO policy (match_pattern, action, hold_until, reason, "
+                             "active, origin) VALUES (?,?,?,?,?,'legacy')",
+                             (pattern,) + tuple(values.values()))
+                counts["created"] += 1
+            elif all(row[name] == value for name, value in values.items()):
+                counts["unchanged"] += 1
+            else:
+                conn.execute("UPDATE policy SET action = ?, hold_until = ?, reason = ?, "
+                             "active = ? WHERE id = ?", tuple(values.values()) + (row["id"],))
+                counts["updated"] += 1
+        for pattern, row in existing.items():
+            if pattern not in wanted and row["active"]:
+                conn.execute("UPDATE policy SET active = 0 WHERE id = ?", (row["id"],))
+                counts["deactivated"] += 1
+    return counts
+
+
 def _brief(member):
     return {"source": member["source"], "row": member["index"],
             "pr_number": member["pr_number"], "state": member["state"].value}
@@ -308,17 +367,18 @@ class _DryRun(Exception):
 
 
 def import_legacy(conn, *, queue_path, skipped_path, review_state_path, work_dir,
-                  applications_path=None, dry_run=False):
+                  applications_path=None, gates_path=None, dry_run=False):
     """Import everything in one transaction and return a JSON-serialisable summary.
 
     ``duplicates`` lists postings with more than one row in the same file and
     ``disagreements`` those whose files imply different states; each names the
     row that was kept. ``skip_list_conflicts`` are claimable or blocked although
     the owner skipped the posting. ``kept`` counts rows moved natively since.
+    ``policy`` is None, and the stored policy unchanged, without a gates file.
     """
     legacy = read_legacy(queue_path=queue_path, skipped_path=skipped_path,
                          review_state_path=review_state_path, work_dir=work_dir,
-                         applications_path=applications_path)
+                         applications_path=applications_path, gates_path=gates_path)
     groups = group(legacy)
     linked = link_reviews(legacy, groups)
     summary = {
@@ -330,6 +390,7 @@ def import_legacy(conn, *, queue_path, skipped_path, review_state_path, work_dir
         "reviews": dict.fromkeys(("created", "relinked", "unchanged"), 0),
         "unlinked_reviews": len(linked[None]),
         "duplicates": [], "disagreements": [], "skip_list_conflicts": [], "unknown_statuses": [],
+        "policy": None,
     }
     stamp = db.timestamp()
     try:
@@ -342,6 +403,8 @@ def import_legacy(conn, *, queue_path, skipped_path, review_state_path, work_dir
                 _describe_group(summary, members)
             for review in linked[None]:
                 summary["reviews"][_write_review(conn, None, review)] += 1
+            if legacy["gates"] is not None:
+                summary["policy"] = import_policy(conn, legacy["gates"])
             db.set_meta(conn, "legacy_imported_at", stamp)
             summary["states"] = dict(conn.execute(
                 "SELECT state, COUNT(*) FROM applications GROUP BY state ORDER BY state"

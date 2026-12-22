@@ -41,6 +41,7 @@ jobpipe import-legacy --config "$tmp/config.yaml" --dry-run > /dev/null
 test ! -e "$tmp/state/jobpipe.sqlite3"
 jobpipe import-legacy --config "$tmp/config.yaml"
 jobpipe shadow-diff --config "$tmp/config.yaml"
+jobpipe requeue-due --config "$tmp/config.yaml" --dry-run > /dev/null
 for lane in discover rank tailor review automerge enqueue drain serve; do
   jobpipe "$lane" --config "$tmp/config.yaml" -- --help > /dev/null
 done
