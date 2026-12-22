@@ -1,0 +1,46 @@
+# jobpipe configuration. 'jobpipe init' copies this file; 'jobpipe doctor'
+# checks it. No secrets belong here: gh keeps its own sign-in.
+#
+# This is a strict subset of YAML: nested keys indented with spaces, lists of
+# single values, quoted or plain strings, numbers, true/false and comments.
+# Anything else stops with a line number. Quote a string that contains ": "
+# or " #". Relative paths start from this file's directory.
+
+# Files inside your resume repo. The scripts read exactly these paths today, so
+# other values are rejected.
+profile: data/profile.yaml
+resume_master: master/resume.tex
+
+# Your private resume repo on GitHub, and where its clone lives.
+github:
+  repo: your-user/your-resume-repo
+  # url: https://github.com/your-user/your-resume-repo.git
+  # doctrine_repo: your-user/your-resume-tailor-doctrine
+repo_dir: ~/.local/share/job-search-pipeline/resume
+
+# Queue, work items, snapshots and caches. Keep it outside any Git checkout.
+data_dir: ~/.local/state/job-search-pipeline
+
+# Employer holds and optional career pages. Default: inside data_dir.
+# gates: ~/.local/state/job-search-pipeline/gates.yaml
+# companies: ~/.local/state/job-search-pipeline/companies.yaml
+
+# Postings older than this are not queued or claimed. 0 turns the limit off.
+max_posting_age_days: 7
+
+# Optional. Leave a key out to keep the script's own default.
+# timezone: Asia/Singapore
+# contact_url: https://example.com/about-my-job-search
+# cdp_url: http://127.0.0.1:9222
+
+# discover:
+#   location_regex: '\b(?:london|uk|remote)\b'
+#   pages: 2
+#   page_sleep: 1.0
+# tailor:
+#   fetch_sleep: 0.5
+# drain:
+#   browser_verifier: /opt/example/verify-browser-owner
+# email:
+#   address: someone@example.com
+#   folders: [INBOX, Archive]

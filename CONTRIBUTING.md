@@ -12,6 +12,8 @@
    `python3 test_queue.py`, `python3 test_tailor.py`,
    `python3 test_stages.py`, and `python3 test_dashboard.py` from `scripts/`.
    Run focused tests for any new behavior as well.
+   For `jobpipe/`, run `python3 -m unittest discover -s tests` from the root.
+   A new `JOBSEARCH_*` variable needs a key in `jobpipe/config.py`.
 6. Never weaken a test to make a change land. If a test is wrong, fix it in its
    own issue-linked commit and explain why in the message.
 7. Never commit real data. `demo/` holds synthetic data only. See

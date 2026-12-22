@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 import tailor as t
 import eligibility as el
 from posting_guard import guard_text
-from config import default_runtime_path, value_setting
+from config import default_runtime_path, path_setting, value_setting
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SGT = timezone(timedelta(hours=8))
@@ -34,8 +34,8 @@ CONTACT_URL = value_setting("JOBSEARCH_CONTACT_URL", "https://example.invalid/")
 USER_AGENT = "job-search-rank/1.0 (+%s)" % CONTACT_URL
 CACHE_TTL_DAYS = 30
 RUBRIC_PATH = os.path.join(HERE, "rubric.yaml")
-DEFAULT_CACHE = default_runtime_path("rank_cache.json")
-DEFAULT_RANKINGS = default_runtime_path("rankings.json")
+DEFAULT_CACHE = path_setting("JOBSEARCH_RANK_CACHE", default_runtime_path("rank_cache.json"))
+DEFAULT_RANKINGS = path_setting("JOBSEARCH_RANKINGS", default_runtime_path("rankings.json"))
 
 VETO_ORDER = ["seniority", "immediate_fulltime"]
 

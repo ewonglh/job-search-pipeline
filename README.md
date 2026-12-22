@@ -8,6 +8,10 @@ Harness-agnostic. The scripts are plain Python 3 stdlib. Any scheduler can run
 them: cron, systemd, OpenClaw, Hermes Agent, Claude Code, or a human typing
 commands. See [SETUP.md](SETUP.md) for three worked tracks.
 
+To run it from one `config.yaml`, install the optional `jobpipe` command:
+`pip install .`, `jobpipe init`, `jobpipe doctor`. See
+[SETUP.md](SETUP.md#quick-start-with-jobpipe).
+
 Discovery and ranking currently prioritize Singapore internships, including
 InternSG. Their market filters and scoring are starter policy in
 `scripts/discover.py` and `scripts/rubric.yaml`; adjust them when targeting a
