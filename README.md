@@ -40,9 +40,9 @@ answers stays an owner decision during the drain.
 | Email ingest | `email_ingest.py` (optional managed adapter) | yes | Bounded read-only IMAP history ingestion into the private evidence ledger |
 | Track | `application_identity.py` `recruitment_evidence.py` `outcomes.py` `stages.py` `summary.py` `dashboard.py` | mostly | Canonical joins, private evidence ledger, verified stage machine, digests, local board |
 
-The queue's OpenClaw runner and host ownership verifier are documented in
-[`docs/openclaw-runner.md`](docs/openclaw-runner.md). It uses the queue's shared
-`claim --next` selector and leaves installed schedule read-back to the owner.
+The drain runner (the agent that claims a queued item and fills the form) lives
+outside this repository. It uses the queue's shared `claim --next` selector and
+leaves installed schedule read-back to the owner.
 
 Four of these are pure mechanics. Tailoring and submission need judgement, so
 those are where an agent earns its place or you spend your own time.
@@ -195,20 +195,9 @@ rather than storing private values or merging distinct posting identities.
 
 `python3 projection.py read` prints the cached versioned snapshot and
 `python3 projection.py report compact` prints the shared compact status.
-`python3 projection.py report traces` shows the cached run drilldown. Explicit
-trace collection is separate: `python3 openclaw_traces.py collect --db
-"$JOBSEARCH_PROJECTION_DB"` reads the supported OpenClaw cron history and
-publishes only allowlisted run and tool metadata through the same projection.
-OpenClaw is version-gated to the builds listed in
-`scripts/openclaw_version.py`, currently `OpenClaw 2026.10.1 (e178c39)` and
-`OpenClaw 2026.11.8 (2d4ab29)`; the runner and this collector share that list.
-Optional trajectory bundles
-are read from `JOBSEARCH_OPENCLAW_TRAJECTORY_ROOT`; the importer keeps only tool
-IDs, names, timing and result categories. Raw prompts, tool arguments/output,
-run summaries and mail content are not stored. Application/artifact joins stay
-unknown unless the native source exposes explicit IDs. Native counters stay
-separated by provider and cron-run scope; no cost or overlapping totals are
-calculated.
+`python3 projection.py report traces` shows the cached run drilldown. Trace
+collection from the retired OpenClaw runner has been removed; the drilldown
+shows whatever trace rows are already cached.
 
 - `python3 projection.py report analytics --period last12weeks` reads cached
   analytics. Presets include `thisweek`, `thismonth`, `last3months`, `alltime`,
@@ -270,9 +259,7 @@ contracts are implemented in `scripts/projection.py` (`TRACKER_FIELDS` at
 line 43 and source adapters at lines 284, 332, and 481). Tracker aliases come
 from `scripts/summary.py` line 98, and the older evidence envelope is accepted
 by `scripts/outcomes.py` line 35. The legacy `folders` key is specified in
-[issue 30](https://github.com/ewonglh/job-search-pipeline/issues/30). Native
-run pages remain pinned to the verified OpenClaw version; unknown page
-envelopes report `unsupported_schema` (`scripts/openclaw_traces.py` line 326).
+[issue 30](https://github.com/ewonglh/job-search-pipeline/issues/30). 
 
 `JOBSEARCH_PREFLIGHT_STATE` optionally points to a private schema-1 JSON file
 with a `records` list. Each item contains the result shape returned by
