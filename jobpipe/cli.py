@@ -9,7 +9,7 @@ import sqlite3
 import subprocess
 import sys
 
-from jobpipe import __version__, config as cfg, db, doctor, migrate, paths, shadow
+from jobpipe import __version__, config as cfg, db, doctor, migrate, paths, shadow, states
 
 # lane -> (script, arguments always passed, arguments used when none are given, help)
 LANES = collections.OrderedDict((
@@ -143,13 +143,19 @@ def _pairs(counts):
 def cmd_import_legacy(args):
     config = cfg.load(args.config)
     path = _database(args, config)
+    gates = os.path.abspath(os.path.expanduser(args.gates)) if args.gates else config["gates"]
+    if args.gates and not os.path.isfile(gates):
+        raise migrate.LegacyError("%s: gates file not found" % gates)
     # A dry run works on a copy in memory, so it cannot create or migrate the file.
     with contextlib.closing(db.memory_copy(path) if args.dry_run else db.connect(path)) as conn:
         result = migrate.import_legacy(conn, work_dir=config.env()["JOBSEARCH_WORK"],
-                                       dry_run=args.dry_run, **_legacy_paths(config))
+                                       gates_path=gates, dry_run=args.dry_run,
+                                       **_legacy_paths(config))
     print("database      %s%s" % (path, " (dry run, not written)" if args.dry_run else ""))
     for name in ("sources", "applications", "states", "reviews"):
         print("%-13s %s" % (name, _pairs(result[name])))
+    if result["policy"] is not None:
+        print("%-13s %s" % ("policy", _pairs(result["policy"])))
     print("unlinked      %d reviews match no application" % result["unlinked_reviews"])
     if result["missing_sources"]:
         print("not found     %s" % ", ".join(result["missing_sources"]))
@@ -166,6 +172,23 @@ def cmd_import_legacy(args):
 def _row(item):
     return "%s row %d (PR %s, %s)" % (item["source"], item["row"],
                                       item["pr_number"] or "none", item["state"])
+
+
+def cmd_requeue_due(args):
+    path = _database(args, cfg.load(args.config))
+    if not os.path.isfile(path):
+        raise db.DatabaseError("%s: no database; run 'jobpipe import-legacy' first" % path)
+    # As for the import, a dry run works on a copy in memory.
+    with contextlib.closing(db.memory_copy(path) if args.dry_run else db.connect(path)) as conn:
+        result = states.requeue_due_blocked(conn)
+    print("database  %s%s" % (path, " (dry run, not written)" if args.dry_run else ""))
+    for name in ("requeued", "refused"):
+        print("%-9s %d" % (name, len(result[name])))
+        for item in result[name]:
+            print("  application %d (PR %s), due %s%s" % (
+                item["id"], item["pr_number"] or "none", item["retry_after"],
+                ": " + item["error"] if name == "refused" else ""))
+    return 0
 
 
 def cmd_shadow_diff(args):
@@ -227,11 +250,17 @@ def build_parser():
         run=cmd_doctor)
     add("status", "count queue and state entries").set_defaults(run=cmd_status)
     database = "SQLite file (default: <data_dir>/%s)" % cfg.DATABASE
-    command = add("import-legacy", "copy the queue, skip list, reviews, tracker and work items "
-                                   "into SQLite; changes no flat file")
+    command = add("import-legacy", "copy the queue, skip list, reviews, tracker, work items "
+                                   "and employer gates into SQLite; changes no flat file")
     command.add_argument("--db", metavar="PATH", help=database)
     command.add_argument("--dry-run", action="store_true", help="report only, write nothing")
+    command.add_argument("--gates", metavar="PATH",
+                         help="employer gates file (default: gates in the config)")
     command.set_defaults(run=cmd_import_legacy)
+    command = add("requeue-due", "queue blocked SQLite rows whose retry_after has passed")
+    command.add_argument("--db", metavar="PATH", help=database)
+    command.add_argument("--dry-run", action="store_true", help="report only, write nothing")
+    command.set_defaults(run=cmd_requeue_due)
     command = add("shadow-diff", "compare SQLite with the flat files; exits 1 on a mismatch")
     command.add_argument("--db", metavar="PATH", help=database)
     command.add_argument("--json", action="store_true", help="print the full report")

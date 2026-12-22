@@ -253,6 +253,76 @@ class ImportTests(LegacyCase):
         self.assertEqual(self.dump(), before)
 
 
+GATES = """# Invented employers.
+- company_aliases: [Capped, Capped Labs]
+  host: jobs.capped.example
+  gate_until: "2027-01-10"
+  reason: "two applications per window"
+
+- company_aliases: [Blocked Pte. Ltd., Blocked Pte Ltd]
+  gate_until: "2099-12-31"
+  reason: "owner: never again"
+"""
+
+
+class PolicyImportTests(LegacyCase):
+    def load(self, text):
+        path = self.root / "gates.yaml"
+        path.write_text(text)
+        return self.run_import(gates_path=path)["policy"]
+
+    def policy(self):
+        return {row["match_pattern"]: (row["action"], row["hold_until"], row["active"])
+                for row in self.conn.execute("SELECT * FROM policy")}
+
+    def test_holds_and_bans_import_once(self):
+        self.assertEqual(self.load(GATES)["created"], 5)
+        hold, ban = ("hold", "2027-01-10", 1), ("ban", None, 1)
+        self.assertEqual(self.policy(), {
+            "company:capped": hold, "company:capped labs": hold, "host:jobs.capped.example": hold,
+            "company:blocked pte. ltd.": ban, "company:blocked pte ltd": ban})
+        before = self.dump()
+        self.assertEqual(self.load(GATES),
+                         {"created": 0, "updated": 0, "unchanged": 5, "deactivated": 0})
+        self.assertEqual(self.dump(), before)
+
+    def test_changed_and_removed_gates(self):
+        self.load(GATES)
+        self.conn.execute("INSERT INTO policy (match_pattern, action) VALUES ('company:own', 'ban')")
+        self.assertEqual(self.load(GATES.split("\n\n")[0].replace("01-10", "02-01")),
+                         {"created": 0, "updated": 3, "unchanged": 0, "deactivated": 2})
+        self.assertEqual(self.policy()["company:capped"], ("hold", "2027-02-01", 1))
+        self.assertEqual(self.policy()["company:blocked pte ltd"], ("ban", None, 0))
+        self.assertEqual(self.policy()["company:own"], ("ban", None, 1))
+        self.assertEqual(self.load(GATES)["updated"], 5)
+        self.assertEqual(self.policy()["company:blocked pte ltd"], ("ban", None, 1))
+        self.assertEqual(self.load("[]\n")["deactivated"], 5)
+
+    def test_longest_block_wins_for_a_repeated_name(self):
+        entry = '- company_aliases: [Twice]\n  gate_until: "%s"\n  reason: x\n'
+        self.load(entry % "2027-03-01" + entry % "2027-02-01")
+        self.assertEqual(self.policy(), {"company:twice": ("hold", "2027-03-01", 1)})
+        self.load(entry % "2027-03-01" + "- company_aliases: [Twice]\n  reason: x\n")
+        self.assertEqual(self.policy(), {"company:twice": ("ban", None, 1)})
+
+    def test_missing_or_broken_file_keeps_the_policy(self):
+        self.load(GATES)
+        before = self.policy()
+        summary = self.run_import(gates_path=self.root / "absent.yaml")
+        self.assertIsNone(summary["policy"])
+        self.assertIn("gates", summary["missing_sources"])
+        for bad in ("", "- company_aliases: [A]\n  gate_until: soon\n", "- reason: x\n"):
+            with self.subTest(bad), self.assertRaises(migrate.LegacyError):
+                self.load(bad)
+        self.assertEqual(self.policy(), before)
+
+    def test_imported_ban_stops_a_queued_row(self):
+        self.queue = [queued(1, "queued", company="Blocked Pte. Ltd."), queued(2, "queued")]
+        self.write()
+        self.load(GATES)
+        self.assertEqual(states.select_next_claimable(self.conn)["pr_number"], 2)
+
+
 class ShadowTests(LegacyCase):
     def setUp(self):
         super().setUp()
@@ -339,6 +409,31 @@ class CommandTests(LegacyCase):
         code, out, _ = self.main("shadow-diff", "--json")
         self.assertEqual((code, json.loads(out)["counts"]["state"]), (1, 1))
         self.assertIn("state: application", self.main("shadow-diff")[1])
+
+    def test_gates(self):
+        self.assertIn("not found     gates", self.main("import-legacy")[1])
+        (self.root / "gates.yaml").write_text(GATES)
+        self.assertRegex(self.main("import-legacy")[1], r"(?m)^policy +created=5 ")
+        other = self.root / "other.yaml"
+        self.assertEqual(self.main("import-legacy", "--gates", str(other))[0], 2)
+        other.write_text("[]\n")
+        self.assertIn("deactivated=5", self.main("import-legacy", "--gates", str(other))[1])
+
+    def test_requeue_due(self):
+        self.queue = [queued(1, "blocked", retry_after="2026-01-01T00:00:00Z"),
+                      queued(2, "outcome_unknown", retry_after="2026-01-01T00:00:00Z")]
+        self.write()
+        self.assertEqual(self.main("requeue-due")[0], 2)
+        self.assertFalse(self.database.exists())
+        self.main("import-legacy")
+        for argv, state in ((["--dry-run"], "blocked"), (["--db", str(self.database)], "queued")):
+            code, out, _ = self.main("requeue-due", *argv)
+            self.assertEqual(code, 0)
+            self.assertRegex(out, r"(?m)^requeued +1$")
+            self.assertRegex(out, r"(?m)^refused +1$")
+            with contextlib.closing(db.connect_readonly(self.database)) as conn:
+                self.assertEqual(conn.execute("SELECT state FROM applications WHERE pr_number = 1"
+                                              ).fetchone()[0], state)
 
     def test_other_database_and_errors(self):
         other = self.root / "other" / "x.sqlite3"

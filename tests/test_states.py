@@ -1,4 +1,5 @@
 """Offline tests for the state machine, the approval guard and claim selection."""
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -261,6 +262,109 @@ class ClaimTests(StateCase):
         self.assertIsNone(transition(self.conn, app, "claimed", actor="test")["retry_after"])
         row = transition(self.conn, app, "queued", actor="test", retry_after=T1)
         self.assertEqual((row["retry_after"], row["claim_owner"]), (T1, None))
+
+
+class PolicyTests(StateCase):
+    BAN = ("company:blocked pte. ltd.", "ban", None)
+    HOLD = ("host:capped.example", "hold", "2027-01-10")
+    DURING, LAST_DAY, AFTER = (datetime(2027, 1, day, 12).astimezone() for day in (5, 10, 11))
+
+    def policy(self, pattern, action, until, active=1):
+        self.conn.execute("INSERT INTO policy (match_pattern, action, hold_until, reason, active) "
+                          "VALUES (?,?,?,'owner said so',?)", (pattern, action, until, active))
+
+    def next_id(self, now):
+        row = states.select_next_claimable(self.conn, now=now)
+        return row and row["id"]
+
+    def test_banned_and_held_rows_are_never_claimed(self):
+        self.policy(*self.BAN)
+        self.policy(*self.HOLD)
+        banned = self.app("queued", company="  Blocked  PTE. Ltd. ", priority=9, enqueued_at=T0)
+        held = self.app("queued", link="https://jobs.capped.example:443/1", priority=8,
+                        enqueued_at=T0)
+        lookalike = self.app("queued", link="https://notcapped.example/1", company="Blocked",
+                             enqueued_at=T0)
+        self.assertEqual(self.next_id(self.DURING), lookalike)
+        self.assertEqual(self.next_id(self.LAST_DAY), lookalike)
+        self.assertEqual(self.next_id(self.AFTER), held)
+        for app in (banned, held):
+            with self.assertRaisesRegex(states.PolicyError, "owner said so"):
+                transition(self.conn, app, "claimed", actor="test", now=self.DURING)
+            self.assertEqual(self.row(app)["state"], "queued")
+
+    def test_claim_next_parks_what_it_passes_and_holds_come_back(self):
+        self.policy(*self.BAN)
+        self.policy(*self.HOLD)
+        banned = self.app("queued", company="Blocked Pte. Ltd.", priority=9, enqueued_at=T0)
+        held = self.app("queued", link="https://capped.example/1", priority=8, enqueued_at=T0)
+        good = self.app("queued", enqueued_at=T0)
+        row = states.claim_next(self.conn, actor="drain", claim_owner="run-1", now=self.DURING)
+        self.assertEqual((row["id"], row["state"], row["claim_owner"]), (good, "claimed", "run-1"))
+        self.assertEqual((self.row(banned)["state"], self.row(banned)["retry_after"]),
+                         ("blocked", None))
+        self.assertEqual(self.row(held)["state"], "blocked")
+        self.assertIsNone(states.claim_next(self.conn, actor="drain", now=self.LAST_DAY))
+        self.assertEqual(states.requeue_due_blocked(self.conn, now=self.LAST_DAY)["requeued"], [])
+        result = states.requeue_due_blocked(self.conn, now=self.AFTER)
+        self.assertEqual([item["id"] for item in result["requeued"]], [held])
+        self.assertEqual(states.claim_next(self.conn, actor="drain", now=self.AFTER)["id"], held)
+
+    def test_inactive_and_overlapping_rules(self):
+        app = self.app("queued", company="Capped", link="https://capped.example/1", enqueued_at=T0)
+        self.policy("company:capped", "ban", None, active=0)
+        self.assertEqual(self.next_id(self.DURING), app)
+        self.policy(*self.HOLD)
+        self.conn.execute("UPDATE policy SET active = 1")
+        self.assertIsNone(self.next_id(self.AFTER))     # the ban outlasts the hold
+
+    def test_skip_list_conflict(self):
+        skipped = json.dumps({"queue": [{}], "skipped": [{"company": "Example", "role": "Intern"}]})
+        listed = self.app("queued", payload_json=skipped, priority=9, enqueued_at=T0)
+        same = self.app("queued", company="EXAMPLE", role="intern", priority=8, enqueued_at=T0)
+        other = self.app("queued", company="Example", role="Analyst", enqueued_at=T0,
+                         payload_json=json.dumps({"queue": [{"status": "skipped"}]}))
+        self.assertEqual(self.next_id(T1), other)
+        for app in (listed, same):
+            with self.assertRaisesRegex(states.PolicyError, "skip_list"):
+                transition(self.conn, app, "claimed", actor="test")
+        # An import never lifts a skip. Taking the row off the list here does.
+        states.add_event(self.conn, listed, "skipped", "queued", states.LEGACY_ACTOR, "", None, T1)
+        self.assertEqual(self.next_id(T1), other)
+        states.add_event(self.conn, listed, "skipped", "ranked", "owner", "", None, T1)
+        self.assertEqual(self.next_id(T1), listed)
+
+
+class RequeueTests(StateCase):
+    def test_only_due_rows_return_with_an_event(self):
+        due = self.app("blocked", enqueued_at=T0, retry_after=T1, reason="site down", attempts=1)
+        future = self.app("blocked", enqueued_at=T0, retry_after="2027-01-02T00:00:01Z")
+        never = self.app("blocked", enqueued_at=T0)
+        failed = self.app("failed", enqueued_at=T0, retry_after=T0)
+        result = states.requeue_due_blocked(self.conn, now=T1)
+        self.assertEqual([item["id"] for item in result["requeued"]], [due])
+        self.assertEqual(result["refused"], [])
+        row = self.row(due)
+        self.assertEqual((row["state"], row["retry_after"], row["enqueued_at"], row["attempts"]),
+                         ("queued", None, T0, 1))
+        event = self.events(due)[-1]
+        self.assertEqual((event["from_state"], event["to_state"], event["actor"], event["ts"]),
+                         ("blocked", "queued", "scheduler", T1))
+        self.assertEqual([self.row(app)["state"] for app in (future, never, failed)],
+                         ["blocked", "blocked", "failed"])
+        self.assertEqual(states.requeue_due_blocked(self.conn, now=T1)["requeued"], [])
+
+    def test_a_refused_row_does_not_stop_the_others(self):
+        unknown = self.app("blocked", enqueued_at=T0, retry_after=T0,
+                           reason=states.OUTCOME_UNKNOWN + ": timed out")
+        unreviewed = self.app("blocked", retry_after=T0)
+        good = self.app("blocked", enqueued_at=T0, retry_after=T1)
+        result = states.requeue_due_blocked(self.conn, now=T1)
+        self.assertEqual([item["id"] for item in result["refused"]], [unknown, unreviewed])
+        self.assertIn("evidence", result["refused"][0]["error"])
+        self.assertEqual([item["id"] for item in result["requeued"]], [good])
+        self.assertEqual(self.row(unknown)["state"], "blocked")
+        self.assertEqual(len(self.events(unknown)), 1)
 
 
 if __name__ == "__main__":
