@@ -37,6 +37,10 @@ jobpipe doctor --config "$tmp/config.yaml"
 jobpipe status --config "$tmp/config.yaml"
 jobpipe tailor --config "$tmp/config.yaml" -- --list --json --force > "$tmp/tailor.json"
 jobpipe drain --config "$tmp/config.yaml" -- list
+jobpipe import-legacy --config "$tmp/config.yaml" --dry-run > /dev/null
+test ! -e "$tmp/state/jobpipe.sqlite3"
+jobpipe import-legacy --config "$tmp/config.yaml"
+jobpipe shadow-diff --config "$tmp/config.yaml"
 for lane in discover rank tailor review automerge enqueue drain serve; do
   jobpipe "$lane" --config "$tmp/config.yaml" -- --help > /dev/null
 done

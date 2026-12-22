@@ -1,13 +1,15 @@
 """The ``jobpipe`` command: one config.yaml in front of the existing scripts."""
 import argparse
 import collections
+import contextlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 
-from jobpipe import __version__, config as cfg, doctor, paths
+from jobpipe import __version__, config as cfg, db, doctor, migrate, paths, shadow
 
 # lane -> (script, arguments always passed, arguments used when none are given, help)
 LANES = collections.OrderedDict((
@@ -122,6 +124,71 @@ def cmd_status(args):
     return 1 if proc.returncode else 0
 
 
+def _legacy_paths(config):
+    env = config.env()
+    return {"queue_path": env["JOBSEARCH_QUEUE"], "skipped_path": env["JOBSEARCH_SKIPPED"],
+            "review_state_path": env["JOBSEARCH_REVIEW_STATE"],
+            "applications_path": env["JOBSEARCH_TRACKER"]}
+
+
+def _database(args, config):
+    return (os.path.abspath(os.path.expanduser(args.db)) if args.db
+            else os.path.join(config["data_dir"], cfg.DATABASE))
+
+
+def _pairs(counts):
+    return "  ".join("%s=%d" % pair for pair in counts.items()) or "none"
+
+
+def cmd_import_legacy(args):
+    config = cfg.load(args.config)
+    path = _database(args, config)
+    # A dry run works on a copy in memory, so it cannot create or migrate the file.
+    with contextlib.closing(db.memory_copy(path) if args.dry_run else db.connect(path)) as conn:
+        result = migrate.import_legacy(conn, work_dir=config.env()["JOBSEARCH_WORK"],
+                                       dry_run=args.dry_run, **_legacy_paths(config))
+    print("database      %s%s" % (path, " (dry run, not written)" if args.dry_run else ""))
+    for name in ("sources", "applications", "states", "reviews"):
+        print("%-13s %s" % (name, _pairs(result[name])))
+    print("unlinked      %d reviews match no application" % result["unlinked_reviews"])
+    if result["missing_sources"]:
+        print("not found     %s" % ", ".join(result["missing_sources"]))
+    for name in ("duplicates", "disagreements", "skip_list_conflicts"):
+        print("%s: %d" % (name.replace("_", " "), len(result[name])))
+        for item in result[name]:
+            print("  kept %s; not used %s" % (_row(item["kept"]),
+                                              ", ".join(map(_row, item["dropped"]))))
+    if result["unknown_statuses"]:
+        print("unknown statuses: %s" % ", ".join(map(_row, result["unknown_statuses"])))
+    return 0
+
+
+def _row(item):
+    return "%s row %d (PR %s, %s)" % (item["source"], item["row"],
+                                      item["pr_number"] or "none", item["state"])
+
+
+def cmd_shadow_diff(args):
+    config = cfg.load(args.config)
+    with contextlib.closing(db.connect_readonly(_database(args, config))) as conn:
+        result = shadow.shadow_diff(conn, **_legacy_paths(config))
+    if args.json:
+        json.dump(result, sys.stdout, ensure_ascii=False, indent=2)
+        print()
+    else:
+        print("checked     %s" % _pairs(result["checked"]))
+        print("matched     %d applications; %d are not in the flat files"
+              % (result["matched_applications"], result["outside_flat_files"]))
+        if result["missing_sources"]:
+            print("not found   %s" % ", ".join(result["missing_sources"]))
+        print("mismatches  %s" % _pairs(result["counts"]))
+        for item in result["mismatches"]:
+            print("  %s: application %s, PR %s%s" % (
+                item["kind"], item["application_id"] or "none", item["pr_number"] or "none",
+                ", " + item["field"] if item["field"] else ""))
+    return 0 if result["ok"] else 1
+
+
 def _command(script, args):
     return [sys.executable, os.path.join(paths.scripts_dir(), script)] + list(args)
 
@@ -159,6 +226,16 @@ def build_parser():
     add("doctor", "check the setup; exits 1 when a required check fails").set_defaults(
         run=cmd_doctor)
     add("status", "count queue and state entries").set_defaults(run=cmd_status)
+    database = "SQLite file (default: <data_dir>/%s)" % cfg.DATABASE
+    command = add("import-legacy", "copy the queue, skip list, reviews, tracker and work items "
+                                   "into SQLite; changes no flat file")
+    command.add_argument("--db", metavar="PATH", help=database)
+    command.add_argument("--dry-run", action="store_true", help="report only, write nothing")
+    command.set_defaults(run=cmd_import_legacy)
+    command = add("shadow-diff", "compare SQLite with the flat files; exits 1 on a mismatch")
+    command.add_argument("--db", metavar="PATH", help=database)
+    command.add_argument("--json", action="store_true", help="print the full report")
+    command.set_defaults(run=cmd_shadow_diff)
     for lane, (script, _, _, text) in LANES.items():
         command = add(lane, "%s (%s)" % (text, script))
         command.usage = "jobpipe %s [--config PATH] [-- script arguments]" % lane
@@ -183,7 +260,8 @@ def main(argv=None):
     args.script_args = script_args
     try:
         return args.run(args)
-    except (cfg.ConfigError, OSError) as exc:
+    except (cfg.ConfigError, db.DatabaseError, migrate.LegacyError, sqlite3.Error,
+            OSError) as exc:
         print("jobpipe: %s" % exc, file=sys.stderr)
         return 2
 
