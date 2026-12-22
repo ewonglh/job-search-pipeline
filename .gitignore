@@ -66,6 +66,11 @@ review_state.json
 # Sensitive OpenClaw trajectory exports
 .openclaw/trajectory-exports/
 
+# Python packaging output
+/build/
+/dist/
+*.egg-info/
+
 # Editor and OS noise
 node_modules/
 .venv/

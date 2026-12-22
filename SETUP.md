@@ -4,11 +4,57 @@ Three tracks, same pipeline. Pick the one that matches what you already run.
 
 Common prerequisites for all three:
 
-- Python 3.9 or newer, stdlib only. No pip install.
+- Python 3.9 or newer, stdlib only. Installing the `jobpipe` command is optional.
 - `git`
 - `gh` authenticated once: `gh auth login`
 - A resume repo of your own. The scripts read `data/postings.json` and
   `applications.yaml` from a clone, and open PRs against it.
+
+## Quick start with `jobpipe`
+
+The `jobpipe` command puts one `config.yaml` in front of the scripts, so you do
+not export the variables below by hand:
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install .                    # or: pip install -e . while developing
+jobpipe init                     # writes ~/.config/jobpipe/config.yaml and state files
+# edit github.repo in config.yaml, then clone that repo to repo_dir
+jobpipe doctor                   # exits 1 until every required check passes
+jobpipe rank -- --top 10         # arguments after -- go to the script
+```
+
+- Config file: `--config PATH`, then `$JOBPIPE_CONFIG`, then
+  `~/.config/jobpipe/config.yaml`. Every key is in
+  [`examples/config.yaml`](examples/config.yaml).
+- The format is a strict YAML subset, described at the top of
+  [`jobpipe/miniyaml.py`](jobpipe/miniyaml.py). Unsupported syntax and unknown
+  keys stop with an error.
+- The mapping from keys to variables is the `SETTINGS` and `DATA_FILES` tables in
+  [`jobpipe/config.py`](jobpipe/config.py). A mapped value replaces the same
+  exported variable. A key you leave out sets nothing.
+- `init` never overwrites a file. With `--data-dir PATH` it writes that path into
+  a new config only.
+- `gates.yaml` and `companies.yaml` live in `data_dir` unless you set `gates` or
+  `companies`. `doctor` checks them with the scripts' own parsers.
+- `jobpipe review` runs `tailor_preflight.py`. `jobpipe drain` passes its
+  arguments to `queue.py` and prints the next item when there are none. Neither
+  one merges or submits anything.
+
+| Command | Script |
+|---|---|
+| `discover` | `discover.py` |
+| `rank` | `rank.py` |
+| `tailor` | `tailor.py` |
+| `review` | `tailor_preflight.py` |
+| `automerge` | `automerge.py` |
+| `enqueue` | `queue.py enqueue` |
+| `drain` | `queue.py` |
+| `serve` | `dashboard_server.py` |
+
+The scripts still run directly, as the rest of this guide shows.
+
+## Manual environment
 
 Set these before running a lane. Keep the private resume clone and mutable
 runtime state outside the code checkout:

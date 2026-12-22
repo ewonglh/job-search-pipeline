@@ -1,0 +1,192 @@
+"""The ``jobpipe`` command: one config.yaml in front of the existing scripts."""
+import argparse
+import collections
+import json
+import os
+import re
+import subprocess
+import sys
+
+from jobpipe import __version__, config as cfg, doctor, paths
+
+# lane -> (script, arguments always passed, arguments used when none are given, help)
+LANES = collections.OrderedDict((
+    ("discover", ("discover.py", [], [], "fetch new postings into the resume repo")),
+    ("rank", ("rank.py", [], [], "score postings and print a shortlist")),
+    ("tailor", ("tailor.py", [], [], "write work items for tailoring")),
+    ("review", ("tailor_preflight.py", [], [], "check a tailored resume before PR review")),
+    ("automerge", ("automerge.py", [], [], "report which PRs are ready for you to merge")),
+    ("enqueue", ("queue.py", ["enqueue"], [], "queue merged application PRs")),
+    ("drain", ("queue.py", [], ["next"], "queue commands for a drain runner (default: next)")),
+    ("serve", ("dashboard_server.py", [], [], "serve the local dashboard")),
+))
+
+
+def _write_new(path, text):
+    """Create ``path``; return False when anything already exists there."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    try:
+        with open(path, "x", encoding="utf-8") as fh:
+            fh.write(text)
+    except FileExistsError:
+        return False
+    return True
+
+
+def cmd_init(args):
+    path = cfg.config_path(args.config)
+    wanted = os.path.abspath(os.path.expanduser(args.data_dir)) if args.data_dir else None
+    if not os.path.lexists(path):
+        with open(paths.example_config(), encoding="utf-8") as fh:
+            text = fh.read()
+        if wanted:
+            line = "data_dir: " + json.dumps(wanted, ensure_ascii=False)
+            text = re.sub(r"(?m)^data_dir:.*$", lambda _: line, text, count=1)
+        _write_new(path, text)
+        print("created  %s" % path)
+    else:
+        print("kept     %s" % path)
+    config = cfg.load(path)
+    if wanted and config["data_dir"] != wanted:
+        print("jobpipe: %s already sets data_dir to %s; edit it there to change it"
+              % (path, config["data_dir"]), file=sys.stderr)
+        return 1
+
+    data_dir = config["data_dir"]
+    os.makedirs(data_dir, mode=0o700, exist_ok=True)
+    for name in cfg.STATE_DIRS:
+        os.makedirs(os.path.join(data_dir, name), mode=0o700, exist_ok=True)
+    env = config.env()
+    files = [(env["JOBSEARCH_SKIPPED"], "[]\n"), (env["JOBSEARCH_DEADLINES"], "[]\n")]
+    for name in ("gates", "companies"):
+        with open(os.path.join(paths.scripts_dir(), name + ".yaml"), encoding="utf-8") as fh:
+            files.append((config[name], fh.read()))
+    for target, text in files:
+        print("%-8s %s" % ("created" if _write_new(target, text) else "kept", target))
+    # queue.py owns its file format and never overwrites an existing store.
+    code = subprocess.run(_command("queue.py", ["init"]), env=_environ(config)).returncode
+    if code:
+        return code
+    if not os.path.isdir(config["repo_dir"]):
+        print("\nNext: set github.repo in %s, clone that repo to\n%s, then run "
+              "'jobpipe doctor'." % (path, config["repo_dir"]))
+    return 0
+
+
+def cmd_doctor(args):
+    return doctor.run(args.config)
+
+
+def _count_entries(path):
+    """Count top-level list entries without judging the rest of the file."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return sum(line.startswith("- ") for line in fh)
+    except OSError:
+        return None
+
+
+def _count_json(path, key=None):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    data = data.get(key) if key and isinstance(data, dict) else data
+    return len(data) if isinstance(data, (dict, list)) else None
+
+
+def cmd_status(args):
+    config = cfg.load(args.config)
+    env = config.env()
+    print("data_dir  %s" % config["data_dir"])
+    proc = subprocess.run(_command("queue.py", ["list", "--json"]), env=_environ(config),
+                          capture_output=True, text=True)
+    if proc.returncode:
+        print("queue     unavailable")
+        sys.stderr.write(proc.stderr)
+    else:
+        rows = json.loads(proc.stdout)
+        counts = collections.Counter(row.get("status", "queued") for row in rows)
+        print("queue     %d%s" % (len(rows), "".join(
+            "  %s=%d" % pair for pair in sorted(counts.items()))))
+    work = env["JOBSEARCH_WORK"]
+    items = (sum(name.endswith(".json") for name in os.listdir(work))
+             if os.path.isdir(work) else None)
+    for label, count in (
+            ("work", items),
+            ("skipped", _count_entries(env["JOBSEARCH_SKIPPED"])),
+            ("tracker", _count_entries(env["JOBSEARCH_TRACKER"])),
+            ("postings", _count_json(os.path.join(config["repo_dir"], "data", "postings.json")))):
+        print("%-9s %s" % (label, "unavailable" if count is None else count))
+    return 1 if proc.returncode else 0
+
+
+def _command(script, args):
+    return [sys.executable, os.path.join(paths.scripts_dir(), script)] + list(args)
+
+
+def _environ(config):
+    return dict(os.environ, **config.env())
+
+
+def run_lane(lane, script_args, explicit_config=None):
+    """Replace this process with the lane's script, so signals and exit codes are its own."""
+    script, fixed, default, _ = LANES[lane]
+    config = cfg.load(explicit_config)
+    command = _command(script, fixed + (list(script_args) or default))
+    sys.stdout.flush()
+    os.execve(command[0], command, _environ(config))
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="jobpipe", description=__doc__,
+        epilog="Lane arguments go after '--', for example: jobpipe rank -- --top 10")
+    parser.add_argument("--version", action="version", version="jobpipe " + __version__)
+    sub = parser.add_subparsers(dest="command", metavar="command", required=True)
+
+    def add(name, text):
+        command = sub.add_parser(name, help=text, description=text)
+        command.add_argument("--config", metavar="PATH",
+                             help="config file (default: $%s, then %s)"
+                             % (cfg.CONFIG_ENV, cfg.DEFAULT_CONFIG))
+        return command
+
+    init = add("init", "create config.yaml and the state directories; never overwrites")
+    init.add_argument("--data-dir", metavar="PATH", help="state directory for a new config")
+    init.set_defaults(run=cmd_init)
+    add("doctor", "check the setup; exits 1 when a required check fails").set_defaults(
+        run=cmd_doctor)
+    add("status", "count queue and state entries").set_defaults(run=cmd_status)
+    for lane, (script, _, _, text) in LANES.items():
+        command = add(lane, "%s (%s)" % (text, script))
+        command.usage = "jobpipe %s [--config PATH] [-- script arguments]" % lane
+        command.set_defaults(run=lambda args: run_lane(args.command, args.script_args,
+                                                       args.config))
+    return parser
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    script_args = []
+    if "--" in argv:
+        split = argv.index("--")
+        argv, script_args = argv[:split], argv[split + 1:]
+    parser = build_parser()
+    args, extra = parser.parse_known_args(argv)
+    if extra:
+        hint = "; put script arguments after '--'" if args.command in LANES else ""
+        parser.error("unrecognized arguments: %s%s" % (" ".join(extra), hint))
+    if script_args and args.command not in LANES:
+        parser.error("'%s' takes no script arguments" % args.command)
+    args.script_args = script_args
+    try:
+        return args.run(args)
+    except (cfg.ConfigError, OSError) as exc:
+        print("jobpipe: %s" % exc, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
