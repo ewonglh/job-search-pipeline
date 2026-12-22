@@ -41,6 +41,23 @@ jobpipe rank -- --top 10         # arguments after -- go to the script
   arguments to `queue.py` and prints the next item when there are none. Neither
   one merges or submits anything.
 
+### SQLite store (shadow mode)
+
+The flat files are still the only state the lanes read. These two commands build
+and check a SQLite copy at `<data_dir>/jobpipe.sqlite3`:
+
+```bash
+jobpipe import-legacy --dry-run  # counts, duplicates and conflicts; writes nothing
+jobpipe import-legacy            # repeatable; never changes a flat file
+jobpipe shadow-diff              # exits 1 when the copy and the files differ
+```
+
+- States and legal moves: [`jobpipe/states.py`](jobpipe/states.py).
+- Rows for one posting become one application. The order of preference is outcome,
+  submitted, queued or claimed, blocked, skipped, failed. Every original row is
+  kept in `payload_json`.
+- The database holds the same private notes as the flat files. Keep it out of Git.
+
 | Command | Script |
 |---|---|
 | `discover` | `discover.py` |
