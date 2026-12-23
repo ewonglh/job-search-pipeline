@@ -76,7 +76,8 @@ DATA_FILES = {
     "JOBSEARCH_DASHBOARD_OUT": os.path.join("dashboard", "index.html"),
     "ORCA_AUTOMERGE_STATE": "automerge-state.json",
 }
-# The SQLite store, under data_dir. No script reads it yet.
+# The SQLite store, under data_dir. Lanes write to a copy only when
+# JOBPIPE_SHADOW_DB names one; none reads it.
 DATABASE = "jobpipe.sqlite3"
 STATE_DIRS = ("work", "outbox", "intake", "submission-snapshots", "projection")
 

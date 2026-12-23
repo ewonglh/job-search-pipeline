@@ -400,6 +400,7 @@ or a repository inside this checkout. Empty path overrides fail immediately.
 | `JOBSEARCH_OPENCLAW_BIN` | OpenClaw CLI executable for receipt history | `openclaw` |
 | `JOBSEARCH_NOTIFY_JOB_ID` | Native automation job id used for receipt matching | unset |
 | `JOBSEARCH_REVIEW_STATE` | Private review evidence | `~/.local/state/job-search-pipeline/review_state.json` |
+| `JOBPIPE_SHADOW_DB` | SQLite file that mirrors queue writes; see [SETUP.md](SETUP.md) | unset (off) |
 | `JOBSEARCH_ACTIONS_STATE` | Local action acknowledgements | `~/.local/state/job-search-pipeline/actions-state.json` |
 | `JOBSEARCH_RANKINGS` | Ranking output used by reports | `~/.local/state/job-search-pipeline/rankings.json` |
 | `JOBSEARCH_DASHBOARD_OUT` | Dashboard output | `~/.local/state/job-search-pipeline/dashboard/index.html` |

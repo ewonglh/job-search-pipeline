@@ -136,6 +136,15 @@ def _database(args, config):
             else os.path.join(config["data_dir"], cfg.DATABASE))
 
 
+def _gates(args, config):
+    if not args.gates:
+        return config["gates"]
+    path = os.path.abspath(os.path.expanduser(args.gates))
+    if not os.path.isfile(path):
+        raise migrate.LegacyError("%s: gates file not found" % path)
+    return path
+
+
 def _pairs(counts):
     return "  ".join("%s=%d" % pair for pair in counts.items()) or "none"
 
@@ -143,9 +152,7 @@ def _pairs(counts):
 def cmd_import_legacy(args):
     config = cfg.load(args.config)
     path = _database(args, config)
-    gates = os.path.abspath(os.path.expanduser(args.gates)) if args.gates else config["gates"]
-    if args.gates and not os.path.isfile(gates):
-        raise migrate.LegacyError("%s: gates file not found" % gates)
+    gates = _gates(args, config)
     # A dry run works on a copy in memory, so it cannot create or migrate the file.
     with contextlib.closing(db.memory_copy(path) if args.dry_run else db.connect(path)) as conn:
         result = migrate.import_legacy(conn, work_dir=config.env()["JOBSEARCH_WORK"],
@@ -193,8 +200,9 @@ def cmd_requeue_due(args):
 
 def cmd_shadow_diff(args):
     config = cfg.load(args.config)
+    gates = _gates(args, config)
     with contextlib.closing(db.connect_readonly(_database(args, config))) as conn:
-        result = shadow.shadow_diff(conn, **_legacy_paths(config))
+        result = shadow.shadow_diff(conn, gates_path=gates, **_legacy_paths(config))
     if args.json:
         json.dump(result, sys.stdout, ensure_ascii=False, indent=2)
         print()
@@ -206,6 +214,10 @@ def cmd_shadow_diff(args):
             print("not found   %s" % ", ".join(result["missing_sources"]))
         print("mismatches  %s" % _pairs(result["counts"]))
         for item in result["mismatches"]:
+            if item["pattern"]:
+                print("  %s: %s%s" % (item["kind"], item["pattern"],
+                                      ", " + item["field"] if item["field"] else ""))
+                continue
             print("  %s: application %s, PR %s%s" % (
                 item["kind"], item["application_id"] or "none", item["pr_number"] or "none",
                 ", " + item["field"] if item["field"] else ""))
@@ -261,8 +273,11 @@ def build_parser():
     command.add_argument("--db", metavar="PATH", help=database)
     command.add_argument("--dry-run", action="store_true", help="report only, write nothing")
     command.set_defaults(run=cmd_requeue_due)
-    command = add("shadow-diff", "compare SQLite with the flat files; exits 1 on a mismatch")
+    command = add("shadow-diff", "compare SQLite with the flat files as they are, importing "
+                                 "nothing; exits 1 on a mismatch")
     command.add_argument("--db", metavar="PATH", help=database)
+    command.add_argument("--gates", metavar="PATH",
+                         help="employer gates file (default: gates in the config)")
     command.add_argument("--json", action="store_true", help="print the full report")
     command.set_defaults(run=cmd_shadow_diff)
     for lane, (script, _, _, text) in LANES.items():

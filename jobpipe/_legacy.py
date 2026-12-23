@@ -3,12 +3,13 @@
 Runs as a separate process for the reason given in ``_probe.py``: scripts/ holds
 a ``queue.py`` that would shadow the standard library module. Reads a JSON
 request on stdin and prints the rows, each with its identity, as JSON.
+
+The functions other than ``main`` need scripts/ on ``sys.path``. ``dual_write.py``
+uses them inside a script's own process, where that is already so.
 """
 import json
 import os
 import sys
-
-import _probe  # beside this file, which is sys.path[0] until main() replaces it
 
 
 def _read(path):
@@ -20,7 +21,28 @@ def _read(path):
         return None
 
 
-def _describe(row, q, identity):
+def parse(source, text):
+    """Return the raw rows of a queue, tracker or skip list."""
+    if source == "tracker":
+        import tracker_compat
+        return tracker_compat.parse_application_tracker(text, allow_comment_only=True)
+    import queue as q  # scripts/queue.py
+    # Not load_queue(): that rejects the duplicate rows we have to resolve.
+    return q._parse_flat_entries(text, source, required=source == "queue")
+
+
+def parse_reviews(text):
+    """Return the {PR number: entry} mapping of review_state.json."""
+    state = json.loads(text)
+    reviewed = state.get("reviewed") if isinstance(state, dict) else None
+    if not isinstance(reviewed, dict):
+        raise ValueError("review_state: expected a 'reviewed' mapping")
+    return reviewed
+
+
+def describe(row):
+    import application_identity as identity
+    import queue as q  # scripts/queue.py
     try:
         number = identity.pr_number(row)
     except ValueError:  # pr and pr_number disagree
@@ -37,7 +59,8 @@ def _describe(row, q, identity):
     }
 
 
-def _review(number, entry, contract):
+def describe_review(number, entry):
+    import review_contract as contract
     if not isinstance(entry, dict):
         raise ValueError("review_state: entry %s is not a mapping" % number)
     provenance = entry.get("provenance")
@@ -78,11 +101,8 @@ def _work(directory):
 
 
 def main():
+    import _probe  # beside this file, which is sys.path[0] until the next line
     sys.path[0] = os.path.abspath(sys.argv[1])
-    import application_identity as identity
-    import queue as q  # scripts/queue.py
-    import review_contract as contract
-    import tracker_compat
 
     request = json.load(sys.stdin)
     out = {"queue": [], "tracker": [], "skipped": [], "work": [], "reviews": [],
@@ -96,18 +116,15 @@ def main():
             if source == "queue":
                 raise ValueError("queue: %s not found" % path)
             out["missing"].append(source)
-        elif source == "tracker":
-            out[source] = tracker_compat.parse_application_tracker(text, allow_comment_only=True)
         else:
-            # Not load_queue(): that rejects the duplicate rows we have to resolve.
-            out[source] = q._parse_flat_entries(text, source, required=source == "queue")
+            out[source] = parse(source, text)
     if request.get("work"):
         if os.path.isdir(request["work"]):
             out["work"], out["ignored_work_files"] = _work(request["work"])
         else:
             out["missing"].append("work")
     for source in ("queue", "tracker", "skipped", "work"):
-        out[source] = [_describe(row, q, identity) for row in out[source]]
+        out[source] = [describe(row) for row in out[source]]
     if request.get("gates"):
         if os.path.exists(request["gates"]):
             out["gates"] = _probe.gates(request)
@@ -117,12 +134,8 @@ def main():
     if text is None:
         out["missing"].append("reviews")
     else:
-        state = json.loads(text)
-        reviewed = state.get("reviewed") if isinstance(state, dict) else None
-        if not isinstance(reviewed, dict):
-            raise ValueError("review_state: expected a 'reviewed' mapping")
-        out["reviews"] = [_review(number, entry, contract)
-                          for number, entry in sorted(reviewed.items(), key=lambda p: int(p[0]))]
+        out["reviews"] = [describe_review(number, entry) for number, entry in
+                          sorted(parse_reviews(text).items(), key=lambda p: int(p[0]))]
     json.dump(out, sys.stdout)
 
 

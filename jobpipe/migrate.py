@@ -89,6 +89,12 @@ def _state_of(source, row):
     return TRACKER_STATES.get(status.lower(), S.SUBMITTED), status.lower() in TRACKER_STATES
 
 
+def member(source, number, item):
+    """Return one described row with its source, position and implied state."""
+    state, known = _state_of(source, item["row"])
+    return dict(item, source=source, index=number, state=state, known=known)
+
+
 def group(legacy):
     """Join rows that describe one posting; return a list of member lists.
 
@@ -98,20 +104,18 @@ def group(legacy):
     groups, by_key, by_pr = [], {}, collections.defaultdict(list)
     for source in SOURCES:
         for number, item in enumerate(legacy[source], 1):
-            state, known = _state_of(source, item["row"])
-            member = dict(item, source=source, index=number, state=state, known=known)
             names = set(item["keys"]) | {item["identity"]}
             found = [by_key[name] for name in sorted(names) if name in by_key]
-            found = [g for g in found if _compatible(g, item)]
+            found = [g for g in found if compatible(g, item)]
             if not found and source != "queue" and item["pr_number"]:
                 same_pr = by_pr[item["pr_number"]]
-                found = [g for g in same_pr if _compatible(g, item)] if len(same_pr) == 1 else []
+                found = [g for g in same_pr if compatible(g, item)] if len(same_pr) == 1 else []
             if found:
                 target = found[0]
             else:
                 target = []
                 groups.append(target)
-            target.append(member)
+            target.append(member(source, number, item))
             for name in names:
                 by_key.setdefault(name, target)
             if item["pr_number"] and not any(g is target for g in by_pr[item["pr_number"]]):
@@ -119,7 +123,7 @@ def group(legacy):
     return groups
 
 
-def _compatible(members, item):
+def compatible(members, item):
     """Two different verified requisitions are never one application."""
     known = {m["requisition"] for m in members if m["requisition"]}
     return not item["requisition"] or not known or item["requisition"] in known
@@ -231,8 +235,18 @@ def find_applications(conn, members):
 
 
 def _moved_natively(conn, app_id):
-    return conn.execute("SELECT 1 FROM events WHERE application_id = ? AND actor <> ?",
-                        (app_id, ACTOR)).fetchone() is not None
+    return conn.execute("SELECT 1 FROM events WHERE application_id = ? "
+                        "AND actor NOT IN (?, ?)", (app_id,) + states.COPY_ACTORS).fetchone() is not None
+
+
+def insert_application(conn, members, values, stamp):
+    """Insert the application for a new group of rows; return its id."""
+    best = rank_members(members)[0]
+    identity = next((m["requisition"] for m in members if m["requisition"]), best["identity"])
+    values = dict(values, posting_identity=identity, created_at=stamp, updated_at=stamp)
+    return conn.execute(
+        "INSERT INTO applications (%s) VALUES (%s)"
+        % (", ".join(values), ", ".join("?" * len(values))), tuple(values.values())).lastrowid
 
 
 def _write_application(conn, members, reviews, stamp):
@@ -240,12 +254,7 @@ def _write_application(conn, members, reviews, stamp):
     values = columns(members, reviews)
     existing = find_applications(conn, members)
     if not existing:
-        best = rank_members(members)[0]
-        identity = next((m["requisition"] for m in members if m["requisition"]), best["identity"])
-        values.update(posting_identity=identity, created_at=stamp, updated_at=stamp)
-        app_id = conn.execute(
-            "INSERT INTO applications (%s) VALUES (%s)"
-            % (", ".join(values), ", ".join("?" * len(values))), tuple(values.values())).lastrowid
+        app_id = insert_application(conn, members, values, stamp)
         outcome, before = "created", None
     else:
         app = existing[0]
@@ -288,7 +297,7 @@ def latest_legacy_review(conn, pr_number):
                         "ORDER BY id DESC LIMIT 1", (pr_number,)).fetchone()
 
 
-def _write_review(conn, app_id, review):
+def write_review(conn, app_id, review):
     """Append a changed review; an unchanged one only gains a missing link."""
     values = review_columns(review)
     latest = latest_legacy_review(conn, review["pr_number"])
@@ -399,10 +408,10 @@ def import_legacy(conn, *, queue_path, skipped_path, review_state_path, work_dir
                 app_id, outcome = _write_application(conn, members, linked[position], stamp)
                 summary["applications"][outcome] += 1
                 for review in linked[position]:
-                    summary["reviews"][_write_review(conn, app_id, review)] += 1
+                    summary["reviews"][write_review(conn, app_id, review)] += 1
                 _describe_group(summary, members)
             for review in linked[None]:
-                summary["reviews"][_write_review(conn, None, review)] += 1
+                summary["reviews"][write_review(conn, None, review)] += 1
             if legacy["gates"] is not None:
                 summary["policy"] = import_policy(conn, legacy["gates"])
             db.set_meta(conn, "legacy_imported_at", stamp)

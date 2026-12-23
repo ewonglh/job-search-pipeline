@@ -111,7 +111,7 @@ reopening the attempt or touching a form.
 """
 import argparse
 from collections import namedtuple
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -880,6 +880,23 @@ def load_queue(path):
     return items
 
 
+def _shadowed(source, path):
+    """Context for one flat-file write; mirrors it to SQLite when opted in.
+
+    Does nothing unless JOBPIPE_SHADOW_DB is set. A mirroring problem is a
+    warning only: the flat file is the authority and its write must succeed.
+    """
+    if not os.environ.get("JOBPIPE_SHADOW_DB", "").strip():
+        return nullcontext()
+    try:
+        from shadow_mirror import mirroring
+        return mirroring(source, path)
+    except Exception as exc:  # noqa: BLE001 - never block the queue write
+        print("queue: warning: shadow database not updated: %s" % type(exc).__name__,
+              file=sys.stderr)
+        return nullcontext()
+
+
 def _write_queue_unlocked(path, items):
     items = sort_items(items)
     serialized = dump_queue(items)
@@ -890,7 +907,8 @@ def _write_queue_unlocked(path, items):
         if not number or number in seen:
             raise QueueStateError("refusing to write a missing or duplicate PR identity")
         seen.add(number)
-    _atomic_write_text(path, serialized)
+    with _shadowed("queue", path):
+        _atomic_write_text(path, serialized)
 
 
 def _atomic_write_text(path, text):
@@ -4202,9 +4220,10 @@ def sync_tracker_attempt(queue_path, pr_number, repo, log, dry_run=False):
             # The separate sync lock serializes writers; queue state remains
             # unlocked while git fetch/push and verification run.
             try:
-                result = write_tracker_row(
-                    repo, sync_item, fields["submitted_at"], fields["sent"],
-                    sync_item.get("route", ""), log=log)
+                with _shadowed("tracker", os.path.join(repo, TRACKER_PATH)):
+                    result = write_tracker_row(
+                        repo, sync_item, fields["submitted_at"], fields["sent"],
+                        sync_item.get("route", ""), log=log)
             except Exception as exc:  # noqa: BLE001 - confirmation stays terminal
                 log("queue: tracker sync interrupted: " + type(exc).__name__)
                 result = ""

@@ -65,6 +65,31 @@ jobpipe requeue-due --dry-run    # blocked rows whose retry time has passed
   importer keeps rows moved in SQLite, so `shadow-diff` would report them.
 - The database holds the same private notes as the flat files. Keep it out of Git.
 
+#### Mirroring writes as they happen
+
+Run `jobpipe import-legacy` once, then set `JOBPIPE_SHADOW_DB` to the database file
+for the lanes. From then on `queue.py` copies each queue and tracker change it writes
+into SQLite. Unset, which is the default, nothing changes.
+
+```bash
+export JOBPIPE_SHADOW_DB="$HOME/.local/state/job-search-pipeline/jobpipe.sqlite3"
+jobpipe shadow-diff                                   # do not import first
+python3 scripts/shadow_mirror.py skipped --link URL   # after adding a skip row
+python3 scripts/shadow_mirror.py reviews --pr 12      # after recording a review
+```
+
+- `shadow-diff` imports nothing. An import before it would hide what mirroring missed.
+  It also compares the `policy` table with `gates.yaml` (`--gates` for another file).
+- A database problem is a `shadow: warning` on stderr. The flat-file write, the exit
+  code and stdout stay the same. A locked database can delay a write by about three
+  seconds.
+- A queue move that the SQLite rules refuse is not mirrored, so it shows up as a
+  mismatch. Only merged PRs entering the queue and `--manual-override` submissions
+  are copied without the approval check, and their event says so.
+- Changes made any other way are not seen: a hand edit, a `git pull` that brings new
+  tracker rows, or an edited `gates.yaml`. Record the row with `shadow_mirror.py`, or
+  run `jobpipe import-legacy` after you have read the diff.
+
 | Command | Script |
 |---|---|
 | `discover` | `discover.py` |
