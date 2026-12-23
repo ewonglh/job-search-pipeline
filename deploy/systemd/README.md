@@ -5,9 +5,9 @@ optional SQLite shadow-store check. Nothing in these files names a user, host
 or home directory.
 
 Each unit is a systemd template. The instance is the systemd-escaped path of
-your `config.yaml`; `%I` expands back to the path and is passed as
-`JOBPIPE_CONFIG`. This lets one set of installed unit files serve any config
-path without editing the templates.
+your `config.yaml`; `%f` expands back to the path with its leading `/` and is
+passed as `JOBPIPE_CONFIG`. This lets one set of installed unit files serve any
+config path without editing the templates.
 
 ## Install
 

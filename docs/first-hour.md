@@ -49,6 +49,11 @@ account or resume repository.
 jobpipe init --approval local --market generic
 ```
 
+Already ran `jobpipe init` from the README quickstart? That created the default
+GitHub-approval config at `~/.config/jobpipe/config.yaml`. `init` never
+overwrites an existing file and will not switch its approval mode, so either
+edit that file for Track B or remove it before running the local command above.
+
 Edit `~/.config/jobpipe/config.yaml` if you want different `repo_dir` or
 `data_dir` paths. `market: generic` starts with no built-in job boards and a
 neutral rubric. Use `sg-internships` or your own pack file from `markets/` if
@@ -174,7 +179,8 @@ postings, tracker, queue and gates all pass.
 jobpipe discover -- --dry-run       # preview without writing or pushing
 jobpipe discover                    # fetch boards and commit new postings
 jobpipe rank -- --top 10            # score and shortlist
-jobpipe tailor -- --list            # emit work items for tailoring
+jobpipe tailor -- --list            # read-only list of candidate postings
+jobpipe tailor                       # fetch JDs and emit work items for tailoring
 jobpipe review -- --help            # show tailor_preflight.py arguments
 jobpipe automerge                   # report PRs that review evidence marks ready
 ```
@@ -224,6 +230,7 @@ when there are no `FAIL` lines; `warn` lines do not fail the exit code.
 | `FAIL git` / `FAIL gh` | `git` or `gh` is not on `PATH`. Install it, then `gh auth login` for Track B. |
 | `FAIL gh auth` | Run `gh auth login` as the same user that runs the collector or service. |
 | `FAIL github.repo` | Still the placeholder `your-user/your-resume-repo`. Set `github.repo: owner/repo` in `config.yaml`. |
+| `FAIL resume` | Local-approval mode could not find `<repo_dir>/master/resume.tex`. Put your resume there, or fix `repo_dir` and `resume_master` in `config.yaml`. |
 | `FAIL resume repo` | A required resume-repo file is missing or unparsable: `master/resume.tex`, `data/profile.yaml`, `data/postings.json`, or the tracker. Match the exact path shown and check the parser message. In local approval mode postings and tracker are optional. |
 | `FAIL queue` | Queue file is missing or malformed. Run `jobpipe init` (it never overwrites existing files) or repair the syntax. |
 | `FAIL gates` / `FAIL companies` | Missing or malformed employer gates or company list. Run `jobpipe init` to create defaults, or fix the file at the path shown. |

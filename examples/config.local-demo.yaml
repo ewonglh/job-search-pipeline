@@ -3,6 +3,7 @@
 # Paths resolve relative to this file, so copying this file and examples/demo/
 # into one directory keeps repo_dir and data_dir self-contained:
 #
+#   mkdir -p /tmp/jobpipe-starter
 #   cp -r examples/demo /tmp/jobpipe-starter/demo
 #   cp examples/config.local-demo.yaml /tmp/jobpipe-starter/config.yaml
 #   jobpipe init --config /tmp/jobpipe-starter/config.yaml

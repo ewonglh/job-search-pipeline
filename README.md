@@ -11,11 +11,12 @@ jobpipe init && jobpipe doctor
 
 `jobpipe demo` runs the whole local flow on made-up data, offline, and sends
 nothing. `jobpipe init` writes `~/.config/jobpipe/config.yaml` and the state
-directories. `jobpipe doctor` prints a checklist and exits 1 until you replace
-the placeholder repository or add your resume; [docs/first-hour.md](docs/first-hour.md)
-walks both Track A (local approval, no GitHub) and Track B (GitHub PR
-approval). Without `pipx`, use `python3 -m venv .venv && . .venv/bin/activate &&
-pip install .`. See [SETUP.md](SETUP.md) for the script-level setup.
+directories. `jobpipe doctor` prints a pass/fail checklist and exits 1 while any
+required setup item is missing, such as a real `github.repo` and clone in Track
+B or the resume master and profile in Track A; [docs/first-hour.md](docs/first-hour.md)
+walks both tracks. Without `pipx`, use
+`python3 -m venv .venv && . .venv/bin/activate && pip install .`.
+See [SETUP.md](SETUP.md) for the script-level setup.
 
 A split pipeline for internship applications: deterministic scripts do the
 mechanical half, an agent does the judgement half, and a git merge is the
