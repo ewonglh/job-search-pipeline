@@ -1,5 +1,22 @@
 # Job-search pipeline
 
+## Quick start
+
+```bash
+git clone https://github.com/ewonglh/job-search-pipeline.git && cd job-search-pipeline
+pipx install .
+jobpipe demo
+jobpipe init && jobpipe doctor
+```
+
+`jobpipe demo` runs the whole local flow on made-up data, offline, and sends
+nothing. `jobpipe init` writes `~/.config/jobpipe/config.yaml` and the state
+directories. `jobpipe doctor` prints a checklist and exits 1 until you replace
+the placeholder repository or add your resume; [docs/first-hour.md](docs/first-hour.md)
+walks both Track A (local approval, no GitHub) and Track B (GitHub PR
+approval). Without `pipx`, use `python3 -m venv .venv && . .venv/bin/activate &&
+pip install .`. See [SETUP.md](SETUP.md) for the script-level setup.
+
 A split pipeline for internship applications: deterministic scripts do the
 mechanical half, an agent does the judgement half, and a git merge is the
 approval gate for every outbound action.
@@ -7,10 +24,6 @@ approval gate for every outbound action.
 Harness-agnostic. The scripts are plain Python 3 stdlib. Any scheduler can run
 them: cron, systemd, OpenClaw, Hermes Agent, Claude Code, or a human typing
 commands. See [SETUP.md](SETUP.md) for three worked tracks.
-
-To run it from one `config.yaml`, install the optional `jobpipe` command:
-`pip install .`, `jobpipe init`, `jobpipe doctor`. See
-[SETUP.md](SETUP.md#quick-start-with-jobpipe).
 
 Discovery and ranking currently prioritize Singapore internships, including
 InternSG. That is starter policy, described by the `sg-internships` market pack;
@@ -342,11 +355,9 @@ days, zero disables it).
   `SANITIZATION.md`.
 - Does not promise a job. It reduces the cost of applying carefully.
 
-## Quick start
+## Offline tests with synthetic data
 
 ```bash
-git clone https://github.com/ewonglh/job-search-pipeline.git
-cd job-search-pipeline
 export JOBSEARCH_GH_REPO="your-user/your-resume-repo"
 export JOBSEARCH_REPO_URL="https://github.com/your-user/your-resume-repo.git"
 DEMO_ROOT="$(mktemp -d)"
@@ -431,7 +442,9 @@ never changes stages or sends mail.
 
 ## Setup tracks
 
-Pick by what you already run. Full commands in [SETUP.md](SETUP.md).
+New here? [docs/first-hour.md](docs/first-hour.md) walks the two approval
+tracks end to end: local approval without GitHub, and GitHub PR approval.
+Pick a scheduler by what you already run. Full commands in [SETUP.md](SETUP.md).
 
 | Track | Scheduler | Can run | Needs |
 |---|---|---|---|
@@ -453,6 +466,9 @@ alone.
 scripts/          the pipeline, stdlib only
 scripts/fixtures/ synthetic fixtures for the offline tests
 demo/             synthetic data mirroring a resume repo layout
+examples/         config.yaml plus a local starter kit and synthetic fixtures
+deploy/           systemd user templates and a cron example
+docs/             setup, first-hour guide and lane notes
 skills/           five lane SKILL.md files for the agent tracks
 ```
 

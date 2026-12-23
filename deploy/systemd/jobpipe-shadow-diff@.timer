@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the jobpipe shadow store daily
+
+[Timer]
+OnCalendar=*-*-* 09:15:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=jobpipe-shadow-diff@%i.service
+
+[Install]
+WantedBy=timers.target

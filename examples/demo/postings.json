@@ -1,0 +1,18 @@
+[
+  {
+    "company": "Example Robotics",
+    "role": "Software Engineer Intern",
+    "location": "Lisbon",
+    "link": "https://example.com/jobs/robotics-1",
+    "source": "Careers page",
+    "description": "Build and test Python tools for our robots."
+  },
+  {
+    "company": "Example Maps",
+    "role": "Data Intern",
+    "location": "Porto",
+    "link": "https://example.com/jobs/maps-7",
+    "source": "Careers page",
+    "description": "Clean map data with SQL."
+  }
+]

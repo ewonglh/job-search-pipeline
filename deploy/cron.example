@@ -1,0 +1,20 @@
+# Minimal cron setup for Linux or macOS (no systemd).
+# Install with: crontab -e
+#
+# cron runs commands with /bin/sh and does not inherit your interactive shell
+# environment. Each line sets the PATH and config path it needs. Adjust the
+# schedule, config path and log path to match your install.
+#
+# The default data_dir is ~/.local/state/job-search-pipeline. `jobpipe init`
+# creates it, so the log redirect below works without another mkdir. If you
+# install with pipx, `jobpipe` is usually in ~/.local/bin.
+SHELL=/bin/sh
+
+# Discovery, every morning.
+0 8 * * * PATH="$HOME/.local/bin:$PATH" JOBPIPE_CONFIG="$HOME/.config/jobpipe/config.yaml" jobpipe discover >> "$HOME/.local/state/job-search-pipeline/cron.log" 2>&1
+
+# Ranking, after discovery.
+30 8 * * * PATH="$HOME/.local/bin:$PATH" JOBPIPE_CONFIG="$HOME/.config/jobpipe/config.yaml" jobpipe rank -- --top 10 >> "$HOME/.local/state/job-search-pipeline/cron.log" 2>&1
+
+# Optional shadow-store check. Run `jobpipe import-legacy` once before enabling.
+15 9 * * * PATH="$HOME/.local/bin:$PATH" JOBPIPE_CONFIG="$HOME/.config/jobpipe/config.yaml" jobpipe shadow-diff >> "$HOME/.local/state/job-search-pipeline/cron.log" 2>&1

@@ -13,6 +13,10 @@ Common prerequisites for all three:
 
 ## Quick start with `jobpipe`
 
+New here? [docs/first-hour.md](docs/first-hour.md) is a step-by-step first-hour
+guide for both local approval and GitHub PR approval, with `doctor`
+troubleshooting.
+
 The `jobpipe` command puts one `config.yaml` in front of the scripts, so you do
 not export the variables below by hand:
 
