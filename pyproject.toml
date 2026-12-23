@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "jobpipe"
 version = "0.1.0"
-description = "Internship application pipeline with a human-approved merge gate"
+description = "Internship application pipeline with a human approval gate"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
@@ -23,19 +23,22 @@ dependencies = []
 jobpipe = "jobpipe.cli:main"
 
 [tool.setuptools]
-# scripts/ and examples/ stay where they are in Git, so every existing caller
+# scripts/, examples/ and markets/ stay where they are in Git, so every existing caller
 # keeps working. A wheel carries copies inside the package.
-packages = ["jobpipe", "jobpipe._scripts", "jobpipe._examples"]
+packages = ["jobpipe", "jobpipe.adapters", "jobpipe.adapters.agent", "jobpipe.adapters.notify",
+            "jobpipe.adapters.vcs", "jobpipe._scripts", "jobpipe._examples", "jobpipe._markets"]
 include-package-data = false
 
 [tool.setuptools.package-dir]
 jobpipe = "jobpipe"
 "jobpipe._scripts" = "scripts"
 "jobpipe._examples" = "examples"
+"jobpipe._markets" = "markets"
 
 [tool.setuptools.package-data]
 "jobpipe._scripts" = ["*.yaml", "*.sh", "*.mjs", "dashboard_assets/*", "dashboard_web/**/*"]
 "jobpipe._examples" = ["*.yaml"]
+"jobpipe._markets" = ["*.yaml"]
 
 [tool.setuptools.exclude-package-data]
 "jobpipe._scripts" = ["test_*"]

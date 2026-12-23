@@ -1,4 +1,5 @@
 """Find the scripts and examples in a checkout, an editable install or a wheel."""
+import importlib.util
 import os
 
 PACKAGE = os.path.dirname(os.path.abspath(__file__))
@@ -18,3 +19,20 @@ def scripts_dir():
 
 def example_config():
     return os.path.join(_locate("examples", "_examples", "config.yaml"), "config.yaml")
+
+
+def markets_dir():
+    return _locate("markets", "_markets", "generic.yaml")
+
+
+def script_module(name):
+    """Import one self-contained script by path.
+
+    scripts/ itself stays off ``sys.path``: its queue.py would shadow the standard
+    library. This only works for a script that imports no other script.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "jobpipe_script_" + name, os.path.join(scripts_dir(), name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module

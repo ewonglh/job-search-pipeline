@@ -6,12 +6,22 @@
 # Anything else stops with a line number. Quote a string that contains ": "
 # or " #". Relative paths start from this file's directory.
 
+# Defaults for one job market: sg-internships, generic, or the path of your own
+# file (see markets/). A key set in this file wins over the same key in the pack.
+market: sg-internships
+
+# How you approve an application before it can be sent:
+#   github  you merge its pull request in the resume repo
+#   local   you run 'jobpipe approve ID'; no GitHub account is needed
+approval: github
+
 # Files inside your resume repo. The scripts read exactly these paths today, so
 # other values are rejected.
 profile: data/profile.yaml
 resume_master: master/resume.tex
 
-# Your private resume repo on GitHub, and where its clone lives.
+# Your private resume repo on GitHub, and where its clone lives. With
+# 'approval: local' the github section is not used and repo_dir is a plain folder.
 github:
   repo: your-user/your-resume-repo
   # url: https://github.com/your-user/your-resume-repo.git
@@ -26,14 +36,32 @@ data_dir: ~/.local/state/job-search-pipeline
 # companies: ~/.local/state/job-search-pipeline/companies.yaml
 
 # Postings older than this are not queued or claimed. 0 turns the limit off.
-max_posting_age_days: 7
+# Default: from the market pack, otherwise 7.
+# max_posting_age_days: 7
 
-# Optional. Leave a key out to keep the script's own default.
+# Who tailors, reviews and fills forms when 'approval' is local:
+#   manual  prints a checklist and waits for you
+#   omp     runs cmd, which can be any command-line agent
+agent:
+  runner: manual
+  # cmd: [omp, -p, "{prompt}"]
+  # timeout_seconds: 1800
+
+# Where progress messages go: stdout, webhook or telegram. Secrets stay in the
+# environment, as JOBPIPE_WEBHOOK_URL (instead of url) and JOBPIPE_TELEGRAM_TOKEN.
+notify:
+  kind: stdout
+  # url: https://example.com/hooks/jobs
+  # chat_id: "123456789"
+
+# Optional. Leave a key out to keep the default of the market pack or the script.
+# rubric: rubric.yaml
 # timezone: Asia/Singapore
 # contact_url: https://example.com/about-my-job-search
 # cdp_url: http://127.0.0.1:9222
 
 # discover:
+#   boards: [internsg, ats]
 #   location_regex: '\b(?:london|uk|remote)\b'
 #   pages: 2
 #   page_sleep: 1.0

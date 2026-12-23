@@ -19,6 +19,8 @@ weight_availability: 15
 
 # Location fit: SG / remote (0-15 pts). The pipeline pre-filters SG, so the default is full marks.
 weight_location: 15
+# Places that count as local (score 1.0). Without this key: singapore.
+location_good: [singapore]
 # Phrases suggesting the role is NOT Singapore-based (score 0.3).
 location_bad: [relocation, relocate, overseas posting, based in malaysia, based in india, kuala lumpur, jakarta, bangalore, work from india]
 

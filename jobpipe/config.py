@@ -2,8 +2,9 @@
 
 ``SETTINGS`` and ``DATA_FILES`` are the whole mapping. Precedence is simple: a
 variable produced here replaces the same variable in the caller's environment.
-An optional key that is left out produces no variable, so the script default
-(or an exported override) still applies.
+An optional key that is left out takes the value from the ``market`` pack, if one
+is named. Without that it produces no variable, so the script default (or an
+exported override) still applies.
 
 Relative paths are resolved against the directory that holds config.yaml.
 """
@@ -13,7 +14,7 @@ import re
 from collections import namedtuple
 from urllib.parse import urlsplit
 
-from jobpipe import miniyaml
+from jobpipe import markets, miniyaml
 
 CONFIG_ENV = "JOBPIPE_CONFIG"
 DEFAULT_CONFIG = os.path.join("~", ".config", "jobpipe", "config.yaml")
@@ -23,8 +24,18 @@ PLACEHOLDER_REPO = "your-user/your-resume-repo"
 
 Setting = namedtuple("Setting", "key kind env default")
 
+CHOICES = {
+    "approval": ("github", "local"),
+    "agent.runner": ("manual", "omp"),
+    "notify.kind": ("stdout", "webhook", "telegram"),
+}
+# 'agent: manual' is short for 'agent: {runner: manual}'.
+SHORTHAND = {"agent": "runner", "notify": "kind"}
+
 # key in config.yaml, value type, variable it sets, default (None = leave unset)
 SETTINGS = (
+    Setting("market", "market", None, None),
+    Setting("approval", "choice", None, "github"),
     Setting("profile", "fixed", None, "data/profile.yaml"),
     Setting("resume_master", "fixed", None, "master/resume.tex"),
     Setting("repo_dir", "path", "JOBSEARCH_REPO", DEFAULT_REPO_DIR),
@@ -32,6 +43,7 @@ SETTINGS = (
     # Defaults to <data_dir>/gates.yaml and <data_dir>/companies.yaml.
     Setting("gates", "path", "JOBSEARCH_GATES", None),
     Setting("companies", "path", "JOBSEARCH_COMPANIES", None),
+    Setting("rubric", "path", "JOBSEARCH_RUBRIC", None),
     Setting("max_posting_age_days", "count", "JOBSEARCH_MAX_AGE_DAYS", 7),
     Setting("timezone", "text", "JOBSEARCH_TIMEZONE", None),
     Setting("contact_url", "url", "JOBSEARCH_CONTACT_URL", None),
@@ -41,6 +53,7 @@ SETTINGS = (
     # Defaults to https://github.com/<github.repo>.git.
     Setting("github.url", "text", "JOBSEARCH_REPO_URL", None),
     Setting("github.doctrine_repo", "slug", "JOBSEARCH_DOCTRINE_REPO", None),
+    Setting("discover.boards", "boards", "JOBSEARCH_BOARDS", None),
     Setting("discover.location_regex", "regex", "JOBSEARCH_LOCATION_RE", None),
     Setting("discover.pages", "count", "JOBSEARCH_PAGES", None),
     Setting("discover.page_sleep", "seconds", "JOBSEARCH_PAGE_SLEEP", None),
@@ -49,6 +62,14 @@ SETTINGS = (
             "JOBSEARCH_BROWSER_OWNERSHIP_VERIFIER", None),
     Setting("email.address", "text", "JOBSEARCH_EMAIL_ADDRESS", None),
     Setting("email.folders", "names", "JOBSEARCH_EMAIL_FOLDERS", None),
+    Setting("agent.runner", "choice", None, "manual"),
+    # The command line of the agent. It must be on PATH or an absolute path.
+    Setting("agent.cmd", "argv", None, ["omp", "-p", "{prompt}"]),
+    Setting("agent.timeout_seconds", "seconds", None, 1800),
+    Setting("notify.kind", "choice", None, "stdout"),
+    # A URL that holds a secret belongs in JOBPIPE_WEBHOOK_URL instead.
+    Setting("notify.url", "url", None, None),
+    Setting("notify.chat_id", "text", None, None),
 )
 
 # Variable -> location under data_dir. Always set, so no lane can fall back to
@@ -79,6 +100,8 @@ DATA_FILES = {
 # The SQLite store, under data_dir. Lanes write to a copy only when
 # JOBPIPE_SHADOW_DB names one; none reads it.
 DATABASE = "jobpipe.sqlite3"
+# Local approval keeps the files to be sent here, one directory per application.
+PACKETS = "packets"
 STATE_DIRS = ("work", "outbox", "intake", "submission-snapshots", "projection")
 
 
@@ -89,12 +112,18 @@ class ConfigError(ValueError):
 class Config:
     """Validated settings. ``values`` is keyed by the dotted names in SETTINGS."""
 
-    def __init__(self, path, values):
+    def __init__(self, path, values, market=None):
         self.path = path
         self.values = values
+        self.market = market
 
     def __getitem__(self, key):
         return self.values[key]
+
+    @property
+    def local(self):
+        """True when the owner approves here instead of by merging a pull request."""
+        return self["approval"] == "local"
 
     def env(self):
         """The variables this config sets, and nothing else."""
@@ -102,10 +131,14 @@ class Config:
         for setting in SETTINGS:
             value = self.values[setting.key]
             if setting.env and value is not None:
-                out[setting.env] = ",".join(value) if isinstance(value, list) else str(value)
+                # Only 'boards' may be empty; the scripts reject an empty variable.
+                out[setting.env] = (",".join(value) or "none") if isinstance(value, list) \
+                    else str(value)
         for name, relative in DATA_FILES.items():
             out[name] = os.path.join(self["data_dir"], relative)
-        out["JOBSEARCH_TRACKER"] = os.path.join(self["repo_dir"], "applications.yaml")
+        # With local approval the tracker is an export, so it stays out of the resume repo.
+        out["JOBSEARCH_TRACKER"] = os.path.join(
+            self["data_dir" if self.local else "repo_dir"], "applications.yaml")
         return out
 
 
@@ -125,6 +158,15 @@ def _check(setting, value, base):
             raise ValueError("must be a %s of zero or more"
                              % ("whole number" if kind == "count" else "number"))
         return value
+    if kind == "boards":
+        if not isinstance(value, list) or any(v not in markets.BOARDS for v in value):
+            raise ValueError("must be a list of: %s" % ", ".join(markets.BOARDS))
+        return value
+    if kind == "argv":
+        if not isinstance(value, list) or not value or any(
+                not isinstance(v, str) or "\0" in v for v in value) or not value[0].strip():
+            raise ValueError("must be a list of words, starting with the program")
+        return value
     if kind == "names":
         if not isinstance(value, list) or not value or any(
                 not isinstance(v, str) or not v.strip() or "," in v for v in value):
@@ -136,6 +178,8 @@ def _check(setting, value, base):
     if kind == "fixed" and value != setting.default:
         raise ValueError("must be %s: the scripts read that path inside the resume "
                          "repo and cannot be pointed elsewhere yet" % setting.default)
+    if kind == "choice" and value not in CHOICES[setting.key]:
+        raise ValueError("must be one of: %s" % ", ".join(CHOICES[setting.key]))
     if kind == "path":
         return os.path.abspath(os.path.join(base, os.path.expanduser(value)))
     if kind == "slug" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value):
@@ -163,6 +207,8 @@ def _flatten(tree):
         if key in sections:
             if value is None:
                 continue
+            if key in SHORTHAND and isinstance(value, str):
+                value = {SHORTHAND[key]: value}
             if not isinstance(value, dict):
                 raise ConfigError("%s: must be a section with indented keys" % key)
             flat.update(("%s.%s" % (key, sub), v) for sub, v in value.items())
@@ -178,9 +224,16 @@ def from_dict(tree, path):
     """Validate a parsed mapping. ``path`` anchors relative paths and messages."""
     flat = _flatten(tree)
     base = os.path.dirname(os.path.abspath(path))
-    values = {}
+    values, market = {}, None
+    if flat.get("market") is not None:
+        try:
+            market = markets.load(flat["market"], base)
+        except ValueError as exc:
+            raise ConfigError("market: %s" % exc) from None
     for setting in SETTINGS:
         value = flat.get(setting.key)
+        if value is None and market:
+            value = market.defaults.get(setting.key)
         if value is None:
             value = setting.default
         if value is not None:
@@ -189,14 +242,14 @@ def from_dict(tree, path):
             except ValueError as exc:
                 raise ConfigError("%s: %s" % (setting.key, exc)) from None
         values[setting.key] = value
-    if values["github.repo"] is None:
+    if values["github.repo"] is None and values["approval"] == "github":
         raise ConfigError("github.repo: required, as owner/repository")
-    if values["github.url"] is None:
+    if values["github.url"] is None and values["github.repo"]:
         values["github.url"] = "https://github.com/%s.git" % values["github.repo"]
     for name in ("gates", "companies"):
         if values[name] is None:
             values[name] = os.path.join(values["data_dir"], name + ".yaml")
-    return Config(path, values)
+    return Config(path, values, market)
 
 
 def load(explicit=None):

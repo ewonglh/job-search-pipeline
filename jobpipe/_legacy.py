@@ -130,7 +130,7 @@ def main():
             out["gates"] = _probe.gates(request)
         else:
             out["missing"].append("gates")
-    text = _read(request["reviews"])
+    text = _read(request["reviews"]) if request["reviews"] else None
     if text is None:
         out["missing"].append("reviews")
     else:

@@ -10,7 +10,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 # Build from a copy so the checkout stays clean.
 mkdir "$tmp/src"
-cp -r "$root"/{pyproject.toml,setup.py,README.md,LICENSE,THIRD_PARTY_NOTICES.md,jobpipe,scripts,examples} "$tmp/src/"
+cp -r "$root"/{pyproject.toml,setup.py,README.md,LICENSE,THIRD_PARTY_NOTICES.md,jobpipe,scripts,examples,markets} "$tmp/src/"
 "${PYTHON:-python3}" -m venv "$tmp/venv"
 "$tmp/venv/bin/pip" install --quiet --disable-pip-version-check "$tmp/src"
 cp -r "$root/demo/repo" "$tmp/resume"
@@ -50,4 +50,6 @@ if compgen -G "$tmp/venv/lib/python*/site-packages/jobpipe/_scripts/test_*" > /d
   exit 1
 fi
 test -f "$tmp"/venv/lib/python*/site-packages/jobpipe/_scripts/dashboard_web/index.html
+jobpipe demo > "$tmp/demo.txt"
+grep -q "demo finished" "$tmp/demo.txt"
 echo "wheel smoke test passed"
