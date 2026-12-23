@@ -1,0 +1,8 @@
+[Unit]
+Description=jobpipe shadow-store comparison run (%f)
+
+[Service]
+Type=oneshot
+Environment="JOBPIPE_CONFIG=%f"
+ExecStart=/usr/bin/env jobpipe shadow-diff
+TimeoutStartSec=600

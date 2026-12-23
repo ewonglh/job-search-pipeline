@@ -1,0 +1,18 @@
+# Starter kit config for the offline local-approval flow.
+#
+# Paths resolve relative to this file, so copying this file and examples/demo/
+# into one directory keeps repo_dir and data_dir self-contained:
+#
+#   mkdir -p /tmp/jobpipe-starter
+#   cp -r examples/demo /tmp/jobpipe-starter/demo
+#   cp examples/config.local-demo.yaml /tmp/jobpipe-starter/config.yaml
+#   jobpipe init --config /tmp/jobpipe-starter/config.yaml
+#   jobpipe doctor --config /tmp/jobpipe-starter/config.yaml
+#
+# Replace every synthetic value under demo/resume before using a real resume.
+market: generic
+approval: local
+agent: manual
+notify: stdout
+repo_dir: demo/resume
+data_dir: demo/state

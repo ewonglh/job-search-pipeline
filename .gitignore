@@ -24,6 +24,9 @@ review_state.json
 /dashboard/
 /index.html
 
+# Runtime state from examples/config.local-demo.yaml used in place
+/examples/demo/state/
+
 # Agent working directories
 /work/
 /tailor-work/

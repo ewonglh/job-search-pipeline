@@ -75,5 +75,5 @@ jobs:
           node test_run_email_ingest.mjs
       - name: Run jobpipe tests
         run: python -m unittest discover -s tests
-      - name: Install the wheel and run it outside the checkout
+      - name: Install the wheel and verify onboarding outside the checkout
         run: tests/wheel_smoke.sh

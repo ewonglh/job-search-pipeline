@@ -1,6 +1,9 @@
 # jobpipe configuration. 'jobpipe init' copies this file; 'jobpipe doctor'
 # checks it. No secrets belong here: gh keeps its own sign-in.
 #
+# For a minimal local-approval starter kit with synthetic fixtures, see
+# examples/config.local-demo.yaml and examples/demo/.
+#
 # This is a strict subset of YAML: nested keys indented with spaces, lists of
 # single values, quoted or plain strings, numbers, true/false and comments.
 # Anything else stops with a line number. Quote a string that contains ": "

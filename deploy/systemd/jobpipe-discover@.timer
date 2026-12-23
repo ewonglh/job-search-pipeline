@@ -1,0 +1,11 @@
+[Unit]
+Description=Run jobpipe discovery daily
+
+[Timer]
+OnCalendar=*-*-* 08:00:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=jobpipe-discover@%i.service
+
+[Install]
+WantedBy=timers.target

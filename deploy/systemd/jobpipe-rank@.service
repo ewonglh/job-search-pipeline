@@ -1,0 +1,10 @@
+[Unit]
+Description=jobpipe ranking run (%f)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment="JOBPIPE_CONFIG=%f"
+ExecStart=/usr/bin/env jobpipe rank -- --top 10
+TimeoutStartSec=1800

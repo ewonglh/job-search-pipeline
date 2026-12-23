@@ -1,0 +1,11 @@
+[Unit]
+Description=Run jobpipe ranking daily
+
+[Timer]
+OnCalendar=*-*-* 08:30:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=jobpipe-rank@%i.service
+
+[Install]
+WantedBy=timers.target

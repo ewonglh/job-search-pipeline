@@ -1,0 +1,29 @@
+# Synthetic starter profile. Every value here is fictional.
+# Keep real answers in your own private resume repo. Never put identity
+# documents (national ID, birth date, home address) in this file.
+name: Jordan Example
+formal_name: Jordan Example
+first_name: Jordan
+last_name: Example
+email: jordan.example@example.com
+phone: "+00 555 0100"
+linkedin: https://linkedin.com/in/example-handle
+github: https://github.com/example-handle
+university: Example University
+degree: Bachelor of Science in Computer Science
+expected_graduation: "2028-05"
+degree_completed: "No"
+skills: [python, sql, git]
+city: "Lisbon"
+country_of_residence: "Portugal"
+citizenship: "Unknown"
+language_of_application: "English"
+university_start: "2025-09"
+current_year_sem: "Year 2, Semester 1"
+availability: "Summer 2027, full-time, 12 weeks."
+work_authorisation_country: "Portugal"
+work_authorisation: "Student residence permit; eligible for internships in Portugal."
+notice_period: "None"
+credit_bearing_internship: "Yes"
+school_approval: "Unknown"
+how_heard: "Company careers site"

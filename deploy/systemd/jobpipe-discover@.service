@@ -1,0 +1,10 @@
+[Unit]
+Description=jobpipe discovery run (%f)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment="JOBPIPE_CONFIG=%f"
+ExecStart=/usr/bin/env jobpipe discover
+TimeoutStartSec=1800

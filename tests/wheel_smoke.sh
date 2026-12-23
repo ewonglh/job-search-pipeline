@@ -25,15 +25,23 @@ export HOME="$tmp/home" PATH="$tmp/venv/bin:$tmp/bin:$PATH"
 unset PYTHONPATH JOBPIPE_CONFIG
 for name in $(compgen -e | grep '^JOBSEARCH_' || true); do unset "$name"; done
 
+# New-user path from the README: the wheel runs offline with no config yet.
 jobpipe --help > /dev/null
+jobpipe demo > "$tmp/demo.txt"
+grep -q "demo finished" "$tmp/demo.txt"
+
+# GitHub-approval setup from the README: init, then doctor reports what is left.
 jobpipe init --config "$tmp/config.yaml" --data-dir "$tmp/state"
 if jobpipe doctor --config "$tmp/config.yaml" > "$tmp/before.txt"; then
   echo "doctor passed before setup was finished" >&2
   exit 1
 fi
+grep -q "still the placeholder" "$tmp/before.txt"
 sed -i.orig -e 's|your-user/your-resume-repo$|example-user/resume|' \
   -e "s|^repo_dir:.*|repo_dir: $tmp/resume|" "$tmp/config.yaml"
-jobpipe doctor --config "$tmp/config.yaml"
+jobpipe doctor --config "$tmp/config.yaml" > "$tmp/after.txt"
+grep -q "ready: 0 failed" "$tmp/after.txt"
+cat "$tmp/after.txt"
 jobpipe status --config "$tmp/config.yaml"
 jobpipe tailor --config "$tmp/config.yaml" -- --list --json --force > "$tmp/tailor.json"
 jobpipe drain --config "$tmp/config.yaml" -- list
@@ -50,6 +58,27 @@ if compgen -G "$tmp/venv/lib/python*/site-packages/jobpipe/_scripts/test_*" > /d
   exit 1
 fi
 test -f "$tmp"/venv/lib/python*/site-packages/jobpipe/_scripts/dashboard_web/index.html
-jobpipe demo > "$tmp/demo.txt"
-grep -q "demo finished" "$tmp/demo.txt"
+
+# Local-approval starter kit: examples/config.local-demo.yaml + examples/demo.
+mkdir -p "$tmp/starter" "$tmp/starter-home"
+cp -r "$root/examples/demo" "$tmp/starter/demo"
+cp "$root/examples/config.local-demo.yaml" "$tmp/starter/config.yaml"
+export HOME="$tmp/starter-home"
+jobpipe init --config "$tmp/starter/config.yaml" > "$tmp/starter-init.txt"
+jobpipe doctor --config "$tmp/starter/config.yaml" > "$tmp/starter-doctor.txt"
+grep -q "ready: 0 failed" "$tmp/starter-doctor.txt"
+cat "$tmp/starter-doctor.txt"
+jobpipe seed --config "$tmp/starter/config.yaml" "$tmp/starter/demo/postings.json" \
+  > "$tmp/starter-seed.txt"
+grep -q "added 2" "$tmp/starter-seed.txt"
+jobpipe approve --config "$tmp/starter/config.yaml" 1 --use-master --note smoke \
+  > /dev/null
+jobpipe claim --config "$tmp/starter/config.yaml" --owner smoke > /dev/null
+jobpipe submit --config "$tmp/starter/config.yaml" 1 --evidence "smoke confirmation 0001" \
+  > /dev/null
+jobpipe export-tracker --config "$tmp/starter/config.yaml" --output - > "$tmp/tracker.yaml"
+grep -q "Example Robotics" "$tmp/tracker.yaml"
+jobpipe status --config "$tmp/starter/config.yaml" > "$tmp/starter-status.txt"
+grep -q "submitted=1" "$tmp/starter-status.txt"
+
 echo "wheel smoke test passed"
