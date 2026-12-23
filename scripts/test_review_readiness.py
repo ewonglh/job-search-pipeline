@@ -7,11 +7,17 @@ PROFILE = {"name": "Synthetic Student", "graduation": "2028-05"}
 POSTING = {"company": "Synthetic Co", "role": "Software Intern",
            "link": "https://example.com/jobs/synthetic-intern"}
 JD = "Build tools for the synthetic platform team. Python preferred."
+MASTER_BLOB = "6" * 40
+MASTER_COMMIT = "7" * 40
 
 
-def review_for(profile=PROFILE, posting=POSTING, jd=JD):
+def review_for(profile=PROFILE, posting=POSTING, jd=JD, master_blob=MASTER_BLOB,
+               master_commit=MASTER_COMMIT):
     observed = review_contract.posting_evidence(posting, jd)
-    provenance = dict(observed, profile_sha256=review_contract.canonical_sha256(profile))
+    provenance = dict(observed,
+                      profile_sha256=review_contract.canonical_sha256(profile),
+                      master_resume_blob=master_blob,
+                      master_commit=master_commit)
     return {"provenance": provenance,
             "audit": {"profile_sha256": provenance["profile_sha256"],
                       "current_jd_sha256": provenance["current_jd_sha256"]}}
@@ -25,10 +31,39 @@ review = review_for()
 
 # Matching evidence is clear on every predicate.
 assert rr.review_drift(review, work_item=work_item(), current_profile=PROFILE,
-                       current_jd_text=JD) is None
+                       current_jd_text=JD, current_master_blob=MASTER_BLOB) is None
 assert rr.preflight_work_item_drift(review, work_item()) == (True, "clear")
+assert rr.preflight_master_provenance_drift(review, MASTER_BLOB) == (True, "clear")
 assert rr.preflight_profile_drift(review, PROFILE) == (True, "clear")
 assert rr.preflight_current_jd_drift(review, POSTING, JD) == (True, "clear")
+
+# A changed master resume blob makes the approval's provenance stale.
+STALE_BLOB = "8" * 40
+assert rr.master_provenance_drift(review, STALE_BLOB) == (
+    rr.MASTER_PROVENANCE_STALE, rr.MESSAGE_MASTER_PROVENANCE_STALE)
+assert rr.preflight_master_provenance_drift(review, STALE_BLOB) == (
+    False, rr.MESSAGE_MASTER_PROVENANCE_STALE)
+assert rr.review_drift(review, work_item=work_item(), current_profile=PROFILE,
+                       current_master_blob=STALE_BLOB) == (
+    rr.MASTER_PROVENANCE_STALE, rr.MESSAGE_MASTER_PROVENANCE_STALE)
+
+# A source commit whose master blob differs from current main is also stale.
+assert rr.master_provenance_drift(review, MASTER_BLOB,
+                                  source_master_blob="9" * 40) == (
+    rr.MASTER_PROVENANCE_STALE, rr.MESSAGE_MASTER_PROVENANCE_STALE)
+assert rr.preflight_master_provenance_drift(review, MASTER_BLOB,
+                                            source_master_blob="9" * 40) == (
+    False, rr.MESSAGE_MASTER_PROVENANCE_STALE)
+
+# Missing provenance or master blob metadata is skipped, not a false positive.
+legacy = {"audit": review["audit"]}
+assert rr.master_provenance_drift(legacy, STALE_BLOB) is None
+assert rr.preflight_master_provenance_drift(legacy, STALE_BLOB) == (True, "clear")
+old_provenance = {
+    "provenance": {"profile_sha256": review["provenance"]["profile_sha256"]}}
+assert rr.master_provenance_drift(old_provenance, STALE_BLOB) is None
+assert rr.preflight_master_provenance_drift(old_provenance, STALE_BLOB) == (True, "clear")
+assert rr.master_provenance_drift(review, None) is None
 
 # Profile drift on main is reported as profile drift.
 changed_profile = dict(PROFILE, graduation="2029-05")

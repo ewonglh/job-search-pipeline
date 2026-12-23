@@ -64,6 +64,7 @@ jobs:
           python test_config.py
           python test_automerge.py
           python test_review_readiness.py
+          python test_retailor_candidates.py
           python test_review_contract.py
           python test_discover.py
           python test_intake_reporting.py

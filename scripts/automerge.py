@@ -350,8 +350,10 @@ def preflight_candidate(pr, review, work_item=None, queue_module=None,
         master_blob = _git_output(repo, "rev-parse", main_commit + ":master/resume.tex")
         source_blob = _git_output(
             repo, "rev-parse", provenance["master_commit"] + ":master/resume.tex")
-        if master_blob != provenance["master_resume_blob"] or source_blob != master_blob:
-            return False, "master resume provenance is stale or mismatched"
+        allowed, detail = review_readiness.preflight_master_provenance_drift(
+            review, master_blob, source_blob)
+        if not allowed:
+            return False, detail
         profile_text = _git_output(repo, "show", main_commit + ":" + tailor.PROFILE_PATH)
         current_profile = tailor.parse_yaml_map(profile_text)
         allowed, detail = review_readiness.preflight_profile_drift(review, current_profile)
