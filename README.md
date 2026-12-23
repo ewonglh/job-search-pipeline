@@ -13,9 +13,9 @@ To run it from one `config.yaml`, install the optional `jobpipe` command:
 [SETUP.md](SETUP.md#quick-start-with-jobpipe).
 
 Discovery and ranking currently prioritize Singapore internships, including
-InternSG. Their market filters and scoring are starter policy in
-`scripts/discover.py` and `scripts/rubric.yaml`; adjust them when targeting a
-different market. Account and filesystem defaults use neutral placeholders.
+InternSG. That is starter policy, described by the `sg-internships` market pack;
+name another pack in `config.yaml` for a different
+[market](SETUP.md#market-packs). Account and filesystem defaults use neutral placeholders.
 
 ## The core rule
 
@@ -25,6 +25,10 @@ Nothing leaves your machine without a human-approved merge.
 2. You read the diff.
 3. A review report may mark the PR ready, but only you merge it in GitHub.
 4. Only then does a queue item exist, and only then does anything get submitted.
+
+Without GitHub, `approval: local` replaces the merge with `jobpipe approve ID`,
+bound by hash to the files that will be sent. See
+[SETUP.md](SETUP.md#without-github-local-approval).
 
 The scripts never submit an application on their own. The agent never merges its
 own work. `scripts/automerge.py` checks that a structured review covers the
@@ -97,7 +101,7 @@ merge or enqueue. See `skills/job-tailor/SKILL.md` for the exact commands.
 
 | Gate | Blocks | Relaxable |
 |---|---|---|
-| PR merge | Every submission | No |
+| Owner approval: PR merge, or `jobpipe approve` with `approval: local` | Every submission | No |
 | Form pre-screen | Answers you have not given before | No |
 | Captcha | Any automated submit | No, solve it or stop |
 | Identity documents | Never stored, never filled | No |

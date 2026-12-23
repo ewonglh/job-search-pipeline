@@ -1,0 +1,22 @@
+# Singapore internships: the policy the scripts have always started with.
+# A key set in config.yaml wins over the same setting here.
+
+name: sg-internships
+description: Singapore technology internships
+
+# Built-in sources that 'discover' may use. internsg is fetched on every run;
+# ats is the --boards adapters, whose searches are set to Singapore.
+boards: [internsg, ats]
+
+# A path starting with scripts/ is a file shipped with the scripts. Any other
+# relative path starts from this file's directory.
+rubric: scripts/rubric.yaml
+
+max_posting_age_days: 7
+timezone: Asia/Singapore
+
+eligibility:
+  # A posting whose location does not match is dropped.
+  location_regex: '\b(?:sg|singapore|remote)\b'
+  # doctor warns when the profile's work_authorisation_country is not listed.
+  work_countries: [Singapore]

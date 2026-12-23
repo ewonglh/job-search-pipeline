@@ -6,7 +6,8 @@ Common prerequisites for all three:
 
 - Python 3.9 or newer, stdlib only. Installing the `jobpipe` command is optional.
 - `git`
-- `gh` authenticated once: `gh auth login`
+- `gh` authenticated once: `gh auth login`. Not needed for
+  [local approval](#without-github-local-approval).
 - A resume repo of your own. The scripts read `data/postings.json` and
   `applications.yaml` from a clone, and open PRs against it.
 
@@ -41,9 +42,88 @@ jobpipe rank -- --top 10         # arguments after -- go to the script
   arguments to `queue.py` and prints the next item when there are none. Neither
   one merges or submits anything.
 
+### Market packs
+
+`market` in `config.yaml` names a file of defaults for one job market:
+
+| Pack | Sources | Locations | Posting age | Rubric |
+|---|---|---|---|---|
+| `sg-internships` | InternSG, ATS boards | Singapore, remote | 7 days | `scripts/rubric.yaml` |
+| `generic` | none built in | any | 14 days | `markets/generic-rubric.yaml` |
+
+- A key in `config.yaml` wins over the pack. Without `market` the scripts keep their
+  own defaults, which are the values of `sg-internships`.
+- For your own market, copy [`markets/generic.yaml`](markets/generic.yaml) and set
+  `market: ./my-market.yaml`. Relative paths start from `config.yaml`.
+- A pack sets the sources, location filter, rubric, age limit and time zone. The
+  requirement checks in `eligibility.py` read your profile, not the pack.
+
+### Without GitHub (local approval)
+
+With `approval: local` you approve in the SQLite store. No GitHub account, resume
+repo or agent is needed. See it work on made-up data, offline:
+
+```bash
+jobpipe demo
+```
+
+Then set up your own:
+
+```bash
+jobpipe init --approval local --market generic
+# put master/resume.tex and data/profile.yaml in repo_dir, a plain folder here
+jobpipe doctor
+jobpipe seed postings.json       # a JSON list; company and role are required
+jobpipe agent tailor 1           # or put the files to send in the packet yourself
+jobpipe agent review 1           # optional
+jobpipe approve 1 --note "ok"    # you, never the agent
+jobpipe claim
+jobpipe agent submit 1           # or fill in the form yourself, then:
+jobpipe submit 1 --evidence "confirmation 123"
+jobpipe export-tracker           # <data_dir>/applications.yaml, or --format json
+jobpipe status
+```
+
+- `seed` makes a packet directory for each posting. `posting.json` in it is the
+  advert. **Every other file in it is sent**, so keep drafts elsewhere.
+- An approval covers the packet, the posting, the master resume and the profile by
+  hash. `claim` compares them again. After any change the application is blocked
+  until you approve it again.
+- `approve` and `claim` apply `gates.yaml`, `skipped.yaml` and the posting age limit.
+  They stop when either file is missing.
+- `submit` only records what you sent. `release` queues a claim again after you have
+  checked that nothing was sent.
+- `tailor`, `review`, `automerge`, `enqueue` and `drain` work on pull requests and
+  stop with the local command to use. `discover` needs `--dry-run`; feed its
+  `--json` output to `seed`.
+- The new commands stop with `approval: github`, where the flat files and pull
+  requests still decide. `export-tracker` then needs `--output` and never replaces
+  the resume repo's `applications.yaml`.
+
+### Agents and notifications
+
+These settings apply to `jobpipe agent` and to `approval: local`. The GitHub lanes
+do not use them.
+
+- `agent: manual` prints a checklist and waits for your answer. Without a terminal it
+  leaves the step open and prints the command that finishes it.
+- `agent: {runner: omp, cmd: [...]}` runs any command-line agent, without a shell.
+  `{prompt}` is replaced by the instructions; without it they arrive on stdin. The
+  agent reports in a small JSON file named in the instructions.
+- A review by an agent is advice and never approves. A submission without a clear
+  result is blocked as `outcome_unknown` and is not claimed again until you settle it.
+- `approve` and `release` refuse to run inside an agent's process. That stops a
+  confused agent, not a hostile one: an agent with a shell under your account can
+  still edit your files. Use a separate account when that matters.
+- `notify: stdout` is the default. `webhook` posts JSON to `notify.url` or
+  `$JOBPIPE_WEBHOOK_URL`. `telegram` needs `notify.chat_id` and
+  `$JOBPIPE_TELEGRAM_TOKEN`; the token is never read from the config.
+- `jobpipe notify "Test"` sends one message. A failed message is a warning and never
+  undoes a change.
+
 ### SQLite store (shadow mode)
 
-The flat files are still the only state the lanes read. These commands build and
+With `approval: github` the flat files are still the only state the lanes read. These commands build and
 check a SQLite copy at `<data_dir>/jobpipe.sqlite3`:
 
 ```bash

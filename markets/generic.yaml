@@ -1,0 +1,16 @@
+# A neutral starting point: no country, school or job board is assumed.
+# Copy it, then point 'market' in config.yaml at your copy.
+
+name: generic
+description: Any market
+
+# No built-in source. Add career pages to companies.yaml, or import postings.
+boards: []
+
+rubric: generic-rubric.yaml
+max_posting_age_days: 14
+timezone: UTC
+
+eligibility:
+  # Accept every location, including a missing one.
+  location_regex: '.*'

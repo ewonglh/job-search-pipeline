@@ -1,0 +1,43 @@
+# Market-neutral rubric for rank.py: scripts/rubric.yaml without its local places
+# and job boards.
+#
+# Weights sum to 100. Each dimension scores 0.0-1.0; the posting score is the
+# weighted sum (0-100, rounded). Every scored line carries its top contributing
+# reasons; veto hits exclude the posting with a reason instead of a score.
+#
+# Skill keywords come from the selected resume repo's data/profile.yaml.
+# Keep candidate facts out of this shared scoring rubric.
+
+# Skill overlap between profile skills and JD skill keywords (0-40 pts).
+weight_skill_overlap: 40
+# JD-side keyword universe to look for (lowercase; matched case-insensitively).
+jd_skills: [python, java, javascript, typescript, sql, c++, spring, node, fastapi, react, pytorch, opencv, transformers, machine learning, deep learning, computer vision, data structures, algorithms, rest api, postgresql, mongodb, redis, docker, git, linux, ci/cd, go, rust, kotlin, swift, flutter, android, ios, backend, frontend, full stack, devops, cloud, aws, gcp, azure]
+# Grad-year / year-of-study alignment vs JD requirements (0-20 pts).
+weight_grad_year: 20
+
+# Availability-window fit from the selected profile and guarded JD (0-15 pts).
+weight_availability: 15
+
+# Location fit (0-15 pts): remote scores 1.0, anything else 0.8.
+weight_location: 15
+# Add the places you want, in lower case, to score them 1.0.
+location_good: []
+# Phrases that suggest a place you cannot work in (score 0.3).
+location_bad: []
+
+# Posting freshness from `added` (0-5 pts): <=7d full, <=14d 0.75, <=30d 0.5, older/missing 0.25.
+weight_freshness: 5
+
+# Source priority when `source` present, else neutral 0.5 (0-5 pts).
+weight_source: 5
+# Full-marks sources, in lower case.
+source_good: []
+# Half-plus sources (aggregator; still a real posting).
+source_half: [linkedin]
+
+# Non-profile-specific ranking vetoes. Profile requirements are evaluated by
+# eligibility.py so an unknown fact does not become an automatic exclusion.
+veto_seniority: \b([5-9]|1[0-9])\s*\+?\s*(years?|yrs?)\s+(of\s+)?(experience|exp\b)
+veto_seniority_reason: demands 5+ years experience
+veto_immediate_fulltime: (immediate\s+(start|availability|joining)|join\s+immediately|full[- ]time\s+(position|role|employment|headcount)(?!\s+intern)|permanent\s+(role|position|headcount))
+veto_immediate_fulltime_reason: immediate full-time/permanent start

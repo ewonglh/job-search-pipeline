@@ -52,6 +52,9 @@ COMPANIES_FILE = path_setting("JOBSEARCH_COMPANIES", os.path.join(HERE, "compani
 STORE_PATH = "data/postings.json"
 CONTACT_URL = value_setting("JOBSEARCH_CONTACT_URL", "https://example.invalid/")
 USER_AGENT = "job-search-discover/1.0 (+%s)" % CONTACT_URL
+# Built-in sources this run may use: "internsg", and "ats" for --boards. "none"
+# leaves only the career pages in companies.yaml.
+BOARDS = {name.strip() for name in value_setting("JOBSEARCH_BOARDS", "internsg,ats").split(",")}
 MAX_PAGES = int_setting("JOBSEARCH_PAGES", 2)
 PAGE_SLEEP = float_setting("JOBSEARCH_PAGE_SLEEP", 1.0)
 
@@ -131,7 +134,8 @@ def is_intern_role(role):
 def location_ok(loc, assume_sg=False):
     loc = (loc or "").strip()
     if not loc:
-        return bool(assume_sg)
+        # A market that accepts any location also accepts a missing one.
+        return bool(assume_sg or LOCATION_OK_RE.search(""))
     return bool(LOCATION_OK_RE.search(loc))
 
 
@@ -730,6 +734,9 @@ def main(argv=None):
     errors = []
     coverage = []
 
+    if args.boards and "ats" not in BOARDS:
+        log("discover: --boards is not available: the market has no 'ats' in boards")
+        return 2
     if args.import_json is not None:
         if args.boards:
             # Refuse rather than warn: --boards adds a fetch source and
@@ -764,9 +771,10 @@ def main(argv=None):
         except (OSError, ValueError):
             log("discover: companies configuration is invalid")
             return 2
-        internsg, errs = collect_internsg(today, log, coverage)
-        errors += errs
-        raw += internsg
+        if "internsg" in BOARDS:
+            internsg, errs = collect_internsg(today, log, coverage)
+            errors += errs
+            raw += internsg
         company_raw, errs = collect_companies(cfg_list, today, log, coverage)
         errors += errs
         raw += company_raw
@@ -776,6 +784,10 @@ def main(argv=None):
             raw += board_raw
             log(f"discover: boards: {len(board_raw)} raw row(s) "
                 f"({len(errs)} board error(s))")
+        if not coverage:
+            log("discover: no source is enabled; add career pages to companies.yaml, "
+                "enable a board, or use --import-json")
+            return 2
         incoming = [dict(normalize(p, today=today), _coverage_id=p.get("_coverage_id")) for p in raw]
         assume_sg = False
 

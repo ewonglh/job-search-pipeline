@@ -89,6 +89,11 @@ def _state_of(source, row):
     return TRACKER_STATES.get(status.lower(), S.SUBMITTED), status.lower() in TRACKER_STATES
 
 
+def tracker_state(row):
+    """The state that a tracker row's status stands for."""
+    return _state_of("tracker", row)[0]
+
+
 def member(source, number, item):
     """Return one described row with its source, position and implied state."""
     state, known = _state_of(source, item["row"])

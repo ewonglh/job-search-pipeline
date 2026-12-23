@@ -185,7 +185,7 @@ def _patterns(row):
         host_pattern(".".join(labels[n:])) for n in range(len(labels))]
 
 
-def _posting_name(row):
+def posting_name(row):
     name = tuple(" ".join(str(row[key] or "").split()).casefold() for key in ("company", "role"))
     return name if all(name) else None
 
@@ -214,12 +214,12 @@ def owner_exclusions(conn, *, now=None):
         rows = json.loads(app["payload_json"]).get("skipped")
         if rows:
             skipped_ids.add(app["id"])
-            skipped_names |= {_posting_name({"company": row.get("company"),
+            skipped_names |= {posting_name({"company": row.get("company"),
                                              "role": row.get("role")}) for row in rows}
     skipped_names.discard(None)
 
     def check(app):
-        if app["id"] in skipped_ids or _posting_name(app) in skipped_names:
+        if app["id"] in skipped_ids or posting_name(app) in skipped_names:
             return "skip_list: the owner skipped this posting", None
         rules = [policy[name] for name in _patterns(app) if name in policy]
         if not rules:
@@ -306,7 +306,7 @@ def transition(conn, app_id, to_state, *, actor, reason="", evidence=None, retry
         return _application(conn, app_id)
 
 
-def _claimable(conn, now):
+def claimable(conn, now=None):
     return conn.execute(
         "SELECT * FROM applications WHERE state = 'queued' "
         "AND (retry_after IS NULL OR retry_after <= ?) "
@@ -320,7 +320,7 @@ def select_next_claimable(conn, *, now=None):
     Rows on the skip list or under a ban or hold are passed over, not changed.
     """
     check = owner_exclusions(conn, now=now)
-    return next((row for row in _claimable(conn, now) if not check(row)), None)
+    return next((row for row in claimable(conn, now) if not check(row)), None)
 
 
 def claim_next(conn, *, actor, claim_owner=None, now=None):
@@ -331,7 +331,7 @@ def claim_next(conn, *, actor, claim_owner=None, now=None):
     """
     with db.transaction(conn):
         check = owner_exclusions(conn, now=now)
-        for row in _claimable(conn, now):
+        for row in claimable(conn, now):
             excluded = check(row)
             if not excluded:
                 return transition(conn, row["id"], S.CLAIMED, actor=actor,

@@ -1,7 +1,7 @@
 """Setup checks behind ``jobpipe doctor``. Read-only apart from one temp file."""
 import json
 import os
-import shutil
+import re
 import subprocess
 import sys
 import tempfile
@@ -9,8 +9,9 @@ import urllib.request
 
 from jobpipe import config as cfg
 from jobpipe import paths
+from jobpipe.adapters import FAIL, PASS, WARN, agent, notify, vcs
+from jobpipe.adapters.vcs import github
 
-PASS, WARN, FAIL = "pass", "warn", "FAIL"
 MIN_PYTHON = (3, 9)
 
 
@@ -24,23 +25,6 @@ def check_python(version=None):
     if version[:2] < MIN_PYTHON:
         return FAIL, "python", "%s; 3.9 or newer is required" % text
     return PASS, "python", text
-
-
-def check_tools():
-    out = []
-    for name in ("git", "gh"):
-        found = shutil.which(name)
-        out.append((PASS if found else FAIL, name, "installed" if found else "not on PATH"))
-    if not shutil.which("gh"):
-        return out
-    try:
-        signed_in = _run(["gh", "auth", "status", "--hostname", "github.com"]).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        signed_in = False
-    # gh prints account names, so its output is not repeated here.
-    out.append((PASS, "gh auth", "signed in to github.com") if signed_in
-               else (FAIL, "gh auth", "not signed in or unreachable; run: gh auth login"))
-    return out
 
 
 def check_overrides(config):
@@ -74,6 +58,11 @@ def check_files(config):
         "tracker": env["JOBSEARCH_TRACKER"], "queue": env["JOBSEARCH_QUEUE"],
         "snapshots": env["JOBSEARCH_SNAPSHOT_ROOT"], "repo_dir": repo,
     }
+    if config.local:
+        # Only discovery and the reports read these two; neither is needed to approve.
+        for name in ("postings", "tracker"):
+            if not os.path.exists(request[name]):
+                request[name] = None
     probe = os.path.join(paths.PACKAGE, "_probe.py")
     try:
         proc = _run([sys.executable, "-B", probe, paths.scripts_dir()],
@@ -88,6 +77,8 @@ def check_files(config):
               "snapshots": "snapshots"}
     out = []
     for name, problem in problems.items():
+        if request[name] is None:
+            continue
         if problem == "not found":
             problem += hints.get(name, "")
         out.append((FAIL if problem else PASS, labels[name],
@@ -98,6 +89,10 @@ def check_files(config):
 def check_repo(config):
     repo, slug = config["repo_dir"], config["github.repo"]
     out = []
+    if config.local:
+        master = os.path.join(repo, config["resume_master"])
+        found = os.path.isfile(master)
+        return [(PASS if found else FAIL, "resume", master + ("" if found else ": not found"))]
     if slug == cfg.PLACEHOLDER_REPO:
         out.append((FAIL, "github.repo", "still the placeholder; set it in config.yaml"))
     if not os.path.isdir(repo):
@@ -109,6 +104,25 @@ def check_repo(config):
     out.append((PASS if found else FAIL, "resume repo", master + ("" if found else ": not found")))
     if not os.path.exists(os.path.join(repo, ".git")):
         out.append((WARN, "resume repo", "not a git clone; enqueue and drain need one"))
+    return out
+
+
+def check_market(config):
+    """Name the pack, and compare it with the profile's work authorisation."""
+    market = config.market
+    if market is None:
+        return []
+    out = [(PASS, "market", "%s, %s" % (market.name, market.path))]
+    try:
+        with open(os.path.join(config["repo_dir"], config["profile"]), encoding="utf-8") as fh:
+            found = re.search(r"(?m)^work_authorisation_country:[ \t]*[\"']?([^\"'#\n]+)", fh.read())
+    except (OSError, UnicodeDecodeError):
+        return out  # check_files reports it
+    country = found.group(1).strip() if found else ""
+    if country and market.work_countries \
+            and country.casefold() not in {c.casefold() for c in market.work_countries}:
+        out.append((WARN, "market", "the profile's work_authorisation_country is not in this "
+                                    "market: %s" % ", ".join(market.work_countries)))
     return out
 
 
@@ -129,17 +143,23 @@ def check_cdp(config):
 def run(explicit_config=None, out=None):
     """Print one line per check. Return 0 when nothing required failed."""
     out = out or sys.stdout
-    results = [check_python()] + check_tools()
+    results = [check_python()]
     try:
         config = cfg.load(explicit_config)
     except cfg.ConfigError as exc:
+        # The default approval needs GitHub, so report its tools as well.
+        results += github.check_tools()
         results.append((FAIL, "config", str(exc)))
     else:
+        results += vcs.get(config).check()
         results.append((PASS, "config", config.path))
         results += check_overrides(config)
+        results += check_market(config)
         results.append(check_data_dir(config))
         results += check_repo(config)
         results += check_files(config)
+        results += agent.get(config).check()
+        results += notify.get(config).check()
         results += check_cdp(config)
     for status, name, detail in results:
         print("%-4s  %-12s %s" % (status, name, detail), file=out)

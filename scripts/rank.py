@@ -33,7 +33,7 @@ SGT = timezone(timedelta(hours=8))
 CONTACT_URL = value_setting("JOBSEARCH_CONTACT_URL", "https://example.invalid/")
 USER_AGENT = "job-search-rank/1.0 (+%s)" % CONTACT_URL
 CACHE_TTL_DAYS = 30
-RUBRIC_PATH = os.path.join(HERE, "rubric.yaml")
+RUBRIC_PATH = path_setting("JOBSEARCH_RUBRIC", os.path.join(HERE, "rubric.yaml"))
 DEFAULT_CACHE = path_setting("JOBSEARCH_RANK_CACHE", default_runtime_path("rank_cache.json"))
 DEFAULT_RANKINGS = path_setting("JOBSEARCH_RANKINGS", default_runtime_path("rankings.json"))
 
@@ -93,6 +93,7 @@ def load_rubric(path, profile=None):
         "profile_skills": profile_skills,
         "gradyear_flags": year_flags,
         "location_bad": words("location_bad"),
+        "location_good": words("location_good") if "location_good" in raw else ["singapore"],
         "source_good": words("source_good"),
         "source_half": words("source_half"),
         "vetoes": [],
@@ -277,8 +278,13 @@ def dim_location(text_low, posting, rubric):
     loc = t.norm_text(posting.get("location", "")).lower()
     if "remote" in text_low or "remote" in loc or "work from home" in text_low:
         return 1.0, ["remote-friendly"]
-    if "singapore" in loc or loc in ("sg", "") or posting.get("source") == "InternSG":
+    good = rubric["location_good"]
+    if "singapore" in good and (
+            "singapore" in loc or loc in ("sg", "") or posting.get("source") == "InternSG"):
         return 1.0, ["singapore-based"]
+    for place in good:
+        if place in loc:
+            return 1.0, [f"{place}-based"]
     return 0.8, ["location plausible"]
 
 

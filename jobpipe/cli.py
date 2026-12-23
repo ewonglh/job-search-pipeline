@@ -9,7 +9,11 @@ import sqlite3
 import subprocess
 import sys
 
-from jobpipe import __version__, config as cfg, db, doctor, migrate, paths, shadow, states
+from jobpipe import (__version__, config as cfg, db, demo, doctor, markets, migrate, miniyaml, paths,
+                     shadow, states)
+from jobpipe.adapters import AdapterError, agent, notify, vcs
+from jobpipe.adapters.agent import protocol
+from jobpipe.adapters.vcs.protocol import tracker_json, tracker_yaml, write_atomic
 
 # lane -> (script, arguments always passed, arguments used when none are given, help)
 LANES = collections.OrderedDict((
@@ -22,6 +26,12 @@ LANES = collections.OrderedDict((
     ("drain", ("queue.py", [], ["next"], "queue commands for a drain runner (default: next)")),
     ("serve", ("dashboard_server.py", [], [], "serve the local dashboard")),
 ))
+# Lanes built on pull requests, and what replaces them with 'approval: local'.
+GITHUB_LANES = {
+    "tailor": "jobpipe agent tailor ID", "review": "jobpipe agent review ID",
+    "automerge": "jobpipe approve ID", "enqueue": "jobpipe approve ID",
+    "drain": "jobpipe claim",
+}
 
 
 def _write_new(path, text):
@@ -44,6 +54,11 @@ def cmd_init(args):
         if wanted:
             line = "data_dir: " + json.dumps(wanted, ensure_ascii=False)
             text = re.sub(r"(?m)^data_dir:.*$", lambda _: line, text, count=1)
+        for key in ("market", "approval"):
+            if getattr(args, key):
+                line = "%s: %s" % (key, json.dumps(getattr(args, key), ensure_ascii=False))
+                text = re.sub(r"(?m)^%s:.*$" % key, lambda _: line, text, count=1)
+        cfg.from_dict(miniyaml.parse(text), path)  # do not leave a broken file behind
         _write_new(path, text)
         print("created  %s" % path)
     else:
@@ -53,6 +68,11 @@ def cmd_init(args):
         print("jobpipe: %s already sets data_dir to %s; edit it there to change it"
               % (path, config["data_dir"]), file=sys.stderr)
         return 1
+    for key in ("market", "approval"):
+        if getattr(args, key) and config[key] != getattr(args, key):
+            print("jobpipe: %s already sets %s to %s; edit it there to change it"
+                  % (path, key, config[key]), file=sys.stderr)
+            return 1
 
     data_dir = config["data_dir"]
     os.makedirs(data_dir, mode=0o700, exist_ok=True)
@@ -69,7 +89,13 @@ def cmd_init(args):
     code = subprocess.run(_command("queue.py", ["init"]), env=_environ(config)).returncode
     if code:
         return code
-    if not os.path.isdir(config["repo_dir"]):
+    if config.local:
+        db.connect(vcs.get(config).database).close()
+        if not os.path.isdir(config["repo_dir"]):
+            print("\nNext: put your resume and profile at\n%s\n%s\nthen run 'jobpipe doctor'."
+                  % tuple(os.path.join(config["repo_dir"], config[key])
+                          for key in ("resume_master", "profile")))
+    elif not os.path.isdir(config["repo_dir"]):
         print("\nNext: set github.repo in %s, clone that repo to\n%s, then run "
               "'jobpipe doctor'." % (path, config["repo_dir"]))
     return 0
@@ -102,6 +128,16 @@ def cmd_status(args):
     config = cfg.load(args.config)
     env = config.env()
     print("data_dir  %s" % config["data_dir"])
+    if config.local:
+        with contextlib.closing(db.connect_readonly(vcs.get(config).database)) as conn:
+            counts = collections.OrderedDict(conn.execute(
+                "SELECT state, COUNT(*) FROM applications GROUP BY state ORDER BY state"))
+            events = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        print("%-9s %d%s" % ("apps", sum(counts.values()),
+                             "".join("  %s=%d" % pair for pair in counts.items())))
+        print("%-9s %d" % ("events", events))
+        print("%-9s %s" % ("tracker", _count_entries(env["JOBSEARCH_TRACKER"]) or 0))
+        return 0
     proc = subprocess.run(_command("queue.py", ["list", "--json"]), env=_environ(config),
                           capture_output=True, text=True)
     if proc.returncode:
@@ -224,6 +260,199 @@ def cmd_shadow_diff(args):
     return 0 if result["ok"] else 1
 
 
+@contextlib.contextmanager
+def _local(args):
+    """Yield (config, approval adapter, connection) for a command of the local mode."""
+    config = cfg.load(args.config)
+    if not config.local:
+        raise AdapterError("'jobpipe %s' needs 'approval: local' in config.yaml; with GitHub "
+                           "approval the flat files and pull requests decide" % args.command)
+    approval = vcs.get(config)
+    if not os.path.isfile(approval.database):
+        raise AdapterError("%s: no database; run: jobpipe init" % approval.database)
+    with contextlib.closing(db.connect(approval.database)) as conn:
+        yield config, approval, conn
+
+
+def _title(app):
+    return "application %d (%s, %s)" % (app["id"], app["company"], app["role"])
+
+
+def _notify(config, title, body=""):
+    """The change is already saved, so a failed message is only a warning."""
+    try:
+        notify.get(config).send(title, body)
+    except AdapterError as exc:
+        print("jobpipe: warning: notification not sent: %s" % exc, file=sys.stderr)
+
+
+def cmd_seed(args):
+    try:
+        if args.file == "-":
+            postings = json.load(sys.stdin)
+        else:
+            with open(args.file, encoding="utf-8") as fh:
+                postings = json.load(fh)
+    except ValueError as exc:
+        raise AdapterError("%s: not valid JSON: %s" % (args.file, exc)) from None
+    with _local(args) as (_, approval, conn):
+        result = approval.seed(conn, postings)
+        for app_id in result["added"]:
+            app = conn.execute("SELECT * FROM applications WHERE id = ?", (app_id,)).fetchone()
+            print("%s\n  packet %s" % (_title(app), approval.packet(app)))
+    print("added %d, already known %d, outside the market %d, hostile text %d" % (
+        len(result["added"]), result["known"], result["location"], result["hostile"]))
+    return 0
+
+
+def cmd_approve(args):
+    config = cfg.load(args.config)
+    if not config.local:
+        path = _database(argparse.Namespace(db=None), config)
+        with contextlib.closing(db.connect_readonly(path)) as conn:
+            vcs.get(config).approve(conn, args.id)  # always raises: the merge is the approval
+        return 1
+    with _local(args) as (config, approval, conn):
+        app = approval.approve(conn, args.id, note=args.note, use_master=args.use_master)
+        print("approved %s\n  to send: %s" % (_title(app), ", ".join(approval.artifacts(app))))
+        _notify(config, "Approved " + _title(app), args.note)
+    return 0
+
+
+def cmd_claim(args):
+    with _local(args) as (_, approval, conn):
+        app, parked = approval.claim(conn, claim_owner=args.owner)
+        for row in parked:
+            print("blocked %s: %s" % (_title(row), row["reason"]), file=sys.stderr)
+        if args.json:
+            print(json.dumps(None if app is None else {
+                "id": app["id"], "company": app["company"], "role": app["role"],
+                "link": app["link"], "packet": approval.packet(app),
+                "files": approval.artifacts(app)}, ensure_ascii=False))
+        elif app is None:
+            print("nothing to claim")
+        else:
+            print("claimed %s\n  link   %s\n  packet %s" % (
+                _title(app), app["link"] or "none", approval.packet(app)))
+    return 0
+
+
+def cmd_submit(args):
+    with _local(args) as (config, approval, conn):
+        app = approval.submit(conn, args.id, args.evidence)
+        print("submitted " + _title(app))
+        _notify(config, "Submitted " + _title(app))
+    return 0
+
+
+def cmd_release(args):
+    with _local(args) as (_, approval, conn):
+        print("queued again: " + _title(approval.release(conn, args.id, args.reason)))
+    return 0
+
+
+def cmd_agent(args):
+    with _local(args) as (config, approval, conn):
+        return _run_agent(args, config, approval, conn)
+
+
+def _run_agent(args, config, approval, conn):
+    """Hand one step to the configured agent and record what it reports."""
+    step, runner = args.step, agent.get(config)
+    actor = "agent:" + runner.name
+    if step == "submit":
+        app = approval.recheck(conn, args.id)
+    else:
+        with db.transaction(conn):
+            app = approval.application(conn, args.id)
+            approval.posting(app)
+            if step == "tailor":
+                app = approval.advance(conn, args.id, states.State.TAILORING, actor=actor,
+                                       reason="handed over")
+            elif app["state"] != states.State.IN_REVIEW.value:
+                raise AdapterError("application %d is %s; tailor it first"
+                                   % (args.id, app["state"]))
+        reviewed = approval.hashes(app) if step == "review" else None
+    packet = approval.packet(app)
+    task = protocol.Task(
+        step, app["id"], app["company"], app["role"], app["link"], packet,
+        os.path.join(packet, "posting.json"),
+        os.path.join(config["repo_dir"], config["resume_master"]),
+        os.path.join(config["repo_dir"], config["profile"]))
+    result = getattr(runner, step)(task)
+
+    if result.status == protocol.PENDING:
+        follow = {"tailor": "jobpipe approve %d", "review": "jobpipe approve %d",
+                  "submit": "jobpipe submit %d --evidence TEXT"}[step] % args.id
+        print("Not finished yet. When it is, run: " + follow)
+        return 0
+    if step == "submit":
+        if result.status == protocol.DONE:
+            app = approval.submit(conn, args.id, result.confirmation, actor=actor)
+            print("submitted " + _title(app))
+            _notify(config, "Submitted " + _title(app))
+            return 0
+        # Anything unclear may have been sent, so it must never be claimed again by itself.
+        reason = result.summary or "no details"
+        if result.status != protocol.NOT_SENT:
+            reason = "%s: %s" % (states.OUTCOME_UNKNOWN, reason)
+        app = states.park_blocked(conn, args.id, actor=actor, reason=reason)
+        _notify(config, "Needs you: " + _title(app), reason)
+        raise AdapterError("application %d is blocked: %s" % (args.id, reason))
+    if result.status != protocol.DONE:
+        raise AdapterError("%s of application %d did not finish: %s"
+                           % (step, args.id, result.summary or "no details"))
+    if step == "tailor":
+        approval.hashes(app)  # refuses an empty packet
+        states.transition(conn, args.id, states.State.IN_REVIEW, actor=actor,
+                          reason=result.summary)
+        print("ready for review: %s\n  packet %s" % (_title(app), packet))
+        return 0
+    if approval.hashes(app) != reviewed:
+        raise AdapterError("the files changed during the review of application %d; review it "
+                           "again" % args.id)
+    with db.transaction(conn):
+        # Not 'approve': only the owner's review opens the queue.
+        states.record_review(conn, args.id, "agent_" + result.verdict, reviewer=actor,
+                             summary=result.summary, **reviewed)
+        if result.verdict == "changes":
+            states.transition(conn, args.id, states.State.TAILORING, actor=actor,
+                              reason=result.summary or "changes requested")
+    print("review of %s: %s%s" % (_title(app), result.verdict,
+                                  "\n  " + result.summary if result.summary else ""))
+    return 0
+
+
+def cmd_export_tracker(args):
+    config = cfg.load(args.config)
+    tracker = config.env()["JOBSEARCH_TRACKER"]
+    output = args.output and (args.output if args.output == "-"
+                              else os.path.abspath(os.path.expanduser(args.output)))
+    if not config.local and (not output or output != "-"
+                             and os.path.realpath(output) == os.path.realpath(tracker)):
+        raise AdapterError("with 'approval: github' the resume repo's applications.yaml is the "
+                           "record; pass --output with another file, or - to print")
+    with contextlib.closing(db.connect_readonly(_database(args, config))) as conn:
+        rows = vcs.get(config).tracker_rows(conn)
+    text = tracker_json(rows) if args.format == "json" else tracker_yaml(rows)
+    if output == "-":
+        sys.stdout.write(text)
+        return 0
+    output = output or os.path.splitext(tracker)[0] + "." + args.format
+    write_atomic(output, text)
+    print("exported  %d applications to %s" % (len(rows), output))
+    return 0
+
+
+def cmd_notify(args):
+    notify.get(cfg.load(args.config)).send(args.title, args.body)
+    return 0
+
+
+def cmd_demo(args):
+    return demo.run(main, args.dir)
+
+
 def _command(script, args):
     return [sys.executable, os.path.join(paths.scripts_dir(), script)] + list(args)
 
@@ -236,6 +465,13 @@ def run_lane(lane, script_args, explicit_config=None):
     """Replace this process with the lane's script, so signals and exit codes are its own."""
     script, fixed, default, _ = LANES[lane]
     config = cfg.load(explicit_config)
+    if config.local and not {"-h", "--help"} & set(script_args):
+        if lane in GITHUB_LANES:
+            raise AdapterError("'jobpipe %s' works on pull requests; with 'approval: local' use: "
+                               "%s" % (lane, GITHUB_LANES[lane]))
+        if lane == "discover" and "--dry-run" not in script_args:
+            raise AdapterError("without GitHub there is no repo to push to; run: jobpipe discover "
+                               "-- --dry-run --json > new.json && jobpipe seed new.json")
     command = _command(script, fixed + (list(script_args) or default))
     sys.stdout.flush()
     os.execve(command[0], command, _environ(config))
@@ -257,6 +493,10 @@ def build_parser():
 
     init = add("init", "create config.yaml and the state directories; never overwrites")
     init.add_argument("--data-dir", metavar="PATH", help="state directory for a new config")
+    init.add_argument("--market", metavar="NAME", help="market pack for a new config: %s, or "
+                                                       "a path" % ", ".join(markets.names()))
+    init.add_argument("--approval", choices=cfg.CHOICES["approval"],
+                      help="how you approve, for a new config")
     init.set_defaults(run=cmd_init)
     add("doctor", "check the setup; exits 1 when a required check fails").set_defaults(
         run=cmd_doctor)
@@ -280,6 +520,46 @@ def build_parser():
                          help="employer gates file (default: gates in the config)")
     command.add_argument("--json", action="store_true", help="print the full report")
     command.set_defaults(run=cmd_shadow_diff)
+    command = add("seed", "add postings from a JSON list (local approval)")
+    command.add_argument("file", help="file as in data/postings.json, or - for stdin")
+    command.set_defaults(run=cmd_seed)
+    command = add("agent", "hand one application to the configured agent (local approval)")
+    command.add_argument("step", choices=protocol.STEPS)
+    command.add_argument("id", type=int)
+    command.set_defaults(run=cmd_agent)
+    command = add("approve", "approve the packet of one application and queue it")
+    command.add_argument("id", type=int)
+    command.add_argument("--note", default="", help="kept with the approval")
+    command.add_argument("--use-master", action="store_true",
+                         help="send the master resume as it is")
+    command.set_defaults(run=cmd_approve)
+    command = add("claim", "take the next approved application (local approval)")
+    command.add_argument("--owner", help="who is going to submit it")
+    command.add_argument("--json", action="store_true", help="print the claim as JSON, or null")
+    command.set_defaults(run=cmd_claim)
+    command = add("submit", "record that you sent a claimed application; sends nothing itself")
+    command.add_argument("id", type=int)
+    command.add_argument("--evidence", required=True, metavar="TEXT",
+                         help="what confirms it, such as the confirmation number")
+    command.set_defaults(run=cmd_submit)
+    command = add("release", "queue a claimed application again because it was not sent")
+    command.add_argument("id", type=int)
+    command.add_argument("--reason", required=True, metavar="TEXT")
+    command.set_defaults(run=cmd_release)
+    command = add("export-tracker", "write the applications that were sent as a tracker file")
+    command.add_argument("--db", metavar="PATH", help=database)
+    command.add_argument("--format", choices=("yaml", "json"), default="yaml")
+    command.add_argument("--output", metavar="PATH",
+                         help="default with local approval: applications.<format> in data_dir")
+    command.set_defaults(run=cmd_export_tracker)
+    command = add("notify", "send one message through the configured notifier")
+    command.add_argument("title")
+    command.add_argument("body", nargs="?", default="")
+    command.set_defaults(run=cmd_notify)
+    text = "run the whole local flow on made-up data; needs no network, account or agent"
+    command = sub.add_parser("demo", help=text, description=text)
+    command.add_argument("--dir", metavar="PATH", help="keep the files in this new directory")
+    command.set_defaults(run=cmd_demo)
     for lane, (script, _, _, text) in LANES.items():
         command = add(lane, "%s (%s)" % (text, script))
         command.usage = "jobpipe %s [--config PATH] [-- script arguments]" % lane
@@ -304,8 +584,8 @@ def main(argv=None):
     args.script_args = script_args
     try:
         return args.run(args)
-    except (cfg.ConfigError, db.DatabaseError, migrate.LegacyError, sqlite3.Error,
-            OSError) as exc:
+    except (cfg.ConfigError, db.DatabaseError, migrate.LegacyError, AdapterError,
+            states.TransitionError, sqlite3.Error, OSError) as exc:
         print("jobpipe: %s" % exc, file=sys.stderr)
         return 2
 

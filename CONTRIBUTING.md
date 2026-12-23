@@ -25,8 +25,9 @@
 9. Put owner-specific settings in a `JOBSEARCH_*` environment variable with a
    neutral default. Keep private resume data and runtime state outside the
    checkout.
-10. Approval gates are not configurable. Do not add a flag that lets a script
-    submit without a merged pull request.
+10. Approval gates cannot be turned off. Do not add a flag that lets a script
+    submit without the owner's approval of the exact files: a merged pull
+    request, or `jobpipe approve` with `approval: local`.
 11. Keep documentation claims verifiable. Cite a file and line, or a URL.
 12. Use terse documentation bullets. Avoid em dashes and en dashes.
 13. If a change makes a lane need an agent where it did not before, say so in
