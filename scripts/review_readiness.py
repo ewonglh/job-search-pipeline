@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Shared profile/JD drift predicate for review candidates and automerge readiness.
+"""Shared drift predicate for review candidates and automerge readiness.
 
 Single source of truth for the question "does this approval still cover the
-current profile and job description?". ``automerge.py`` and any re-tailor
-candidate selector import this module so the lanes cannot silently use
-different readiness predicates.
+current profile, job description and master resume provenance?".
+``automerge.py`` and any re-tailor candidate selector import this module so
+the lanes cannot silently use different readiness predicates.
 """
 from __future__ import annotations
 
 PROFILE_DRIFT = "profile_drift"
 JD_CHANGED = "jd_changed"
 POSTING_EVIDENCE = "posting_evidence_revalidation"
+MASTER_PROVENANCE_STALE = "master_provenance_stale"
 PROFILE_UNAVAILABLE = "profile_unavailable"
 JD_UNAVAILABLE = "jd_unavailable"
 
@@ -19,6 +20,7 @@ MESSAGE_WORK_PROFILE_DRIFT = "review is for a different profile"
 MESSAGE_JD_CHANGED = "review is for a different job description"
 MESSAGE_CURRENT_JD_CHANGED = "current job description differs from the reviewed evidence"
 MESSAGE_POSTING_EVIDENCE = "review requisition evidence requires revalidation"
+MESSAGE_MASTER_PROVENANCE_STALE = "master resume provenance is stale or mismatched"
 MESSAGE_PROFILE_UNAVAILABLE = "current profile is unavailable"
 MESSAGE_JD_UNAVAILABLE = "current job description is unavailable"
 
@@ -60,6 +62,43 @@ def reviewed_hashes(entry):
         "posting_identity": prov.get("posting_identity"),
         "has_provenance": bool(prov),
     }
+
+
+def master_provenance(entry):
+    """Extract the reviewed master resume blob and source commit."""
+    prov = (entry.get("provenance")
+            if isinstance(entry, dict) and isinstance(entry.get("provenance"), dict)
+            else {})
+
+    def pick(key):
+        value = prov.get(key)
+        return value if isinstance(value, str) and value.strip() else None
+
+    return {
+        "master_resume_blob": pick("master_resume_blob"),
+        "master_commit": pick("master_commit"),
+        "has_provenance": bool(prov),
+    }
+
+
+def master_provenance_drift(entry, current_master_blob, source_master_blob=None):
+    """Return (reason, message) when master resume provenance is stale.
+
+    Missing provenance metadata is skipped here, matching the other drift
+    predicates; review_contract approval validation rejects incomplete
+    provenance before automerge consults this check.
+    """
+    if not isinstance(current_master_blob, str) or not current_master_blob.strip():
+        return None
+    reviewed = master_provenance(entry)["master_resume_blob"]
+    if not reviewed:
+        return None
+    if reviewed != current_master_blob:
+        return MASTER_PROVENANCE_STALE, MESSAGE_MASTER_PROVENANCE_STALE
+    if (isinstance(source_master_blob, str) and source_master_blob.strip()
+            and source_master_blob != current_master_blob):
+        return MASTER_PROVENANCE_STALE, MESSAGE_MASTER_PROVENANCE_STALE
+    return None
 
 
 def work_item_drift(entry, work_item):
@@ -116,13 +155,16 @@ def current_jd_drift(entry, posting, current_jd_text):
     return None
 
 
-def review_drift(entry, *, work_item=None, current_profile=None, current_jd_text=None):
+def review_drift(entry, *, work_item=None, current_profile=None, current_jd_text=None,
+                 current_master_blob=None, source_master_blob=None):
     """Return (reason, message) for the first drift found, or None.
 
     Order matches automerge.preflight_candidate: work item posting evidence and
-    JD, work item profile, current main profile, then the live current JD.
+    JD, work item profile, master resume provenance, current main profile, then
+    the live current JD.
     """
     for result in (work_item_drift(entry, work_item),
+                   master_provenance_drift(entry, current_master_blob, source_master_blob),
                    profile_drift(entry, current_profile)):
         if result:
             return result
@@ -154,6 +196,13 @@ def preflight_work_item_drift(entry, work_item):
     if (hashes["profile_sha256"]
             and hashes["profile_sha256"] != canonical_sha256(work_item["profile"])):
         return False, MESSAGE_WORK_PROFILE_DRIFT
+    return True, "clear"
+
+
+def preflight_master_provenance_drift(entry, current_master_blob, source_master_blob=None):
+    result = master_provenance_drift(entry, current_master_blob, source_master_blob)
+    if result:
+        return False, result[1]
     return True, "clear"
 
 
