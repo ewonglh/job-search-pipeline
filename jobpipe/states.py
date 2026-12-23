@@ -63,6 +63,10 @@ HASH_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 OUTCOME_UNKNOWN = "outcome_unknown"
 # Actor of events that copy the flat files, as opposed to moves made here.
 LEGACY_ACTOR = "legacy-import"
+# Actor of events mirrored from a flat-file write as it happens (dual_write.py).
+SHADOW_ACTOR = "dual-write"
+# Neither is a move made here, so an import may still correct the application.
+COPY_ACTORS = (LEGACY_ACTOR, SHADOW_ACTOR)
 
 
 class TransitionError(ValueError):
@@ -206,7 +210,7 @@ def owner_exclusions(conn, *, now=None):
     for app in conn.execute(
             "SELECT id, company, role, payload_json FROM applications "
             "WHERE payload_json LIKE '%\"skipped\"%' AND id NOT IN (SELECT application_id "
-            "FROM events WHERE from_state = 'skipped' AND actor <> ?)", (LEGACY_ACTOR,)):
+            "FROM events WHERE from_state = 'skipped' AND actor NOT IN (?, ?))", COPY_ACTORS):
         rows = json.loads(app["payload_json"]).get("skipped")
         if rows:
             skipped_ids.add(app["id"])

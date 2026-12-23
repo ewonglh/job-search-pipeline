@@ -1,5 +1,7 @@
 """Compare the SQLite store with the legacy flat files. Changes neither.
 
+Nothing is imported first, so a change that never reached SQLite is reported.
+
 Each legacy row is checked on its own: its application must exist, carry the
 row unchanged and be in the state that the best row for the posting implies.
 """
@@ -18,25 +20,30 @@ def _rows(payload, source):
     return collections.Counter(migrate.dump(row) for row in payload.get(source, ()))
 
 
-def shadow_diff(conn, *, queue_path, skipped_path, review_state_path, applications_path=None):
+def shadow_diff(conn, *, queue_path, skipped_path, review_state_path, applications_path=None,
+                gates_path=None):
     """Return a report whose ``ok`` is True when nothing differs.
 
     Applications that only have a work item, or have not reached the queue, are
     not in these files; ``outside_flat_files`` counts them. Without
     ``applications_path`` the tracker rows already imported are taken as given.
+    With ``gates_path`` the policy rows copied from gates.yaml are compared too;
+    a missing gates file is listed in ``missing_sources``, as for the import.
     """
     legacy = migrate.read_legacy(
         queue_path=queue_path, skipped_path=skipped_path, review_state_path=review_state_path,
-        applications_path=applications_path)
+        applications_path=applications_path, gates_path=gates_path)
+    policy = None if legacy["gates"] is None else migrate.policy_rows(legacy["gates"])
     mismatches = []
 
-    def report(kind, app=None, member=None, field=None, legacy_value=None, db_value=None):
+    def report(kind, app=None, member=None, field=None, legacy_value=None, db_value=None,
+               pattern=None):
         mismatches.append({
             "kind": kind, "application_id": app["id"] if app else None,
             "source": member["source"] if member else None,
             "row": member["index"] if member else None,
             "pr_number": member["pr_number"] if member else (app["pr_number"] if app else None),
-            "field": field, "legacy": legacy_value, "db": db_value})
+            "pattern": pattern, "field": field, "legacy": legacy_value, "db": db_value})
 
     conn.execute("BEGIN")   # one consistent read, whatever a writer does meanwhile
     try:
@@ -68,13 +75,18 @@ def shadow_diff(conn, *, queue_path, skipped_path, review_state_path, applicatio
                 outside += 1
             else:
                 report("extra", app=app, db_value=app["state"])
+        if policy is not None:
+            _compare_policy(conn, policy, report)
     finally:
         conn.execute("ROLLBACK")
 
+    checked = {name: len(legacy[name]) for name in FLAT + ("reviews",)}
+    if policy is not None:
+        checked["policy"] = len(policy)
     counts = collections.Counter(item["kind"] for item in mismatches)
     return {
         "ok": not mismatches,
-        "checked": {name: len(legacy[name]) for name in FLAT + ("reviews",)},
+        "checked": checked,
         "matched_applications": len(seen), "outside_flat_files": outside,
         "missing_sources": legacy["missing"],
         "counts": dict(sorted(counts.items())), "mismatches": mismatches,
@@ -106,6 +118,23 @@ def _compare(app, members, has_tracker, report):
                     report("payload", app, member, source, "changed or missing in the database")
         for _ in stored.elements():
             report("payload", app, None, source, None, "row no longer in the file")
+
+
+def _compare_policy(conn, wanted, report):
+    """Rules added in SQLite itself (another origin) are not in the file; skip them."""
+    stored = {row["match_pattern"]: row for row in
+              conn.execute("SELECT * FROM policy WHERE origin = 'legacy' AND active = 1")}
+    for pattern in sorted(set(wanted) | set(stored)):
+        rule, row = wanted.get(pattern), stored.get(pattern)
+        if row is None:
+            report("missing_policy", pattern=pattern, legacy_value=rule["action"])
+        elif rule is None:
+            report("extra_policy", pattern=pattern, db_value=row["action"])
+        else:
+            for name, value in rule.items():
+                if row[name] != value:
+                    report("policy", pattern=pattern, field=name, legacy_value=value,
+                           db_value=row[name])
 
 
 def _from_payload(app, row):
