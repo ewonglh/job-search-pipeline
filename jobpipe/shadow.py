@@ -14,14 +14,31 @@ from jobpipe.states import PRE_QUEUE, State
 FLAT = ("queue", "tracker", "skipped")
 FIELDS = (("identity", ("company", "role", "link")), ("pr", ("pr_number",)),
           ("schedule", ("enqueued_at", "retry_after")))
+# scripts/queue.py wraps its queue and tracker writes in shadow_mirror.mirroring(),
+# so those are the sources its dual-write owns. skipped, reviews and policy rows
+# come from other writers or from importing gates.yaml.
+OWNED_SOURCES = ("queue", "tracker")
+SCOPES = ("all", "queue")
 
 
 def _rows(payload, source):
     return collections.Counter(migrate.dump(row) for row in payload.get(source, ()))
 
 
+def _finding_source(app, member, pattern):
+    """Which source a mismatch comes from, for ``scope='queue'``."""
+    if pattern is not None:
+        return "policy"
+    if member is not None:
+        return member["source"]
+    payload = json.loads(app["payload_json"]) if app is not None else {}
+    sources = [name for name in FLAT if payload.get(name)]
+    owned = [name for name in sources if name in OWNED_SOURCES]
+    return owned[0] if owned else sources[0] if sources else "native"
+
+
 def shadow_diff(conn, *, queue_path, skipped_path, review_state_path, applications_path=None,
-                gates_path=None):
+                gates_path=None, scope="all"):
     """Return a report whose ``ok`` is True when nothing differs.
 
     Applications that only have a work item, or have not reached the queue, are
@@ -29,21 +46,28 @@ def shadow_diff(conn, *, queue_path, skipped_path, review_state_path, applicatio
     ``applications_path`` the tracker rows already imported are taken as given.
     With ``gates_path`` the policy rows copied from gates.yaml are compared too;
     a missing gates file is listed in ``missing_sources``, as for the import.
+
+    ``scope='all'`` (default) fails on a mismatch in any source. ``scope='queue'``
+    fails only on the queue and tracker rows that ``queue.py`` dual-writes; the
+    remaining sources are still checked and returned in ``informational_counts``
+    and ``informational_mismatches``.
     """
+    if scope not in SCOPES:
+        raise ValueError("scope must be one of: %s" % ", ".join(SCOPES))
     legacy = migrate.read_legacy(
         queue_path=queue_path, skipped_path=skipped_path, review_state_path=review_state_path,
         applications_path=applications_path, gates_path=gates_path)
     policy = None if legacy["gates"] is None else migrate.policy_rows(legacy["gates"])
-    mismatches = []
+    findings = []
 
     def report(kind, app=None, member=None, field=None, legacy_value=None, db_value=None,
-               pattern=None):
-        mismatches.append({
+               pattern=None, source=None):
+        findings.append((source or _finding_source(app, member, pattern), {
             "kind": kind, "application_id": app["id"] if app else None,
             "source": member["source"] if member else None,
             "row": member["index"] if member else None,
             "pr_number": member["pr_number"] if member else (app["pr_number"] if app else None),
-            "pattern": pattern, "field": field, "legacy": legacy_value, "db": db_value})
+            "pattern": pattern, "field": field, "legacy": legacy_value, "db": db_value}))
 
     conn.execute("BEGIN")   # one consistent read, whatever a writer does meanwhile
     try:
@@ -83,6 +107,21 @@ def shadow_diff(conn, *, queue_path, skipped_path, review_state_path, applicatio
     checked = {name: len(legacy[name]) for name in FLAT + ("reviews",)}
     if policy is not None:
         checked["policy"] = len(policy)
+    if scope == "queue":
+        mismatches = [item for source, item in findings if source in OWNED_SOURCES]
+        informational = [item for source, item in findings if source not in OWNED_SOURCES]
+        counts = collections.Counter(item["kind"] for item in mismatches)
+        info_counts = collections.Counter(item["kind"] for item in informational)
+        return {
+            "ok": not mismatches, "scope": scope,
+            "checked": checked,
+            "matched_applications": len(seen), "outside_flat_files": outside,
+            "missing_sources": legacy["missing"],
+            "counts": dict(sorted(counts.items())), "mismatches": mismatches,
+            "informational_counts": dict(sorted(info_counts.items())),
+            "informational_mismatches": informational,
+        }
+    mismatches = [item for _, item in findings]
     counts = collections.Counter(item["kind"] for item in mismatches)
     return {
         "ok": not mismatches,
@@ -117,7 +156,8 @@ def _compare(app, members, has_tracker, report):
                 else:
                     report("payload", app, member, source, "changed or missing in the database")
         for _ in stored.elements():
-            report("payload", app, None, source, None, "row no longer in the file")
+            report("payload", app, None, source, None, "row no longer in the file",
+                   source=source)
 
 
 def _compare_policy(conn, wanted, report):
