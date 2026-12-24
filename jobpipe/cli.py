@@ -528,8 +528,8 @@ def build_parser():
                          help="employer gates file (default: gates in the config)")
     command.add_argument("--scope", choices=shadow.SCOPES, default="all",
                          help="which mismatches exit 1: all (default), or queue "
-                              "(only the queue and tracker rows queue.py dual-writes; "
-                              "other sources are reported as informational)")
+                              "(only the queue rows queue.py dual-writes; tracker, "
+                              "skipped, reviews and policy are reported as informational)")
     command.add_argument("--json", action="store_true", help="print the full report")
     command.set_defaults(run=cmd_shadow_diff)
     command = add("seed", "add postings from a JSON list (local approval)")

@@ -428,14 +428,17 @@ class ShadowTests(LegacyCase):
                     (original["state"], original["company"], original["retry_after"],
                      original["payload_json"], app_id))
 
-    def test_scope_queue_fails_on_tracker_row_mismatches(self):
+    def test_scope_queue_treats_tracker_drift_as_informational(self):
         self.tracker.append(tracked(40, "applied"))
         self.write()
         report = self.diff(scope="queue")
-        self.assertFalse(report["ok"], report)
-        self.assertEqual(report["counts"], {"missing": 1})
-        self.assertEqual(report["mismatches"][0]["source"], "tracker")
-        self.assertEqual(report["informational_counts"], {})
+        self.assertTrue(report["ok"], report)
+        self.assertEqual((report["counts"], report["mismatches"]), ({}, []))
+        self.assertEqual(report["informational_counts"], {"missing": 1})
+        self.assertEqual(report["informational_mismatches"][0]["source"], "tracker")
+        report_all = self.diff()
+        self.assertFalse(report_all["ok"])
+        self.assertEqual(report_all["counts"], {"missing": 1})
 
     def test_scope_queue_fails_on_extra_queue_application(self):
         del self.queue[0]
@@ -443,6 +446,7 @@ class ShadowTests(LegacyCase):
         report = self.diff(scope="queue")
         self.assertFalse(report["ok"], report)
         self.assertEqual(report["counts"], {"extra": 1})
+        self.assertEqual(report["mismatches"][0]["source"], "queue")
 
     def test_scope_queue_attributes_removed_skipped_row_to_skipped(self):
         self.skipped.append(skip(1))
@@ -455,6 +459,45 @@ class ShadowTests(LegacyCase):
         self.assertEqual(report["counts"], {})
         self.assertEqual(report["informational_counts"], {"payload": 1})
         self.assertEqual(report["informational_mismatches"][0]["field"], "skipped")
+        self.assertEqual(report["informational_mismatches"][0]["source"], "skipped")
+
+    def test_scope_queue_groups_any_queue_member_as_owned(self):
+        conn = db.connect(":memory:")
+        self.addCleanup(conn.close)
+        self.queue = [queued(1, "failed")]
+        self.skipped = [skip(1)]
+        self.tracker, self.reviews = [], {}
+        self.write()
+        migrate.import_legacy(conn, work_dir=self.root / "work", **self.files)
+        # The skipped row outranks the failed queue row, so the database state
+        # differs from the best member; the group still holds a queue row.
+        conn.execute("UPDATE applications SET state = 'failed'")
+        report = shadow.shadow_diff(conn, **dict(self.files, scope="queue"))
+        self.assertEqual(len(report["mismatches"]), 1, report)
+        self.assertFalse(report["ok"], report)
+        self.assertEqual(report["counts"], {"state": 1})
+        self.assertEqual(report["mismatches"][0]["source"], "queue")
+        self.assertEqual(report["informational_counts"], {})
+
+    def test_scope_queue_extra_findings_name_their_source(self):
+        app = states.create(self.conn, "link:https://example.com/new", actor="discover")
+        states.transition(self.conn, app, "skipped", actor="owner", reason="x")
+        report = self.diff(scope="queue")
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["informational_counts"], {"extra": 1})
+        self.assertEqual(report["informational_mismatches"][0]["source"], "native")
+
+        conn = db.connect(":memory:")
+        self.addCleanup(conn.close)
+        self.skipped.append(skip(30))
+        self.write()
+        migrate.import_legacy(conn, work_dir=self.root / "work", **self.files)
+        self.skipped = [row for row in self.skipped if row["pr_number"] != 30]
+        self.write()
+        report = shadow.shadow_diff(conn, **dict(self.files, scope="queue"))
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["informational_counts"], {"extra": 1})
+        self.assertEqual(report["informational_mismatches"][0]["source"], "skipped")
 
     def test_native_rows_before_the_queue_are_not_extra(self):
         app = states.create(self.conn, "link:https://example.com/new", actor="discover")
