@@ -14,14 +14,34 @@ from jobpipe.states import PRE_QUEUE, State
 FLAT = ("queue", "tracker", "skipped")
 FIELDS = (("identity", ("company", "role", "link")), ("pr", ("pr_number",)),
           ("schedule", ("enqueued_at", "retry_after")))
+# scripts/queue.py mirrors its queue writes in shadow_mirror.mirroring("queue", ...),
+# so queue rows are the only source its dual-write owns. Tracker rows are also
+# mirrored when queue.py submits, but tracker changes outside queue.py (a pull of
+# the resume repo, hand edits) are expected; tracker, skipped, reviews and policy
+# are checked and reported as informational under scope='queue'.
+OWNED_SOURCES = ("queue",)
+SCOPES = ("all", "queue")
 
 
 def _rows(payload, source):
     return collections.Counter(migrate.dump(row) for row in payload.get(source, ()))
 
 
+def _extra_source(payload):
+    """The effective source of an application with no legacy member."""
+    sources = [name for name in FLAT if payload.get(name)]
+    owned = [name for name in sources if name in OWNED_SOURCES]
+    return owned[0] if owned else "+".join(sources) if sources else "native"
+
+
+def _group_source(members, best):
+    """The effective source of an application-level finding for a group."""
+    return next((m["source"] for m in members if m["source"] in OWNED_SOURCES),
+                best["source"])
+
+
 def shadow_diff(conn, *, queue_path, skipped_path, review_state_path, applications_path=None,
-                gates_path=None):
+                gates_path=None, scope="all"):
     """Return a report whose ``ok`` is True when nothing differs.
 
     Applications that only have a work item, or have not reached the queue, are
@@ -29,21 +49,36 @@ def shadow_diff(conn, *, queue_path, skipped_path, review_state_path, applicatio
     ``applications_path`` the tracker rows already imported are taken as given.
     With ``gates_path`` the policy rows copied from gates.yaml are compared too;
     a missing gates file is listed in ``missing_sources``, as for the import.
+
+    ``scope='all'`` (default) fails on a mismatch in any source. ``scope='queue'``
+    fails only on the queue rows that ``queue.py`` dual-writes; tracker, skipped,
+    reviews and policy are still checked and returned in ``informational_counts``
+    and ``informational_mismatches``.
     """
+    if scope not in SCOPES:
+        raise ValueError("scope must be one of: %s" % ", ".join(SCOPES))
     legacy = migrate.read_legacy(
         queue_path=queue_path, skipped_path=skipped_path, review_state_path=review_state_path,
         applications_path=applications_path, gates_path=gates_path)
     policy = None if legacy["gates"] is None else migrate.policy_rows(legacy["gates"])
-    mismatches = []
+    findings = []
 
     def report(kind, app=None, member=None, field=None, legacy_value=None, db_value=None,
-               pattern=None):
-        mismatches.append({
+               pattern=None, source=None):
+        if source is None:
+            if pattern is not None:
+                source = "policy"
+            elif member is not None:
+                source = member["source"]
+            else:
+                payload = json.loads(app["payload_json"]) if app is not None else {}
+                source = _extra_source(payload)
+        findings.append((source, {
             "kind": kind, "application_id": app["id"] if app else None,
-            "source": member["source"] if member else None,
+            "source": source,
             "row": member["index"] if member else None,
             "pr_number": member["pr_number"] if member else (app["pr_number"] if app else None),
-            "pattern": pattern, "field": field, "legacy": legacy_value, "db": db_value})
+            "pattern": pattern, "field": field, "legacy": legacy_value, "db": db_value}))
 
     conn.execute("BEGIN")   # one consistent read, whatever a writer does meanwhile
     try:
@@ -83,6 +118,21 @@ def shadow_diff(conn, *, queue_path, skipped_path, review_state_path, applicatio
     checked = {name: len(legacy[name]) for name in FLAT + ("reviews",)}
     if policy is not None:
         checked["policy"] = len(policy)
+    if scope == "queue":
+        mismatches = [item for source, item in findings if source in OWNED_SOURCES]
+        informational = [item for source, item in findings if source not in OWNED_SOURCES]
+        counts = collections.Counter(item["kind"] for item in mismatches)
+        info_counts = collections.Counter(item["kind"] for item in informational)
+        return {
+            "ok": not mismatches, "scope": scope,
+            "checked": checked,
+            "matched_applications": len(seen), "outside_flat_files": outside,
+            "missing_sources": legacy["missing"],
+            "counts": dict(sorted(counts.items())), "mismatches": mismatches,
+            "informational_counts": dict(sorted(info_counts.items())),
+            "informational_mismatches": informational,
+        }
+    mismatches = [item for _, item in findings]
     counts = collections.Counter(item["kind"] for item in mismatches)
     return {
         "ok": not mismatches,
@@ -98,13 +148,15 @@ def _compare(app, members, has_tracker, report):
     if not has_tracker and payload.get("tracker"):
         members = members + [_from_payload(app, row) for row in payload["tracker"]]
     best = migrate.rank_members(members)[0]
+    group_source = _group_source(members, best)
     if app["state"] != best["state"].value:
-        report("state", app, best, "state", best["state"].value, app["state"])
+        report("state", app, best, "state", best["state"].value, app["state"],
+               source=group_source)
     expected = migrate.columns(members)
     for kind, names in FIELDS:
         for name in names:
             if app[name] != expected[name]:
-                report(kind, app, best, name, expected[name], app[name])
+                report(kind, app, best, name, expected[name], app[name], source=group_source)
     for source in FLAT:
         if source == "tracker" and not has_tracker:
             continue
@@ -117,7 +169,8 @@ def _compare(app, members, has_tracker, report):
                 else:
                     report("payload", app, member, source, "changed or missing in the database")
         for _ in stored.elements():
-            report("payload", app, None, source, None, "row no longer in the file")
+            report("payload", app, None, source, None, "row no longer in the file",
+                   source=source)
 
 
 def _compare_policy(conn, wanted, report):

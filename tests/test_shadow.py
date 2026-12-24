@@ -373,6 +373,132 @@ class ShadowTests(LegacyCase):
         self.write()
         self.assertEqual(self.kinds(), {"extra_review": 1})
 
+    def test_scope_all_fails_on_non_queue_sources(self):
+        self.reviews["3"]["verdict"] = "hold"
+        self.reviews["98"] = {"verdict": "hold"}
+        self.skipped.append(skip(21))
+        self.write()
+        report = self.diff()
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["counts"],
+                         {"missing": 1, "missing_review": 1, "review": 2})
+        self.assertNotIn("informational_counts", report)
+
+    def test_scope_queue_reports_non_queue_sources_as_informational(self):
+        gates = self.root / "gates.yaml"
+        gates.write_text(GATES)
+        self.run_import(gates_path=gates)
+        self.reviews["3"]["verdict"] = "hold"
+        self.reviews["98"] = {"verdict": "hold"}
+        self.skipped.append(skip(21))
+        self.write()
+        gates.write_text(GATES.replace("2027-01-10", "2027-02-01"))
+        report = self.diff(gates_path=gates, scope="queue")
+        self.assertEqual(json.loads(json.dumps(report)), report)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual((report["scope"], report["counts"], report["mismatches"]),
+                         ("queue", {}, []))
+        self.assertEqual(report["informational_counts"],
+                         {"missing": 1, "missing_review": 1, "policy": 3, "review": 2})
+        self.assertEqual(len(report["informational_mismatches"]), 7)
+
+    def test_scope_queue_fails_on_queue_row_mismatches(self):
+        self.skipped.append(skip(21))          # informational noise, never a pass
+        self.write()
+        app_id = self.app(1)["id"]
+        original = dict(self.app(1))
+        cases = (
+            ("state", "UPDATE applications SET state = 'failed' WHERE id = ?", "state"),
+            ("identity", "UPDATE applications SET company = 'Other' WHERE id = ?", "identity"),
+            ("schedule", "UPDATE applications SET retry_after = '2028-01-01T00:00:00Z' "
+                         "WHERE id = ?", "schedule"),
+            ("payload", "UPDATE applications SET payload_json = '{}' WHERE id = ?", "payload"),
+        )
+        for name, sql, kind in cases:
+            with self.subTest(name):
+                self.conn.execute(sql, (app_id,))
+                report = self.diff(scope="queue")
+                self.assertFalse(report["ok"], report)
+                self.assertEqual(report["counts"], {kind: 1}, report)
+                self.assertEqual(report["mismatches"][0]["source"], "queue")
+                self.assertEqual(report["informational_counts"], {"missing": 1})
+                self.conn.execute(
+                    "UPDATE applications SET state = ?, company = ?, retry_after = ?, "
+                    "payload_json = ? WHERE id = ?",
+                    (original["state"], original["company"], original["retry_after"],
+                     original["payload_json"], app_id))
+
+    def test_scope_queue_treats_tracker_drift_as_informational(self):
+        self.tracker.append(tracked(40, "applied"))
+        self.write()
+        report = self.diff(scope="queue")
+        self.assertTrue(report["ok"], report)
+        self.assertEqual((report["counts"], report["mismatches"]), ({}, []))
+        self.assertEqual(report["informational_counts"], {"missing": 1})
+        self.assertEqual(report["informational_mismatches"][0]["source"], "tracker")
+        report_all = self.diff()
+        self.assertFalse(report_all["ok"])
+        self.assertEqual(report_all["counts"], {"missing": 1})
+
+    def test_scope_queue_fails_on_extra_queue_application(self):
+        del self.queue[0]
+        self.write()
+        report = self.diff(scope="queue")
+        self.assertFalse(report["ok"], report)
+        self.assertEqual(report["counts"], {"extra": 1})
+        self.assertEqual(report["mismatches"][0]["source"], "queue")
+
+    def test_scope_queue_attributes_removed_skipped_row_to_skipped(self):
+        self.skipped.append(skip(1))
+        self.write()
+        self.run_import()
+        self.skipped = [row for row in self.skipped if row["pr_number"] != 1]
+        self.write()
+        report = self.diff(scope="queue")
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["counts"], {})
+        self.assertEqual(report["informational_counts"], {"payload": 1})
+        self.assertEqual(report["informational_mismatches"][0]["field"], "skipped")
+        self.assertEqual(report["informational_mismatches"][0]["source"], "skipped")
+
+    def test_scope_queue_groups_any_queue_member_as_owned(self):
+        conn = db.connect(":memory:")
+        self.addCleanup(conn.close)
+        self.queue = [queued(1, "failed")]
+        self.skipped = [skip(1)]
+        self.tracker, self.reviews = [], {}
+        self.write()
+        migrate.import_legacy(conn, work_dir=self.root / "work", **self.files)
+        # The skipped row outranks the failed queue row, so the database state
+        # differs from the best member; the group still holds a queue row.
+        conn.execute("UPDATE applications SET state = 'failed'")
+        report = shadow.shadow_diff(conn, **dict(self.files, scope="queue"))
+        self.assertEqual(len(report["mismatches"]), 1, report)
+        self.assertFalse(report["ok"], report)
+        self.assertEqual(report["counts"], {"state": 1})
+        self.assertEqual(report["mismatches"][0]["source"], "queue")
+        self.assertEqual(report["informational_counts"], {})
+
+    def test_scope_queue_extra_findings_name_their_source(self):
+        app = states.create(self.conn, "link:https://example.com/new", actor="discover")
+        states.transition(self.conn, app, "skipped", actor="owner", reason="x")
+        report = self.diff(scope="queue")
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["informational_counts"], {"extra": 1})
+        self.assertEqual(report["informational_mismatches"][0]["source"], "native")
+
+        conn = db.connect(":memory:")
+        self.addCleanup(conn.close)
+        self.skipped.append(skip(30))
+        self.write()
+        migrate.import_legacy(conn, work_dir=self.root / "work", **self.files)
+        self.skipped = [row for row in self.skipped if row["pr_number"] != 30]
+        self.write()
+        report = shadow.shadow_diff(conn, **dict(self.files, scope="queue"))
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["informational_counts"], {"extra": 1})
+        self.assertEqual(report["informational_mismatches"][0]["source"], "skipped")
+
     def test_native_rows_before_the_queue_are_not_extra(self):
         app = states.create(self.conn, "link:https://example.com/new", actor="discover")
         self.assertEqual(self.kinds(), {})
@@ -434,6 +560,29 @@ class CommandTests(LegacyCase):
             with contextlib.closing(db.connect_readonly(self.database)) as conn:
                 self.assertEqual(conn.execute("SELECT state FROM applications WHERE pr_number = 1"
                                               ).fetchone()[0], state)
+
+    def test_scope_queue_exit_codes_and_output(self):
+        self.assertEqual(self.main("import-legacy")[0], 0)
+        self.skipped.append(skip(21))
+        self.write()
+        code, out, _ = self.main("shadow-diff")
+        self.assertEqual(code, 1)
+        self.assertNotIn("informational", out)
+        code, out, _ = self.main("shadow-diff", "--scope", "queue")
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"(?m)^mismatches +none$")
+        self.assertRegex(out, r"(?m)^informational missing=1$")
+        self.assertIn("missing: application none, PR 21", out)
+        code, out, _ = self.main("shadow-diff", "--scope", "queue", "--json")
+        report = json.loads(out)
+        self.assertEqual((code, report["ok"], report["counts"], report["mismatches"],
+                          report["informational_counts"]),
+                         (0, True, {}, [], {"missing": 1}))
+        self.queue[0]["status"] = "failed"
+        self.write()
+        code, out, _ = self.main("shadow-diff", "--scope", "queue")
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"(?m)^mismatches +payload=2  state=1$")
 
     def test_other_database_and_errors(self):
         other = self.root / "other" / "x.sqlite3"

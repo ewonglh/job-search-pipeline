@@ -185,6 +185,15 @@ def _pairs(counts):
     return "  ".join("%s=%d" % pair for pair in counts.items()) or "none"
 
 
+def _diff_line(item):
+    if item["pattern"]:
+        return "  %s: %s%s" % (item["kind"], item["pattern"],
+                               ", " + item["field"] if item["field"] else "")
+    return "  %s: application %s, PR %s%s" % (
+        item["kind"], item["application_id"] or "none", item["pr_number"] or "none",
+        ", " + item["field"] if item["field"] else "")
+
+
 def cmd_import_legacy(args):
     config = cfg.load(args.config)
     path = _database(args, config)
@@ -238,7 +247,8 @@ def cmd_shadow_diff(args):
     config = cfg.load(args.config)
     gates = _gates(args, config)
     with contextlib.closing(db.connect_readonly(_database(args, config))) as conn:
-        result = shadow.shadow_diff(conn, gates_path=gates, **_legacy_paths(config))
+        result = shadow.shadow_diff(conn, gates_path=gates, scope=args.scope,
+                                     **_legacy_paths(config))
     if args.json:
         json.dump(result, sys.stdout, ensure_ascii=False, indent=2)
         print()
@@ -250,13 +260,11 @@ def cmd_shadow_diff(args):
             print("not found   %s" % ", ".join(result["missing_sources"]))
         print("mismatches  %s" % _pairs(result["counts"]))
         for item in result["mismatches"]:
-            if item["pattern"]:
-                print("  %s: %s%s" % (item["kind"], item["pattern"],
-                                      ", " + item["field"] if item["field"] else ""))
-                continue
-            print("  %s: application %s, PR %s%s" % (
-                item["kind"], item["application_id"] or "none", item["pr_number"] or "none",
-                ", " + item["field"] if item["field"] else ""))
+            print(_diff_line(item))
+        if "informational_counts" in result:
+            print("informational %s" % _pairs(result["informational_counts"]))
+            for item in result["informational_mismatches"]:
+                print(_diff_line(item))
     return 0 if result["ok"] else 1
 
 
@@ -518,6 +526,10 @@ def build_parser():
     command.add_argument("--db", metavar="PATH", help=database)
     command.add_argument("--gates", metavar="PATH",
                          help="employer gates file (default: gates in the config)")
+    command.add_argument("--scope", choices=shadow.SCOPES, default="all",
+                         help="which mismatches exit 1: all (default), or queue "
+                              "(only the queue rows queue.py dual-writes; tracker, "
+                              "skipped, reviews and policy are reported as informational)")
     command.add_argument("--json", action="store_true", help="print the full report")
     command.set_defaults(run=cmd_shadow_diff)
     command = add("seed", "add postings from a JSON list (local approval)")

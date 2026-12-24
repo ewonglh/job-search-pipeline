@@ -134,6 +134,7 @@ check a SQLite copy at `<data_dir>/jobpipe.sqlite3`:
 jobpipe import-legacy --dry-run  # counts, duplicates and conflicts; writes nothing
 jobpipe import-legacy            # repeatable; never changes a flat file
 jobpipe shadow-diff              # exits 1 when the copy and the files differ
+jobpipe shadow-diff --scope queue  # exits 1 only on queue.py queue-row drift
 jobpipe requeue-due --dry-run    # blocked rows whose retry time has passed
 ```
 
@@ -164,6 +165,11 @@ python3 scripts/shadow_mirror.py reviews --pr 12      # after recording a review
 
 - `shadow-diff` imports nothing. An import before it would hide what mirroring missed.
   It also compares the `policy` table with `gates.yaml` (`--gates` for another file).
+  With `--scope queue` it exits 1 only for the `queue` source that `queue.py`
+  dual-writes; `tracker`, `skipped`, `reviews` and `policy` drift is still checked
+  and listed under `informational_counts`/`informational_mismatches` (and on the
+  text summary) without failing the check. The default `--scope all` still fails
+  on drift in any source.
 - A database problem is a `shadow: warning` on stderr. The flat-file write, the exit
   code and stdout stay the same. A locked database can delay a write by about three
   seconds.
