@@ -45,9 +45,9 @@ jobpipe rank -- --top 10         # arguments after -- go to the script
 - `jobpipe review` runs `tailor_preflight.py`. `jobpipe drain` passes its
   arguments to `queue.py` and prints the next item when there are none. Neither
   one merges or submits anything.
-- `jobpipe drop --pr N --note TEXT` marks a queued, retry_later, blocked,
-  outcome_unknown or failed queue item as skipped with the owner note and audit
-  entry, under the queue lock and through the shadow mirror.
+- `jobpipe drop --pr N --note TEXT` marks a queued, retry_later, blocked or
+  outcome_unknown queue item as skipped with the owner note and audit entry,
+  under the queue lock and through the shadow mirror.
 
 ### Market packs
 

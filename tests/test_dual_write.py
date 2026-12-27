@@ -512,12 +512,12 @@ class DropTests(unittest.TestCase):
         self.assertEqual(row["status"], "skipped")
         self.assertEqual(row["skip_note"], "owner dropped queued duplicate")
         self.assertRegex(row["skipped_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
-        history = json.loads(row["attempt_history"])
-        self.assertEqual(history[-1]["reconciliation"]["kind"], "owner_skip")
-        self.assertEqual(history[-1]["reconciliation"]["observation"],
-                         "owner dropped queued duplicate")
+        self.assertNotIn("attempt_history", row)
+        self.assertEqual(json.loads(row["reconciliation_evidence"])["dropped_from"],
+                         "queued")
         self.assertEqual(self.app(box, 2)["state"], "skipped")
         self.assertEqual(self.app(box, 2)["reason"], "owner dropped queued duplicate")
+        self.assertEqual(self.app(box, 2)["attempts"], 0)
 
         claimed = json.loads(self.run_box(box, "claim", "--next", *RUNNER,
                                           "--json").stdout)
@@ -529,11 +529,12 @@ class DropTests(unittest.TestCase):
         self.assertTrue(self.app(box, 3)["reason"].startswith(states.OUTCOME_UNKNOWN))
 
         for number, note in (
-                (1, "captcha cannot be solved for this posting"),
+                (1, "-captcha cannot be solved for this posting"),
                 (3, "owner decided not to apply after closing the tab")):
             with self.subTest(pr=number):
                 before = box.rows()[number]["status"]
-                done = self.jobpipe(box, "drop", "--pr", str(number), "--note", note)
+                done = self.jobpipe(box, "drop", "--pr", str(number),
+                                    "--note=" + note)
                 self.assertEqual(done.returncode, 0, done.stderr)
                 row = box.rows()[number]
                 self.assertEqual(row["status"], "skipped")
@@ -555,6 +556,36 @@ class DropTests(unittest.TestCase):
         self.assertEqual(done.returncode, 2)
         self.assertIn("drop applies only", done.stderr)
         self.assertEqual(box.rows()[1]["status"], "skipped")
+
+    def test_drop_refuses_active_terminal_and_missing_rows(self):
+        box = self.box(prs=(1, 2, 3, 4))
+        self.assertEqual(self.run_box(box, "init").returncode, 0)
+        self.assertEqual(self.run_box(box, "enqueue").returncode, 0)
+        self.run_box(box, "claim", "--pr", "1", *RUNNER, "--json")
+        done = self.run_box(box, "status", "--pr", "2", "--status", "failed",
+                            "--notes", "wrong variant")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.run_box(
+            box, "status", "--pr", "3", "--status", "submitted", "--manual-override",
+            "--notes", "owner applied by hand", "--date", "2027-01-05",
+            "--sent", "resume and answers", "--confirmation-evidence",
+            "Application received page was shown", "--no-tracker")
+        self.assertIn(done.returncode, (0, 1), done.stderr)
+        done = self.jobpipe(box, "drop", "--pr", "4", "--note", "first drop")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        before = box.rows()
+        for number, expected in ((1, "in_progress"), (2, "failed"),
+                                 (3, "submitted"), (4, "skipped")):
+            with self.subTest(pr=number):
+                done = self.jobpipe(box, "drop", "--pr", str(number), "--note", "refused")
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn("drop applies only", done.stderr)
+                self.assertEqual(box.rows()[number]["status"], expected)
+        done = self.jobpipe(box, "drop", "--pr", "999", "--note", "missing")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("PR #999", done.stderr)
+        self.assertEqual({n: row["status"] for n, row in box.rows().items()},
+                         {n: row["status"] for n, row in before.items()})
 
     @unittest.skipIf(os.name == "nt", "POSIX file lock test")
     def test_drop_waits_for_the_queue_lock(self):

@@ -1,4 +1,5 @@
 """Offline tests for the jobpipe command, its config file and its checks."""
+import argparse
 import contextlib
 import http.server
 import io
@@ -97,7 +98,9 @@ class ConfigTests(unittest.TestCase):
             "JOBSEARCH_EMAIL_FOLDERS": "INBOX,Archive",
         }
         expected.update({k: os.path.join("/data", v) for k, v in cfg.DATA_FILES.items()})
-        self.assertEqual(config.env(), expected)
+        clean = {k: v for k, v in os.environ.items() if k != "JOBPIPE_SHADOW_DB"}
+        with mock.patch.dict(os.environ, clean, clear=True):
+            self.assertEqual(config.env(), expected)
 
     def test_defaults_follow_data_dir_and_optional_keys_set_nothing(self):
         env = self.load(data_dir="/data").env()
@@ -122,6 +125,29 @@ class ConfigTests(unittest.TestCase):
         with mock.patch.dict(os.environ,
                              {"JOBPIPE_SHADOW_DB": " /tmp/override.sqlite3 "}):
             self.assertEqual(config.env()["JOBPIPE_SHADOW_DB"], "/tmp/override.sqlite3")
+
+    def test_database_precedence(self):
+        config = self.load(data_dir="/data", shadow_db="mirror/jobpipe.sqlite3")
+        args = argparse.Namespace(db=None)
+        clean = {k: v for k, v in os.environ.items() if k != "JOBPIPE_SHADOW_DB"}
+        with mock.patch.dict(os.environ, clean, clear=True):
+            self.assertEqual(cli._database(args, config),
+                             "/srv/example/mirror/jobpipe.sqlite3")
+        with mock.patch.dict(os.environ, {"JOBPIPE_SHADOW_DB": "  "}):
+            self.assertEqual(cli._database(args, config),
+                             "/srv/example/mirror/jobpipe.sqlite3")
+        with mock.patch.dict(os.environ,
+                             {"JOBPIPE_SHADOW_DB": " /tmp/env.sqlite3 "}):
+            self.assertEqual(cli._database(args, config), "/tmp/env.sqlite3")
+            self.assertEqual(
+                cli._database(argparse.Namespace(db="/tmp/explicit.sqlite3"), config),
+                "/tmp/explicit.sqlite3")
+        local = self.load(data_dir="/data", shadow_db="mirror/jobpipe.sqlite3",
+                          approval="local")
+        with mock.patch.dict(os.environ, clean, clear=True):
+            self.assertEqual(cli._database(args, local), "/data/jobpipe.sqlite3")
+        with mock.patch.dict(os.environ, {"JOBPIPE_SHADOW_DB": "/tmp/env.sqlite3"}):
+            self.assertEqual(cli._database(args, local), "/tmp/env.sqlite3")
 
     def test_mapping_covers_every_variable_the_scripts_read(self):
         read = set()

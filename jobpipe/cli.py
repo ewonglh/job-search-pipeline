@@ -170,6 +170,9 @@ def _legacy_paths(config):
 def _database(args, config):
     if args.db:
         return os.path.abspath(os.path.expanduser(args.db))
+    override = os.environ.get("JOBPIPE_SHADOW_DB", "").strip()
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
     if config["shadow_db"] and not config.local:
         return config["shadow_db"]
     return os.path.join(config["data_dir"], cfg.DATABASE)
@@ -302,7 +305,7 @@ def cmd_drop(args):
     if config.local:
         raise AdapterError("'jobpipe drop' works on the pull-request queue; with "
                            "'approval: local' the SQLite record decides")
-    script_args = ["drop", "--pr", str(args.pr), "--note", args.note]
+    script_args = ["drop", "--pr", str(args.pr), "--note=%s" % args.note]
     if args.json:
         script_args.append("--json")
     return subprocess.run(_command("queue.py", script_args), env=_environ(config)).returncode
@@ -529,8 +532,8 @@ def build_parser():
                          help="owner reason recorded with the skip")
     command.add_argument("--json", action="store_true", help="print the updated item as JSON")
     command.set_defaults(run=cmd_drop)
-    database = "SQLite file (default: shadow_db in the config, then <data_dir>/%s)" % (
-        cfg.DATABASE)
+    database = ("SQLite file (--db wins; default: $JOBPIPE_SHADOW_DB, then shadow_db "
+                "in config.yaml with approval: github, then <data_dir>/%s)" % cfg.DATABASE)
     command = add("import-legacy", "copy the queue, skip list, reviews, tracker, work items "
                                    "and employer gates into SQLite; changes no flat file")
     command.add_argument("--db", metavar="PATH", help=database)

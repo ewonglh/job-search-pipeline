@@ -30,8 +30,8 @@ This script is the mechanical half of that flow:
     bytes for this application/attempt, then check retained and current bytes.
   * ``status`` -- record a confirmed submission or a concrete blocked outcome
     against the exact attempt, before releasing its browser owner.
-  * ``drop`` -- mark a queued, retry_later, blocked, outcome_unknown or failed
-    item as skipped with an owner note, without requiring a live claim.
+  * ``drop`` -- mark a queued, retry_later, blocked or outcome_unknown item as
+    skipped with an owner note, without requiring a live claim.
   * ``finalize-snapshot`` -- repair provenance for an already submitted attempt;
     it never submits or reconstructs missing historical files.
   * ``browser-owner`` / ``finish-attempt`` -- retain browser ownership until an
@@ -153,7 +153,7 @@ UNFINISHED = ("queued", "in_progress")
 APPLICATION_GUARD_STATUSES = ("queued", "in_progress", "submitted", "blocked",
                               "outcome_unknown", "retry_later")
 # Statuses an owner may drop to skipped without a live claim.
-DROP_STATUSES = ("queued", "retry_later", "blocked", "outcome_unknown", "failed")
+DROP_STATUSES = ("queued", "retry_later", "blocked", "outcome_unknown")
 
 # A claim older than this is abandoned, not live. The drain's own budget is
 # 3 hours (10800 s) and its worst observed run is 18 minutes, so 4 hours
@@ -3658,8 +3658,8 @@ def cmd_drop(args, log):
             current = str(item.get("status") or "queued")
             if current not in DROP_STATUSES:
                 raise QueueStateError(
-                    "drop applies only to queued, retry_later, blocked, outcome_unknown "
-                    "or failed items; PR %s is %s" % (args.pr, current))
+                    "drop applies only to queued, retry_later, blocked or outcome_unknown "
+                    "items; PR %s is %s" % (args.pr, current))
             skipped_at = now_utc()
             reconciliation = {
                 "kind": "owner_skip",
@@ -3679,7 +3679,8 @@ def cmd_drop(args, log):
             if item.get("attempt_state"):
                 item["attempt_state"] = "skipped"
             item.pop("next_action", None)
-            _append_attempt_history(item, reconciliation)
+            if item.get("attempt_id") or item.get("claimed_at"):
+                _append_attempt_history(item, reconciliation)
             items[idx] = item
             _write_queue_unlocked(args.queue, items)
     except (OSError, QueueStateError, ValueError) as exc:
