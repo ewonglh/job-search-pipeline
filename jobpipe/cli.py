@@ -21,7 +21,9 @@ LANES = collections.OrderedDict((
     ("rank", ("rank.py", [], [], "score postings and print a shortlist")),
     ("tailor", ("tailor.py", [], [], "write work items for tailoring")),
     ("review", ("tailor_preflight.py", [], [], "check a tailored resume before PR review")),
-    ("automerge", ("automerge.py", [], [], "report which PRs are ready for you to merge")),
+    ("automerge", ("automerge.py", [], [],
+                   "report PRs ready for you to merge; '-- --apply' merges them when "
+                   "auto_merge: true")),
     ("enqueue", ("queue.py", ["enqueue"], [], "queue merged application PRs")),
     ("drain", ("queue.py", [], ["next"], "queue commands for a drain runner (default: next)")),
     ("serve", ("dashboard_server.py", [], [], "serve the local dashboard")),
@@ -497,6 +499,11 @@ def run_lane(lane, script_args, explicit_config=None):
         if lane == "discover" and "--dry-run" not in script_args:
             raise AdapterError("without GitHub there is no repo to push to; run: jobpipe discover "
                                "-- --dry-run --json > new.json && jobpipe seed new.json")
+    if (lane == "automerge" and "--apply" in script_args
+            and not {"-h", "--help"} & set(script_args)
+            and not config["auto_merge"]):
+        raise AdapterError("'jobpipe automerge -- --apply' requires 'auto_merge: true' in "
+                           "config.yaml; the default reports readiness only")
     command = _command(script, fixed + (list(script_args) or default))
     sys.stdout.flush()
     os.execve(command[0], command, _environ(config))

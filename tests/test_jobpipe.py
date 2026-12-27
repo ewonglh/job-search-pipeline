@@ -96,6 +96,7 @@ class ConfigTests(unittest.TestCase):
             "JOBSEARCH_BROWSER_OWNERSHIP_VERIFIER": "/opt/verify --strict",
             "JOBSEARCH_EMAIL_ADDRESS": "someone@example.com",
             "JOBSEARCH_EMAIL_FOLDERS": "INBOX,Archive",
+            "JOBSEARCH_AUTO_MERGE": "false",
         }
         expected.update({k: os.path.join("/data", v) for k, v in cfg.DATA_FILES.items()})
         clean = {k: v for k, v in os.environ.items() if k != "JOBPIPE_SHADOW_DB"}
@@ -110,6 +111,14 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(env["JOBSEARCH_MAX_AGE_DAYS"], "7")
         for name in ("JOBSEARCH_TIMEZONE", "JOBSEARCH_LOCATION_RE", "NRIC_FILL_CDP_HTTP"):
             self.assertNotIn(name, env)
+
+    def test_auto_merge_defaults_false_and_accepts_true(self):
+        default = self.load(data_dir="/data")
+        self.assertIs(default["auto_merge"], False)
+        self.assertEqual(default.env()["JOBSEARCH_AUTO_MERGE"], "false")
+        enabled = self.load(data_dir="/data", auto_merge=True)
+        self.assertIs(enabled["auto_merge"], True)
+        self.assertEqual(enabled.env()["JOBSEARCH_AUTO_MERGE"], "true")
 
     def test_shadow_db_from_config_and_environment_override(self):
         config = self.load(data_dir="/data", shadow_db="mirror/jobpipe.sqlite3")
@@ -162,7 +171,7 @@ class ConfigTests(unittest.TestCase):
         cases = {
             "profile": "other.yaml", "resume_master": "cv.tex", "repo_dir": 5, "data_dir": "",
             "max_posting_age_days": -1, "timezone": True, "cdp_url": "ws://localhost:1",
-            "contact_url": "https://user:secret@example.com/",
+            "contact_url": "https://user:secret@example.com/", "auto_merge": "yes",
         }
         for key, value in cases.items():
             with self.subTest(key=key), self.assertRaisesRegex(cfg.ConfigError, "^%s: " % key):
@@ -441,6 +450,24 @@ class LaneTests(Sandbox):
         # Only the first -- belongs to jobpipe.
         self.assertEqual(self.dispatch("rank", *config, "--", "a", "--", "b")[0],
                          ["rank.py", "a", "--", "b"])
+
+    def test_automerge_apply_contract(self):
+        self.ready()
+        config = ["--config", str(self.config)]
+        command, env = self.dispatch("automerge", *config)
+        self.assertEqual(command, ["automerge.py"])
+        self.assertEqual(env["JOBSEARCH_AUTO_MERGE"], "false")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(cli.os, "execve") as execve:
+            code = cli.main(["automerge", *config, "--", "--apply"])
+        self.assertEqual(code, 2)
+        execve.assert_not_called()
+        self.assertIn("auto_merge: true", err.getvalue())
+        self.config.write_text(self.config.read_text() + "auto_merge: true\n")
+        command, env = self.dispatch("automerge", *config, "--", "--apply")
+        self.assertEqual(command, ["automerge.py", "--apply"])
+        self.assertEqual(env["JOBSEARCH_AUTO_MERGE"], "true")
 
     def test_shadow_db_setting_reaches_lane_environment(self):
         self.ready("shadow_db: mirror/jobpipe.sqlite3\n")

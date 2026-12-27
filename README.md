@@ -47,9 +47,10 @@ bound by hash to the files that will be sent. See
 The scripts never submit an application on their own. The agent never merges its
 own work. `scripts/automerge.py` checks that a structured review covers the
 current PR head and its master, job description, profile, and artifact hashes.
-It only reports readiness. The owner merge remains the enqueue authorization
-and is recorded by GitHub; narrative approval for cover letters and unseen form
-answers stays an owner decision during the drain.
+By default it only reports readiness. With `--apply` and `auto_merge: true` in
+config it merges ready PRs using `--match-head-commit`; the owner merge remains
+the enqueue authorization and is recorded by GitHub. Narrative approval for
+cover letters and unseen form answers stays an owner decision during the drain.
 
 ## Six lanes
 
@@ -330,11 +331,16 @@ From `scripts/`, `python3 automerge.py` reports whether a reviewed tailoring PR
 covers its current head, master resume, job description, profile, and artifact
 hashes. Missing or stale review evidence, duplicate identities, an owner skip,
 an active queue item, a submitted application, or an active application cap
-blocks readiness. The helper does not merge, enqueue, or make a model call. Only
-the owner's GitHub merge authorizes `queue.py enqueue`, which records the merge
-actor and time. Narrative approval remains an owner decision during the drain.
-The merger must match the configured resume repository owner. Offline `--prs`
-and `--tracker` inputs require `--dry-run` and cannot persist queue approval.
+blocks readiness. Default runs do not merge, enqueue, or make a model call.
+`--apply` merges only ready rows after rechecking the live PR head, state and
+mergeability, and requires `auto_merge: true` in config (`JOBSEARCH_AUTO_MERGE=true`
+when run directly); it uses `--merge --match-head-commit <reviewed sha>` and
+records `merged` and `merge_errors` in `automerge-state.json`. Only the owner's
+GitHub merge (manual or via that opt-in) authorizes `queue.py enqueue`, which
+records the merge actor and time. Narrative approval remains an owner decision
+during the drain. The merger must match the configured resume repository owner.
+Offline `--prs` and `--tracker` inputs require `--dry-run` and cannot persist
+queue approval.
 
 Review writers generate the requisition and guarded description fields with
 `review_contract.posting_evidence(work_item, current_jd_text)` and include them

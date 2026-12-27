@@ -549,6 +549,278 @@ def test_merged_pr_index_tolerates_legacy_and_multi_link_bodies():
     assert "shared by PRs #436 and #600" in noise.getvalue(), noise.getvalue()
 
 
+def _write_item(work_dir, slug, item):
+    with open(os.path.join(work_dir, slug + ".json"), "w", encoding="utf-8") as fh:
+        json.dump(item, fh)
+
+
+def _completed(cmd, code=0, stdout="", stderr=""):
+    return subprocess.CompletedProcess(cmd, code, stdout=stdout, stderr=stderr)
+
+
+def test_dry_run_never_merges():
+    item = work_item()
+    with tempfile.TemporaryDirectory() as work_dir:
+        _write_item(work_dir, "synthetic-role", item)
+        calls, output = [], io.StringIO()
+        with mock.patch.object(am, "WORK_DIR", work_dir), \
+                mock.patch.object(am, "AUTOMERGE_STATE",
+                                  os.path.join(work_dir, "automerge-state.json")), \
+                mock.patch.object(am, "GH_REPO", "example-user/resume"), \
+                mock.patch.object(am, "load_reviewed",
+                                  return_value={"11": review(item=item)}), \
+                mock.patch.object(am, "load_skips", return_value=(set(), set())), \
+                mock.patch.object(am, "load_merged_pr_index", return_value={}), \
+                mock.patch.object(am, "open_app_prs", return_value=[pr()]), \
+                mock.patch.object(am, "preflight_candidate", return_value=(True, "clear")), \
+                mock.patch.object(am, "run",
+                                  side_effect=lambda cmd, timeout=60: calls.append(cmd)), \
+                mock.patch.dict(os.environ, {"JOBSEARCH_AUTO_MERGE": "true"}), \
+                contextlib.redirect_stdout(output):
+            result = am.main(["--dry-run"])
+        assert result == 0
+        assert "ready-for-owner-merge #11" in output.getvalue(), output.getvalue()
+        assert calls == [], calls
+        with open(os.path.join(work_dir, "automerge-state.json"), encoding="utf-8") as fh:
+            state = json.load(fh)
+        assert state["merged"] == [] and state["merge_errors"] == [], state
+
+
+def test_apply_merges_only_ready_prs_with_reviewed_head():
+    item = work_item()
+    other = work_item(link="https://example.invalid/jobs/other-role")
+    with tempfile.TemporaryDirectory() as work_dir:
+        _write_item(work_dir, "synthetic-role", item)
+        _write_item(work_dir, "other-role", other)
+        calls, output = [], io.StringIO()
+
+        def fake_run(cmd, timeout=60):
+            calls.append(list(cmd))
+            if cmd[:3] == ["gh", "pr", "view"]:
+                return _completed(cmd, stdout=json.dumps(
+                    {"state": "OPEN", "mergeable": "MERGEABLE",
+                     "headRefOid": HEAD}))
+            if cmd[:3] == ["gh", "pr", "merge"]:
+                return _completed(cmd)
+            raise AssertionError("unexpected command: %r" % (cmd,))
+
+        def preflight(pr_obj, entry, work_item_obj, **kwargs):
+            assert pr_obj["number"] == 11, pr_obj
+            return True, "clear"
+
+        open_prs = [pr(number=11, branch="app/synthetic-role"),
+                    pr(number=12, branch="app/other-role", link=other["link"])]
+        with mock.patch.object(am, "WORK_DIR", work_dir), \
+                mock.patch.object(am, "AUTOMERGE_STATE",
+                                  os.path.join(work_dir, "automerge-state.json")), \
+                mock.patch.object(am, "GH_REPO", "example-user/resume"), \
+                mock.patch.object(am, "load_reviewed",
+                                  return_value={"11": review(item=item)}), \
+                mock.patch.object(am, "load_skips", return_value=(set(), set())), \
+                mock.patch.object(am, "load_merged_pr_index", return_value={}), \
+                mock.patch.object(am, "open_app_prs", return_value=open_prs), \
+                mock.patch.object(am, "preflight_candidate", side_effect=preflight), \
+                mock.patch.object(am, "run", side_effect=fake_run), \
+                mock.patch.dict(os.environ, {"JOBSEARCH_AUTO_MERGE": "true"}), \
+                contextlib.redirect_stdout(output):
+            result = am.main(["--apply"])
+        assert result == 0, output.getvalue()
+        merges = [cmd for cmd in calls if cmd[:3] == ["gh", "pr", "merge"]]
+        assert merges == [["gh", "pr", "merge", "11", "-R",
+                           "example-user/resume", "--merge",
+                           "--match-head-commit", HEAD]], merges
+        views = [cmd for cmd in calls if cmd[:3] == ["gh", "pr", "view"]]
+        assert views == [["gh", "pr", "view", "11", "-R", "example-user/resume",
+                          "--json", "state,mergeable,headRefOid"]], views
+        assert "merged #11" in output.getvalue(), output.getvalue()
+        assert "ready-for-owner-merge" not in output.getvalue(), output.getvalue()
+        with open(os.path.join(work_dir, "automerge-state.json"), encoding="utf-8") as fh:
+            state = json.load(fh)
+        assert state["merged"] == [11], state
+        assert state["merge_errors"] == [], state
+        assert state["ready"] == [11], state
+        assert [row["number"] for row in state["blocked"]] == [12], state
+
+
+def test_apply_refuses_missing_or_mismatched_head_sha():
+    item = work_item()
+
+    # A ready row whose review has no usable head SHA is refused before gh.
+    with tempfile.TemporaryDirectory() as work_dir:
+        calls, output = [], io.StringIO()
+        with mock.patch.object(am, "AUTOMERGE_STATE",
+                                  os.path.join(work_dir, "automerge-state.json")), \
+                mock.patch.object(am, "GH_REPO", "example-user/resume"), \
+                mock.patch.object(am, "load_reviewed",
+                                  return_value={"11": {"verdict": "approve"}}), \
+                mock.patch.object(am, "load_skips", return_value=(set(), set())), \
+                mock.patch.object(am, "load_merged_pr_index", return_value={}), \
+                mock.patch.object(am, "open_app_prs", return_value=[pr()]), \
+                mock.patch.object(am, "evaluate_readiness", return_value=[
+                    {"number": 11, "title": "ready row", "ready": True,
+                     "reason": "clear"}]), \
+                mock.patch.object(am, "run",
+                                  side_effect=lambda cmd, timeout=60: calls.append(cmd)), \
+                mock.patch.dict(os.environ, {"JOBSEARCH_AUTO_MERGE": "true"}), \
+                contextlib.redirect_stdout(output):
+            result = am.main(["--apply"])
+        assert result == 1, output.getvalue()
+        assert calls == [], calls
+        with open(os.path.join(work_dir, "automerge-state.json"), encoding="utf-8") as fh:
+            state = json.load(fh)
+        assert state["merged"] == [], state
+        assert len(state["merge_errors"]) == 1, state
+        assert "head SHA" in state["merge_errors"][0]["error"], state
+
+    # A live head that moved after readiness evaluation is refused before merge.
+    with tempfile.TemporaryDirectory() as work_dir:
+        _write_item(work_dir, "synthetic-role", item)
+        calls, output = [], io.StringIO()
+
+        def fake_run(cmd, timeout=60):
+            calls.append(list(cmd))
+            if cmd[:3] == ["gh", "pr", "view"]:
+                return _completed(cmd, stdout=json.dumps(
+                    {"state": "OPEN", "mergeable": "MERGEABLE",
+                     "headRefOid": "9" * 40}))
+            raise AssertionError("unexpected command: %r" % (cmd,))
+
+        with mock.patch.object(am, "WORK_DIR", work_dir), \
+                mock.patch.object(am, "AUTOMERGE_STATE",
+                                  os.path.join(work_dir, "automerge-state.json")), \
+                mock.patch.object(am, "GH_REPO", "example-user/resume"), \
+                mock.patch.object(am, "load_reviewed",
+                                  return_value={"11": review(item=item)}), \
+                mock.patch.object(am, "load_skips", return_value=(set(), set())), \
+                mock.patch.object(am, "load_merged_pr_index", return_value={}), \
+                mock.patch.object(am, "open_app_prs", return_value=[pr()]), \
+                mock.patch.object(am, "preflight_candidate", return_value=(True, "clear")), \
+                mock.patch.object(am, "run", side_effect=fake_run), \
+                mock.patch.dict(os.environ, {"JOBSEARCH_AUTO_MERGE": "true"}), \
+                contextlib.redirect_stdout(output):
+            result = am.main(["--apply"])
+        assert result == 1, output.getvalue()
+        assert not any(cmd[:3] == ["gh", "pr", "merge"] for cmd in calls), calls
+        with open(os.path.join(work_dir, "automerge-state.json"), encoding="utf-8") as fh:
+            state = json.load(fh)
+        assert "head changed" in state["merge_errors"][0]["error"], state
+
+    # Non-OPEN or non-MERGEABLE live PRs are never merged.
+    for fields, expected in (
+            ({"state": "CLOSED", "mergeable": "MERGEABLE"}, "not OPEN"),
+            ({"state": "OPEN", "mergeable": "CONFLICTING"}, "not MERGEABLE"),
+            ({"state": "OPEN", "mergeable": "UNKNOWN"}, "not MERGEABLE")):
+        with tempfile.TemporaryDirectory() as work_dir:
+            _write_item(work_dir, "synthetic-role", item)
+            calls, output = [], io.StringIO()
+
+            def blocked_run(cmd, timeout=60, fields=fields):
+                calls.append(list(cmd))
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    payload = dict(fields, headRefOid=HEAD)
+                    return _completed(cmd, stdout=json.dumps(payload))
+                raise AssertionError("unexpected command: %r" % (cmd,))
+
+            with mock.patch.object(am, "WORK_DIR", work_dir), \
+                    mock.patch.object(am, "AUTOMERGE_STATE",
+                                      os.path.join(work_dir, "automerge-state.json")), \
+                    mock.patch.object(am, "GH_REPO", "example-user/resume"), \
+                    mock.patch.object(am, "load_reviewed",
+                                      return_value={"11": review(item=item)}), \
+                    mock.patch.object(am, "load_skips", return_value=(set(), set())), \
+                    mock.patch.object(am, "load_merged_pr_index", return_value={}), \
+                    mock.patch.object(am, "open_app_prs", return_value=[pr()]), \
+                    mock.patch.object(am, "preflight_candidate",
+                                      return_value=(True, "clear")), \
+                    mock.patch.object(am, "run", side_effect=blocked_run), \
+                    mock.patch.dict(os.environ, {"JOBSEARCH_AUTO_MERGE": "true"}), \
+                    contextlib.redirect_stdout(output):
+                result = am.main(["--apply"])
+            assert result == 1, output.getvalue()
+            assert not any(cmd[:3] == ["gh", "pr", "merge"] for cmd in calls), calls
+            with open(os.path.join(work_dir, "automerge-state.json"),
+                      encoding="utf-8") as fh:
+                state = json.load(fh)
+            assert expected in state["merge_errors"][0]["error"], state
+
+
+def test_apply_merge_failure_records_error_and_continues():
+    item = work_item()
+    second = work_item(link="https://example.invalid/jobs/second-role")
+    with tempfile.TemporaryDirectory() as work_dir:
+        _write_item(work_dir, "synthetic-role", item)
+        _write_item(work_dir, "second-role", second)
+        calls, output = [], io.StringIO()
+
+        def fake_run(cmd, timeout=60):
+            calls.append(list(cmd))
+            if cmd[:3] == ["gh", "pr", "view"]:
+                return _completed(cmd, stdout=json.dumps(
+                    {"state": "OPEN", "mergeable": "MERGEABLE",
+                     "headRefOid": HEAD}))
+            if cmd[:3] == ["gh", "pr", "merge"]:
+                number = cmd[3]
+                if number == "11":
+                    return _completed(cmd, code=1, stderr="merge not allowed")
+                return _completed(cmd)
+            raise AssertionError("unexpected command: %r" % (cmd,))
+
+        open_prs = [pr(number=11, branch="app/synthetic-role"),
+                    pr(number=12, branch="app/second-role", link=second["link"])]
+        reviews = {"11": review(item=item), "12": review(item=second)}
+        with mock.patch.object(am, "WORK_DIR", work_dir), \
+                mock.patch.object(am, "AUTOMERGE_STATE",
+                                  os.path.join(work_dir, "automerge-state.json")), \
+                mock.patch.object(am, "GH_REPO", "example-user/resume"), \
+                mock.patch.object(am, "load_reviewed", return_value=reviews), \
+                mock.patch.object(am, "load_skips", return_value=(set(), set())), \
+                mock.patch.object(am, "load_merged_pr_index", return_value={}), \
+                mock.patch.object(am, "open_app_prs", return_value=open_prs), \
+                mock.patch.object(am, "preflight_candidate",
+                                  return_value=(True, "clear")), \
+                mock.patch.object(am, "run", side_effect=fake_run), \
+                mock.patch.dict(os.environ, {"JOBSEARCH_AUTO_MERGE": "true"}), \
+                contextlib.redirect_stdout(output):
+            result = am.main(["--apply"])
+        assert result == 1, output.getvalue()
+        merges = [cmd for cmd in calls if cmd[:3] == ["gh", "pr", "merge"]]
+        assert [cmd[3] for cmd in merges] == ["11", "12"], merges
+        assert all(cmd[6:] == ["--merge", "--match-head-commit", HEAD]
+                   for cmd in merges), merges
+        assert "merge-failed #11" in output.getvalue(), output.getvalue()
+        assert "merged #12" in output.getvalue(), output.getvalue()
+        with open(os.path.join(work_dir, "automerge-state.json"), encoding="utf-8") as fh:
+            state = json.load(fh)
+        assert state["merged"] == [12], state
+        assert len(state["merge_errors"]) == 1, state
+        assert state["merge_errors"][0]["number"] == 11, state
+        assert "merge not allowed" in state["merge_errors"][0]["error"], state
+
+
+def test_dry_run_and_apply_are_mutually_exclusive():
+    err = io.StringIO()
+    with mock.patch.dict(os.environ, {"JOBSEARCH_AUTO_MERGE": "true"}), \
+            contextlib.redirect_stderr(err):
+        try:
+            am.main(["--dry-run", "--apply"])
+            raise AssertionError("--dry-run --apply was accepted")
+        except SystemExit as exc:
+            assert exc.code == 2, exc.code
+    assert "not allowed with argument" in err.getvalue(), err.getvalue()
+
+
+def test_apply_fails_closed_without_auto_merge():
+    for value in ("", "false", "maybe"):
+        with mock.patch.dict(os.environ, {"JOBSEARCH_AUTO_MERGE": value}), \
+                mock.patch.object(am, "load_reviewed") as load_reviewed, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            assert am.main(["--apply"]) == 2
+            assert "auto_merge: true" in err.getvalue(), err.getvalue()
+            load_reviewed.assert_not_called()
+    with mock.patch.dict(os.environ, {}, clear=True):
+        assert am.auto_merge_enabled() is False
+
+
 test_main_reports_ready_without_merge()
 test_invalid_freshness_config_blocks_even_without_candidates()
 test_same_head_requisition_change_requires_revalidation()
@@ -558,4 +830,10 @@ test_strict_skip_input()
 test_duplicate_review_json_is_rejected()
 test_provenance_preflight_and_cap()
 test_merged_pr_index_tolerates_legacy_and_multi_link_bodies()
+test_dry_run_never_merges()
+test_apply_merges_only_ready_prs_with_reviewed_head()
+test_apply_refuses_missing_or_mismatched_head_sha()
+test_apply_merge_failure_records_error_and_continues()
+test_dry_run_and_apply_are_mutually_exclusive()
+test_apply_fails_closed_without_auto_merge()
 print("test_automerge: readiness, fail-closed inputs, and owner authority passed")
