@@ -205,7 +205,10 @@ for claim, attempt and tracker-sync commands. It never submits by itself.
 
 ### 5. Optional shadow store and scheduling
 
-After the flat-file queue has data, you can copy it into SQLite and compare:
+After the flat-file queue has data, you can copy it into SQLite and compare.
+Set `shadow_db: ~/.local/state/job-search-pipeline/jobpipe.sqlite3` in
+`config.yaml` (or export `JOBPIPE_SHADOW_DB`) to mirror later lane writes into
+that same file.
 
 ```bash
 jobpipe import-legacy --dry-run

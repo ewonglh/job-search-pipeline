@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -147,11 +148,17 @@ class Sandbox:
         out = self.run("list", "--json", shadow=None).stdout
         return {row["pr_number"]: row for row in json.loads(out)}
 
-    def diff(self, *args):
+    def cli(self, *args):
+        """Run jobpipe in-process with the ambient shadow override isolated."""
+        env = {key: value for key, value in os.environ.items()
+               if key != "JOBPIPE_SHADOW_DB"}
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            code = cli.main(["shadow-diff", "--config", str(self.config)] + list(args))
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
+            code = cli.main(list(args))
         return code, out.getvalue()
+
+    def diff(self, *args):
+        return self.cli("shadow-diff", "--config", str(self.config), *args)
 
     def app(self, number):
         with contextlib.closing(db.connect_readonly(self.database)) as conn:
@@ -325,8 +332,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.mismatches(), [("missing", 98, None, "queued", None)])
         # Mirrored moves are copies, so an import may also correct a wrong state.
         self.sql("UPDATE applications SET state = 'claimed' WHERE pr_number = 4")
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.main(["import-legacy", "--config", str(self.box.config)]), 0)
+        self.assertEqual(self.box.cli("import-legacy", "--config", str(self.box.config))[0], 0)
         self.assertEqual(self.mismatches(), [])
         done = self.box.run("claim", "--next", *RUNNER)
         self.assertEqual((done.returncode, self.mismatches()), (0, []), done.stderr)
@@ -449,6 +455,168 @@ class QueueWriteTests(unittest.TestCase):
         self.assertEqual((code, report["counts"]["state"], report["counts"]["extra_policy"]),
                          (1, 1, 1))
         self.assertIn("extra_policy: company:example 1\n", box.diff()[1])
+
+
+class DropTests(unittest.TestCase):
+    """jobpipe drop resolves shadow_db from config and mirrors the skip."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def box(self, name="box", prs=(1, 2, 3)):
+        box = Sandbox(self.tmp / name, prs)
+        box.shadow = box.state / "mirror.sqlite3"
+        box.config.write_text(box.config.read_text() + "shadow_db: %s\n" % box.shadow)
+        return box
+
+    def run_box(self, box, *args):
+        return box.run(*args, shadow=box.shadow)
+
+    def app(self, box, number):
+        with contextlib.closing(db.connect_readonly(box.shadow)) as conn:
+            return conn.execute("SELECT * FROM applications WHERE pr_number = ?",
+                                (number,)).fetchone()
+
+    def moves(self, box, number):
+        with contextlib.closing(db.connect_readonly(box.shadow)) as conn:
+            return [row["to_state"] for row in conn.execute(
+                "SELECT to_state FROM events WHERE application_id = ? ORDER BY id",
+                (self.app(box, number)["id"],))]
+
+    def jobpipe(self, box, *args):
+        env = dict(box.env)
+        env.pop("JOBPIPE_SHADOW_DB", None)
+        env["PYTHONPATH"] = str(ROOT)
+        return subprocess.run(
+            [sys.executable, "-m", "jobpipe", *args, "--config", str(box.config)],
+            cwd=str(ROOT), env=env, capture_output=True, text=True)
+
+    def test_drop_queued_blocked_and_unknown_rows_uses_config_shadow_db(self):
+        box = self.box()
+        self.assertEqual(self.run_box(box, "init").returncode, 0)
+        self.assertEqual(self.run_box(box, "enqueue").returncode, 0)
+        claimed = json.loads(self.run_box(box, "claim", "--pr", "1", *RUNNER,
+                                          "--json").stdout)
+        attempt = ["--pr", "1", "--attempt-id", claimed["attempt_id"]]
+        done = self.run_box(box, "status", "--status", "blocked", "--notes",
+                            "captcha blocked the form from loading",
+                            "--evidence-source", "application form page",
+                            "--evidence-observation",
+                            "captcha blocked the form from loading", *(attempt + RUNNER))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.run_box(box, "finish-attempt", *(attempt + RUNNER + [
+            "--termination-evidence", "{}"]))
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+        # Drop the queued row so PR 3 becomes the next FIFO candidate.
+        done = self.jobpipe(box, "drop", "--pr", "2", "--note",
+                            "owner dropped queued duplicate")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        row = box.rows()[2]
+        self.assertEqual(row["status"], "skipped")
+        self.assertEqual(row["skip_note"], "owner dropped queued duplicate")
+        self.assertRegex(row["skipped_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        self.assertNotIn("attempt_history", row)
+        self.assertEqual(json.loads(row["reconciliation_evidence"])["dropped_from"],
+                         "queued")
+        self.assertEqual(self.app(box, 2)["state"], "skipped")
+        self.assertEqual(self.app(box, 2)["reason"], "owner dropped queued duplicate")
+        self.assertEqual(self.app(box, 2)["attempts"], 0)
+
+        claimed = json.loads(self.run_box(box, "claim", "--next", *RUNNER,
+                                          "--json").stdout)
+        self.assertEqual(claimed["pr_number"], 3, claimed)
+        attempt = ["--pr", "3", "--attempt-id", claimed["attempt_id"]]
+        done = self.run_box(box, "finish-attempt", *(attempt + RUNNER + [
+            "--termination-evidence", "{}"]))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(self.app(box, 3)["reason"].startswith(states.OUTCOME_UNKNOWN))
+
+        for number, note in (
+                (1, "-captcha cannot be solved for this posting"),
+                (3, "owner decided not to apply after closing the tab")):
+            with self.subTest(pr=number):
+                before = box.rows()[number]["status"]
+                done = self.jobpipe(box, "drop", "--pr", str(number),
+                                    "--note=" + note)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                row = box.rows()[number]
+                self.assertEqual(row["status"], "skipped")
+                self.assertEqual(row["skip_note"], note)
+                self.assertEqual(row["attempt_state"], "skipped")
+                self.assertRegex(row["skipped_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+                evidence = json.loads(row["reconciliation_evidence"])
+                self.assertEqual(evidence["dropped_from"], before)
+                self.assertEqual(evidence["observation"], note)
+                history = json.loads(row["attempt_history"])
+                self.assertEqual(history[-1]["reconciliation"]["kind"], "owner_skip")
+                app = self.app(box, number)
+                self.assertEqual(app["state"], "skipped")
+                self.assertEqual(self.moves(box, number)[-1], "skipped")
+        code, report = box.diff()
+        self.assertEqual(code, 0, report)
+
+        done = self.jobpipe(box, "drop", "--pr", "1", "--note", "drop it again")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("drop applies only", done.stderr)
+        self.assertEqual(box.rows()[1]["status"], "skipped")
+
+    def test_drop_refuses_active_terminal_and_missing_rows(self):
+        box = self.box(prs=(1, 2, 3, 4))
+        self.assertEqual(self.run_box(box, "init").returncode, 0)
+        self.assertEqual(self.run_box(box, "enqueue").returncode, 0)
+        self.run_box(box, "claim", "--pr", "1", *RUNNER, "--json")
+        done = self.run_box(box, "status", "--pr", "2", "--status", "failed",
+                            "--notes", "wrong variant")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.run_box(
+            box, "status", "--pr", "3", "--status", "submitted", "--manual-override",
+            "--notes", "owner applied by hand", "--date", "2027-01-05",
+            "--sent", "resume and answers", "--confirmation-evidence",
+            "Application received page was shown", "--no-tracker")
+        self.assertIn(done.returncode, (0, 1), done.stderr)
+        done = self.jobpipe(box, "drop", "--pr", "4", "--note", "first drop")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        before = box.rows()
+        for number, expected in ((1, "in_progress"), (2, "failed"),
+                                 (3, "submitted"), (4, "skipped")):
+            with self.subTest(pr=number):
+                done = self.jobpipe(box, "drop", "--pr", str(number), "--note", "refused")
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn("drop applies only", done.stderr)
+                self.assertEqual(box.rows()[number]["status"], expected)
+        done = self.jobpipe(box, "drop", "--pr", "999", "--note", "missing")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("PR #999", done.stderr)
+        self.assertEqual({n: row["status"] for n, row in box.rows().items()},
+                         {n: row["status"] for n, row in before.items()})
+
+    @unittest.skipIf(os.name == "nt", "POSIX file lock test")
+    def test_drop_waits_for_the_queue_lock(self):
+        box = self.box(prs=(1,))
+        self.assertEqual(self.run_box(box, "init").returncode, 0)
+        self.assertEqual(self.run_box(box, "enqueue").returncode, 0)
+        import fcntl
+        lock = open(str(box.queue) + ".lock", "a+b")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        env = dict(box.env)
+        env.pop("JOBPIPE_SHADOW_DB", None)
+        env["PYTHONPATH"] = str(ROOT)
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "jobpipe", "drop", "--pr", "1",
+             "--note", "owner dropped under lock", "--config", str(box.config)],
+            cwd=str(ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                proc.wait(timeout=0.5)
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        out, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(box.rows()[1]["status"], "skipped")
 
 
 class PolicyDiffTests(unittest.TestCase):

@@ -30,6 +30,8 @@ This script is the mechanical half of that flow:
     bytes for this application/attempt, then check retained and current bytes.
   * ``status`` -- record a confirmed submission or a concrete blocked outcome
     against the exact attempt, before releasing its browser owner.
+  * ``drop`` -- mark a queued, retry_later, blocked or outcome_unknown item as
+    skipped with an owner note, without requiring a live claim.
   * ``finalize-snapshot`` -- repair provenance for an already submitted attempt;
     it never submits or reconstructs missing historical files.
   * ``browser-owner`` / ``finish-attempt`` -- retain browser ownership until an
@@ -96,6 +98,7 @@ Usage:
   queue.py resume --pr N --attempt-id ID --evidence-source TEXT --evidence-observation TEXT
   queue.py status --pr N --status submitted --attempt-id ID --date D --sent TEXT
                    --confirmation-evidence TEXT [--route TEXT] [--queue FILE]
+  queue.py drop --pr N --note TEXT [--queue FILE] [--json]
   queue.py finalize-snapshot --pr N --attempt-id ID
   queue.py release-stale [--queue FILE]
   queue.py reconcile --pr N --attempt-id ID --result {retry,submitted}
@@ -149,6 +152,8 @@ STATUSES = ("queued", "in_progress", "submitted", "failed", "blocked",
 UNFINISHED = ("queued", "in_progress")
 APPLICATION_GUARD_STATUSES = ("queued", "in_progress", "submitted", "blocked",
                               "outcome_unknown", "retry_later")
+# Statuses an owner may drop to skipped without a live claim.
+DROP_STATUSES = ("queued", "retry_later", "blocked", "outcome_unknown")
 
 # A claim older than this is abandoned, not live. The drain's own budget is
 # 3 hours (10800 s) and its worst observed run is 18 minutes, so 4 hours
@@ -3640,6 +3645,54 @@ def cmd_status(args, log):
     return 1 if sync_rc or snapshot_failure else 0
 
 
+def cmd_drop(args, log):
+    note = norm_text(args.note)
+    if not note:
+        log("queue: drop requires a non-empty --note")
+        return 2
+    try:
+        with queue_lock(args.queue):
+            items = load_queue(args.queue)
+            idx = _unique_item_index(items, args.pr)
+            item = dict(items[idx])
+            current = str(item.get("status") or "queued")
+            if current not in DROP_STATUSES:
+                raise QueueStateError(
+                    "drop applies only to queued, retry_later, blocked or outcome_unknown "
+                    "items; PR %s is %s" % (args.pr, current))
+            skipped_at = now_utc()
+            reconciliation = {
+                "kind": "owner_skip",
+                "source": "owner",
+                "observation": note,
+                "dropped_from": current,
+                "checked_at": skipped_at,
+            }
+            item["status"] = "skipped"
+            item["skipped_at"] = skipped_at
+            item["skip_note"] = note
+            item["skip_evidence"] = json.dumps(
+                {"source": "owner", "observation": note, "dropped_from": current},
+                sort_keys=True, separators=(",", ":"))
+            item["reconciliation_evidence"] = json.dumps(
+                reconciliation, sort_keys=True, separators=(",", ":"))
+            if item.get("attempt_state"):
+                item["attempt_state"] = "skipped"
+            item.pop("next_action", None)
+            if item.get("attempt_id") or item.get("claimed_at"):
+                _append_attempt_history(item, reconciliation)
+            items[idx] = item
+            _write_queue_unlocked(args.queue, items)
+    except (OSError, QueueStateError, ValueError) as exc:
+        log("queue: drop failed: " + str(exc))
+        return 2
+    if args.json:
+        print(json.dumps(item, indent=2, ensure_ascii=False))
+    else:
+        print("skipped: %s" % render_item_line(item))
+    return 0
+
+
 def _snapshot_claim(queue_path, pr_number, attempt_id, runner_id=None, session_ref=None):
     """Read one live claim; callers perform snapshot I/O outside the lock."""
     with queue_lock(queue_path):
@@ -4523,6 +4576,12 @@ def build_parser():
     s.add_argument("--force", action="store_true",
                    help="deprecated; cannot override attempt or terminal-state gates")
 
+    d = sub.add_parser("drop", help="mark a queued, blocked or unresolved item skipped")
+    add_common(d)
+    d.add_argument("--pr", type=int, required=True, help="PR number of the item")
+    d.add_argument("--note", required=True, help="owner reason recorded with the skip")
+    d.add_argument("--json", action="store_true")
+
     prep = sub.add_parser("prepare-snapshot",
                           help="retain selected PDF and answers for the active attempt")
     add_common(prep)
@@ -4652,6 +4711,8 @@ def main(argv=None):
             return cmd_claim(args, log)
         if args.cmd == "status":
             return cmd_status(args, log)
+        if args.cmd == "drop":
+            return cmd_drop(args, log)
         if args.cmd == "prepare-snapshot":
             return cmd_prepare_snapshot(args, log)
         if args.cmd == "verify-snapshot":

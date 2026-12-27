@@ -45,6 +45,9 @@ jobpipe rank -- --top 10         # arguments after -- go to the script
 - `jobpipe review` runs `tailor_preflight.py`. `jobpipe drain` passes its
   arguments to `queue.py` and prints the next item when there are none. Neither
   one merges or submits anything.
+- `jobpipe drop --pr N --note TEXT` marks a queued, retry_later, blocked or
+  outcome_unknown queue item as skipped with the owner note and audit entry,
+  under the queue lock and through the shadow mirror.
 
 ### Market packs
 
@@ -152,16 +155,24 @@ jobpipe requeue-due --dry-run    # blocked rows whose retry time has passed
 
 #### Mirroring writes as they happen
 
-Run `jobpipe import-legacy` once, then set `JOBPIPE_SHADOW_DB` to the database file
-for the lanes. From then on `queue.py` copies each queue and tracker change it writes
-into SQLite. Unset, which is the default, nothing changes.
+Run `jobpipe import-legacy` once, then set `shadow_db` in `config.yaml` to the
+database file for the lanes. Every `jobpipe` lane passes it to the scripts, so
+cron, systemd and shell invocations dual-write the same way. An exported
+`JOBPIPE_SHADOW_DB` overrides `shadow_db`; without either, nothing changes.
+Relative paths start from the config file.
+
+```yaml
+shadow_db: ~/.local/state/job-search-pipeline/jobpipe.sqlite3
+```
 
 ```bash
-export JOBPIPE_SHADOW_DB="$HOME/.local/state/job-search-pipeline/jobpipe.sqlite3"
 jobpipe shadow-diff                                   # do not import first
 python3 scripts/shadow_mirror.py skipped --link URL   # after adding a skip row
 python3 scripts/shadow_mirror.py reviews --pr 12      # after recording a review
 ```
+
+Direct `scripts/*.py` runs read only `JOBPIPE_SHADOW_DB`; use `jobpipe` commands
+for the lanes so they resolve `shadow_db` from the config.
 
 - `shadow-diff` imports nothing. An import before it would hide what mirroring missed.
   It also compares the `policy` table with `gates.yaml` (`--gates` for another file).

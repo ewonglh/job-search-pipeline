@@ -150,6 +150,7 @@ def _reason(member):
         return ""
     status = str(row.get("status") or "")
     text = str((row.get("blocked_notes") if status == "blocked" else None)
+               or (row.get("skip_note") if status == "skipped" else None)
                or row.get("reason") or row.get("notes") or "").strip()
     if status == "outcome_unknown":
         return ("%s: %s" % (states.OUTCOME_UNKNOWN, text)).rstrip(": ")

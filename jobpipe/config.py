@@ -1,10 +1,11 @@
 """Load config.yaml and map it onto the variables the scripts already read.
 
 ``SETTINGS`` and ``DATA_FILES`` are the whole mapping. Precedence is simple: a
-variable produced here replaces the same variable in the caller's environment.
-An optional key that is left out takes the value from the ``market`` pack, if one
-is named. Without that it produces no variable, so the script default (or an
-exported override) still applies.
+variable produced here replaces the same variable in the caller's environment,
+except ``JOBPIPE_SHADOW_DB``: an exported value overrides ``shadow_db`` in the
+config. An optional key that is left out takes the value from the ``market`` pack,
+if one is named. Without that it produces no variable, so the script default (or
+an exported override) still applies.
 
 Relative paths are resolved against the directory that holds config.yaml.
 """
@@ -40,6 +41,8 @@ SETTINGS = (
     Setting("resume_master", "fixed", None, "master/resume.tex"),
     Setting("repo_dir", "path", "JOBSEARCH_REPO", DEFAULT_REPO_DIR),
     Setting("data_dir", "path", None, DEFAULT_DATA_DIR),
+    # Optional SQLite mirror of flat-file writes; $JOBPIPE_SHADOW_DB wins.
+    Setting("shadow_db", "path", "JOBPIPE_SHADOW_DB", None),
     # Defaults to <data_dir>/gates.yaml and <data_dir>/companies.yaml.
     Setting("gates", "path", "JOBSEARCH_GATES", None),
     Setting("companies", "path", "JOBSEARCH_COMPANIES", None),
@@ -98,7 +101,7 @@ DATA_FILES = {
     "ORCA_AUTOMERGE_STATE": "automerge-state.json",
 }
 # The SQLite store, under data_dir. Lanes write to a copy only when
-# JOBPIPE_SHADOW_DB names one; none reads it.
+# shadow_db (or JOBPIPE_SHADOW_DB) names one; none reads it.
 DATABASE = "jobpipe.sqlite3"
 # Local approval keeps the files to be sent here, one directory per application.
 PACKETS = "packets"
@@ -130,6 +133,14 @@ class Config:
         out = {}
         for setting in SETTINGS:
             value = self.values[setting.key]
+            if setting.key == "shadow_db":
+                # An exported JOBPIPE_SHADOW_DB is the highest-precedence override.
+                override = os.environ.get(setting.env, "").strip()
+                if override:
+                    out[setting.env] = override
+                elif value is not None:
+                    out[setting.env] = str(value)
+                continue
             if setting.env and value is not None:
                 # Only 'boards' may be empty; the scripts reject an empty variable.
                 out[setting.env] = (",".join(value) or "none") if isinstance(value, list) \
