@@ -37,6 +37,8 @@ SHORTHAND = {"agent": "runner", "notify": "kind"}
 SETTINGS = (
     Setting("market", "market", None, None),
     Setting("approval", "choice", None, "github"),
+    # Opt-in gate for 'jobpipe automerge -- --apply'; report-only by default.
+    Setting("auto_merge", "bool", "JOBSEARCH_AUTO_MERGE", False),
     Setting("profile", "fixed", None, "data/profile.yaml"),
     Setting("resume_master", "fixed", None, "master/resume.tex"),
     Setting("repo_dir", "path", "JOBSEARCH_REPO", DEFAULT_REPO_DIR),
@@ -143,8 +145,11 @@ class Config:
                 continue
             if setting.env and value is not None:
                 # Only 'boards' may be empty; the scripts reject an empty variable.
-                out[setting.env] = (",".join(value) or "none") if isinstance(value, list) \
-                    else str(value)
+                if isinstance(value, bool):
+                    out[setting.env] = "true" if value else "false"
+                else:
+                    out[setting.env] = (",".join(value) or "none") \
+                        if isinstance(value, list) else str(value)
         for name, relative in DATA_FILES.items():
             out[name] = os.path.join(self["data_dir"], relative)
         # With local approval the tracker is an export, so it stays out of the resume repo.
@@ -162,6 +167,10 @@ def config_path(explicit=None):
 def _check(setting, value, base):
     """Return the normalised value or raise ValueError with the reason."""
     kind = setting.kind
+    if kind == "bool":
+        if not isinstance(value, bool):
+            raise ValueError("must be true or false")
+        return value
     if kind in ("count", "seconds"):
         allowed = int if kind == "count" else (int, float)
         if isinstance(value, bool) or not isinstance(value, allowed) \

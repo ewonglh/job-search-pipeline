@@ -18,6 +18,10 @@ market: sg-internships
 #   local   you run 'jobpipe approve ID'; no GitHub account is needed
 approval: github
 
+# Allow 'jobpipe automerge -- --apply' to merge PRs that pass every readiness
+# check. Off by default: automerge then reports ready PRs and writes nothing.
+auto_merge: false
+
 # Files inside your resume repo. The scripts read exactly these paths today, so
 # other values are rejected.
 profile: data/profile.yaml

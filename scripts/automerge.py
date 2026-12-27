@@ -11,12 +11,15 @@ returned by one successful ``origin/main`` fetch. A failed fetch blocks
 readiness even when a cached copy is readable. A missing queue is reported with
 the ``queue.py init`` command and is never treated as an empty queue.
 
-The script performs no GitHub writes and never enqueues. A direct owner merge
-is observed later by ``queue.py enqueue`` as the authorization event.
+The script performs no GitHub writes by default and never enqueues. A direct
+owner merge is observed later by ``queue.py enqueue`` as the authorization
+event. With ``--apply`` and ``auto_merge: true`` in config, it merges only PRs
+that passed every readiness check, pinned to the reviewed head SHA.
 
 Usage:
   python3 automerge.py            # report readiness; owner merges in GitHub
   python3 automerge.py --dry-run  # same read-only report
+  python3 automerge.py --apply    # merge ready PRs (needs auto_merge: true)
 """
 import argparse
 import datetime
@@ -53,6 +56,10 @@ AUTOMERGE_STATE = os.environ.get(
 # Terminal queue rows are historical audit records: a skipped or failed row
 # may share an application identity with the row that was submitted instead.
 TERMINAL_QUEUE_STATUSES = frozenset({"failed", "skipped"})
+# Repo history uses merge commits ("Merge pull request #..."), and queue.py
+# reads mergeCommit.oid and mergedBy.login from both strategies equivalently.
+MERGE_STRATEGY = "--merge"
+MERGE_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 def log(*a):
@@ -576,7 +583,102 @@ def evaluate_readiness(prs, reviewed, skip_prs, skip_links, merged_index,
     return results
 
 
-def write_readiness_state(results, reviewed, path=None):
+def auto_merge_enabled():
+    """``auto_merge: true`` in config, mapped to JOBSEARCH_AUTO_MERGE by jobpipe."""
+    return os.environ.get("JOBSEARCH_AUTO_MERGE", "").strip().lower() == "true"
+
+
+def _reviewed_head_sha(entry):
+    if not isinstance(entry, dict):
+        raise ValueError("review is missing")
+    sha = entry.get("review_head_sha")
+    if not isinstance(sha, str) or not MERGE_SHA_RE.fullmatch(sha):
+        raise ValueError("reviewed head SHA is missing or malformed")
+    provenance = entry.get("provenance")
+    if not isinstance(provenance, dict) or provenance.get("review_head_sha") != sha:
+        raise ValueError("reviewed head SHA differs from review provenance")
+    return sha
+
+
+def pr_merge_state(number):
+    """Read the live state, mergeability and head of one PR before merging."""
+    state = gh_json(["pr", "view", str(number), "-R", GH_REPO,
+                     "--json", "state,mergeable,headRefOid"])
+    if not isinstance(state, dict):
+        raise ValueError("PR merge state is malformed")
+    return state
+
+
+def merge_ready_pr(number, reviewed_head_sha, pr_head_sha):
+    """Merge one PR only when its live head, state and mergeability still pass."""
+    if pr_head_sha != reviewed_head_sha:
+        raise ValueError("PR head changed since readiness evaluation")
+    state = pr_merge_state(number)
+    if str(state.get("state") or "").upper() != "OPEN":
+        raise ValueError("PR state is %s, not OPEN"
+                         % (str(state.get("state") or "unknown")))
+    if str(state.get("mergeable") or "").upper() != "MERGEABLE":
+        raise ValueError("PR mergeable state is %s, not MERGEABLE"
+                         % (str(state.get("mergeable") or "unknown")))
+    current = state.get("headRefOid")
+    if current != reviewed_head_sha:
+        raise ValueError("PR head changed since review (reviewed %s, current %s)"
+                         % (reviewed_head_sha, current))
+    proc = run(["gh", "pr", "merge", str(number), "-R", GH_REPO,
+                MERGE_STRATEGY, "--match-head-commit", reviewed_head_sha],
+               timeout=120)
+    if proc.returncode != 0:
+        detail = ((proc.stderr or "").strip() or (proc.stdout or "").strip()
+                  or "gh pr merge failed")
+        raise RuntimeError(detail)
+
+
+def merge_ready_prs(results, reviewed, prs):
+    """Merge ready rows one at a time, continuing past individual failures."""
+    by_number, duplicates = {}, set()
+    for pr in prs:
+        try:
+            number = int(pr.get("number"))
+        except (TypeError, ValueError):
+            continue
+        if number < 1:
+            continue
+        if number in by_number:
+            duplicates.add(number)
+        else:
+            by_number[number] = pr
+    merged, errors = [], []
+    for row in results:
+        if not row.get("ready"):
+            continue
+        number = row.get("number")
+        try:
+            if number is None:
+                raise ValueError("PR number is missing")
+            if number in duplicates:
+                raise ValueError("open PR list has an ambiguous PR identity")
+            sha = _reviewed_head_sha(reviewed.get(str(number)))
+            pr = by_number.get(number)
+            if pr is None:
+                raise ValueError("PR is no longer in the open app/* list")
+            expected = pr.get("headRefOid")
+            if not isinstance(expected, str) or not MERGE_SHA_RE.fullmatch(expected):
+                raise ValueError("PR head SHA is missing or malformed")
+            merge_ready_pr(number, sha, expected)
+        except Exception as exc:
+            message = str(exc) or exc.__class__.__name__
+            log("automerge: merge failed for #%s: %s"
+                % (number if number is not None else "?", message))
+            errors.append({"number": number,
+                           "title": str(row.get("title") or "")[:160],
+                           "error": message})
+        else:
+            merged.append(number)
+    return merged, errors
+
+
+def write_readiness_state(results, reviewed, path=None, merged=None,
+                          merge_errors=None):
     """Persist the latest readiness rows for pipeline-health to inspect.
 
     The automerge unit exits 0 by design even when every approved PR is
@@ -608,6 +710,8 @@ def write_readiness_state(results, reviewed, path=None):
         "open_prs": len(results),
         "ready": ready,
         "blocked": blocked,
+        "merged": list(merged or []),
+        "merge_errors": list(merge_errors or []),
     }
     directory = os.path.dirname(os.path.abspath(target))
     os.makedirs(directory, exist_ok=True)
@@ -631,9 +735,17 @@ def write_readiness_state(results, reviewed, path=None):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dry-run", action="store_true",
-                    help="report readiness without changing GitHub or local state")
-    ap.parse_args(argv)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true",
+                      help="report readiness without changing GitHub or local state")
+    mode.add_argument("--apply", action="store_true",
+                      help="merge ready PRs after rechecking their live head; "
+                           "requires auto_merge: true in config")
+    args = ap.parse_args(argv)
+    if args.apply and not auto_merge_enabled():
+        log("automerge: --apply requires auto_merge: true in config "
+            "(JOBSEARCH_AUTO_MERGE=true); refusing to merge")
+        return 2
     try:
         max_age_days = configured_max_age_days()
         run_date = datetime.date.today()
@@ -651,22 +763,35 @@ def main(argv=None):
 
     results = evaluate_readiness(prs, reviewed, skip_prs, skip_links, merged_index,
                                  preflight=command_preflight)
+    merged, merge_errors = [], []
+    if args.apply:
+        merged, merge_errors = merge_ready_prs(results, reviewed, prs)
     try:
-        write_readiness_state(results, reviewed)
+        write_readiness_state(results, reviewed, merged=merged,
+                              merge_errors=merge_errors)
     except Exception as exc:
         log("automerge: could not write readiness state: " + str(exc))
     if not results:
         print("automerge: no open app/* PRs")
         return 0
+    errors = {error["number"]: error["error"] for error in merge_errors}
     for row in results:
         if row["ready"]:
-            print("ready-for-owner-merge #{} {}".format(
-                row["number"], row["title"][:70]))
+            if args.apply:
+                number = row["number"]
+                if number in errors:
+                    print("merge-failed #{} {}: {}".format(
+                        number, row["title"][:70], errors[number]))
+                else:
+                    print("merged #{} {}".format(number, row["title"][:70]))
+            else:
+                print("ready-for-owner-merge #{} {}".format(
+                    row["number"], row["title"][:70]))
         else:
             print("blocked #{} {}: {}".format(
                 row["number"] if row["number"] is not None else "?",
                 row["title"][:70], row["reason"]))
-    return 0
+    return 1 if merge_errors else 0
 
 
 if __name__ == "__main__":

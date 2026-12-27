@@ -183,6 +183,7 @@ jobpipe tailor -- --list            # read-only list of candidate postings
 jobpipe tailor                       # fetch JDs and emit work items for tailoring
 jobpipe review -- --help            # show tailor_preflight.py arguments
 jobpipe automerge                   # report PRs that review evidence marks ready
+jobpipe automerge -- --apply        # merge them (only with auto_merge: true)
 ```
 
 Tailoring, review and form filling use the schemas in `skills/` when an agent

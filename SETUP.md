@@ -45,6 +45,11 @@ jobpipe rank -- --top 10         # arguments after -- go to the script
 - `jobpipe review` runs `tailor_preflight.py`. `jobpipe drain` passes its
   arguments to `queue.py` and prints the next item when there are none. Neither
   one merges or submits anything.
+- `jobpipe automerge` reports PRs that passed every readiness check. Passing
+  `-- --apply` merges them, but only when `auto_merge: true` is set in
+  `config.yaml` (default `false`); otherwise it refuses before any GitHub
+  write. The script rechecks the live PR state and head, then merges with
+  `--merge --match-head-commit <reviewed sha>`.
 - `jobpipe drop --pr N --note TEXT` marks a queued, retry_later, blocked or
   outcome_unknown queue item as skipped with the owner note and audit entry,
   under the queue lock and through the shadow mirror.
@@ -573,10 +578,19 @@ bypass duplicate protection. Legacy cursor state is quarantined as above.
 
 ### What still does not automate
 
-The merge. OpenClaw opens the PR, you read the diff in GitHub, and you merge it.
-`automerge.py` can report that a structured review covers the current PR head
-and provenance, but a model verdict cannot merge or enqueue it. Your GitHub
-merge remains the enqueue gate; narrative approval stays owner-only at drain.
+By default, the merge. OpenClaw opens the PR, you read the diff in GitHub, and
+you merge it. `automerge.py` reports that a structured review covers the current
+PR head and provenance, but a model verdict cannot enqueue it. Your GitHub merge
+remains the enqueue gate; narrative approval stays owner-only at drain.
+
+Opt-in `automerge.py --apply` (or `jobpipe automerge -- --apply` with
+`auto_merge: true` in `config.yaml`) may perform that merge. It merges only PRs
+whose row is ready, after rechecking live `headRefOid`, `OPEN` state and
+`MERGEABLE` status, and pins the merge to the reviewed SHA with
+`--match-head-commit`. Merge failures are recorded in `automerge-state.json`
+under `merge_errors`, successful PR numbers under `merged`, and the run exits
+non-zero. Direct script runs require `JOBSEARCH_AUTO_MERGE=true`; missing or
+false keeps report-only behavior.
 
 ---
 
