@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -516,7 +517,10 @@ class CommandTests(LegacyCase):
 
     def main(self, *argv):
         out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        env = {key: value for key, value in os.environ.items()
+               if key != "JOBPIPE_SHADOW_DB"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = cli.main([argv[0], "--config", str(self.config)] + list(argv[1:]))
         return code, out.getvalue(), err.getvalue()
 

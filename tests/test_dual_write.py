@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -147,11 +148,17 @@ class Sandbox:
         out = self.run("list", "--json", shadow=None).stdout
         return {row["pr_number"]: row for row in json.loads(out)}
 
-    def diff(self, *args):
+    def cli(self, *args):
+        """Run jobpipe in-process with the ambient shadow override isolated."""
+        env = {key: value for key, value in os.environ.items()
+               if key != "JOBPIPE_SHADOW_DB"}
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            code = cli.main(["shadow-diff", "--config", str(self.config)] + list(args))
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
+            code = cli.main(list(args))
         return code, out.getvalue()
+
+    def diff(self, *args):
+        return self.cli("shadow-diff", "--config", str(self.config), *args)
 
     def app(self, number):
         with contextlib.closing(db.connect_readonly(self.database)) as conn:
@@ -325,8 +332,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.mismatches(), [("missing", 98, None, "queued", None)])
         # Mirrored moves are copies, so an import may also correct a wrong state.
         self.sql("UPDATE applications SET state = 'claimed' WHERE pr_number = 4")
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.main(["import-legacy", "--config", str(self.box.config)]), 0)
+        self.assertEqual(self.box.cli("import-legacy", "--config", str(self.box.config))[0], 0)
         self.assertEqual(self.mismatches(), [])
         done = self.box.run("claim", "--next", *RUNNER)
         self.assertEqual((done.returncode, self.mismatches()), (0, []), done.stderr)
