@@ -108,6 +108,21 @@ class ConfigTests(unittest.TestCase):
         for name in ("JOBSEARCH_TIMEZONE", "JOBSEARCH_LOCATION_RE", "NRIC_FILL_CDP_HTTP"):
             self.assertNotIn(name, env)
 
+    def test_shadow_db_from_config_and_environment_override(self):
+        config = self.load(data_dir="/data", shadow_db="mirror/jobpipe.sqlite3")
+        clean = {k: v for k, v in os.environ.items() if k != "JOBPIPE_SHADOW_DB"}
+        with mock.patch.dict(os.environ, clean, clear=True):
+            self.assertEqual(config.env()["JOBPIPE_SHADOW_DB"],
+                             "/srv/example/mirror/jobpipe.sqlite3")
+        with mock.patch.dict(os.environ, clean, clear=True):
+            self.assertNotIn("JOBPIPE_SHADOW_DB", self.load(data_dir="/data").env())
+        with mock.patch.dict(os.environ, {"JOBPIPE_SHADOW_DB": "  "}):
+            self.assertEqual(config.env()["JOBPIPE_SHADOW_DB"],
+                             "/srv/example/mirror/jobpipe.sqlite3")
+        with mock.patch.dict(os.environ,
+                             {"JOBPIPE_SHADOW_DB": " /tmp/override.sqlite3 "}):
+            self.assertEqual(config.env()["JOBPIPE_SHADOW_DB"], "/tmp/override.sqlite3")
+
     def test_mapping_covers_every_variable_the_scripts_read(self):
         read = set()
         for path in (ROOT / "scripts").glob("*.py"):
@@ -400,6 +415,17 @@ class LaneTests(Sandbox):
         # Only the first -- belongs to jobpipe.
         self.assertEqual(self.dispatch("rank", *config, "--", "a", "--", "b")[0],
                          ["rank.py", "a", "--", "b"])
+
+    def test_shadow_db_setting_reaches_lane_environment(self):
+        self.ready("shadow_db: mirror/jobpipe.sqlite3\n")
+        clean = {k: v for k, v in os.environ.items() if k != "JOBPIPE_SHADOW_DB"}
+        with mock.patch.dict(os.environ, clean, clear=True):
+            _, env = self.dispatch("enqueue", "--config", str(self.config))
+        self.assertEqual(env["JOBPIPE_SHADOW_DB"],
+                         str(self.root / "mirror" / "jobpipe.sqlite3"))
+        with mock.patch.dict(os.environ, {"JOBPIPE_SHADOW_DB": "/override.sqlite3"}):
+            _, env = self.dispatch("drain", "--config", str(self.config))
+        self.assertEqual(env["JOBPIPE_SHADOW_DB"], "/override.sqlite3")
 
     def test_config_from_environment(self):
         self.ready()

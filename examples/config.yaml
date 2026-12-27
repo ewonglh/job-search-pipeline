@@ -34,6 +34,10 @@ repo_dir: ~/.local/share/job-search-pipeline/resume
 # Queue, work items, snapshots and caches. Keep it outside any Git checkout.
 data_dir: ~/.local/state/job-search-pipeline
 
+# Optional SQLite mirror that queue writes are dual-written into. Relative paths
+# start from this file. An exported JOBPIPE_SHADOW_DB overrides this value.
+# shadow_db: ~/.local/state/job-search-pipeline/jobpipe.sqlite3
+
 # Employer holds and optional career pages. Default: inside data_dir.
 # gates: ~/.local/state/job-search-pipeline/gates.yaml
 # companies: ~/.local/state/job-search-pipeline/companies.yaml

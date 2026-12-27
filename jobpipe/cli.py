@@ -168,8 +168,11 @@ def _legacy_paths(config):
 
 
 def _database(args, config):
-    return (os.path.abspath(os.path.expanduser(args.db)) if args.db
-            else os.path.join(config["data_dir"], cfg.DATABASE))
+    if args.db:
+        return os.path.abspath(os.path.expanduser(args.db))
+    if config["shadow_db"] and not config.local:
+        return config["shadow_db"]
+    return os.path.join(config["data_dir"], cfg.DATABASE)
 
 
 def _gates(args, config):
@@ -292,6 +295,17 @@ def _notify(config, title, body=""):
         notify.get(config).send(title, body)
     except AdapterError as exc:
         print("jobpipe: warning: notification not sent: %s" % exc, file=sys.stderr)
+
+
+def cmd_drop(args):
+    config = cfg.load(args.config)
+    if config.local:
+        raise AdapterError("'jobpipe drop' works on the pull-request queue; with "
+                           "'approval: local' the SQLite record decides")
+    script_args = ["drop", "--pr", str(args.pr), "--note", args.note]
+    if args.json:
+        script_args.append("--json")
+    return subprocess.run(_command("queue.py", script_args), env=_environ(config)).returncode
 
 
 def cmd_seed(args):
@@ -509,7 +523,14 @@ def build_parser():
     add("doctor", "check the setup; exits 1 when a required check fails").set_defaults(
         run=cmd_doctor)
     add("status", "count queue and state entries").set_defaults(run=cmd_status)
-    database = "SQLite file (default: <data_dir>/%s)" % cfg.DATABASE
+    command = add("drop", "mark a queued, blocked or unresolved queue item skipped")
+    command.add_argument("--pr", type=int, required=True, help="PR number of the item")
+    command.add_argument("--note", required=True, metavar="TEXT",
+                         help="owner reason recorded with the skip")
+    command.add_argument("--json", action="store_true", help="print the updated item as JSON")
+    command.set_defaults(run=cmd_drop)
+    database = "SQLite file (default: shadow_db in the config, then <data_dir>/%s)" % (
+        cfg.DATABASE)
     command = add("import-legacy", "copy the queue, skip list, reviews, tracker, work items "
                                    "and employer gates into SQLite; changes no flat file")
     command.add_argument("--db", metavar="PATH", help=database)
