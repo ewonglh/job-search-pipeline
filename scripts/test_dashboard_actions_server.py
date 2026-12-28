@@ -390,6 +390,135 @@ class ActionServerCase(unittest.TestCase):
         self.assertTrue(any(entry["error_code"] == "csrf_failed"
                             for entry in entries))
 
+    def test_host_origin_allowlist_rejects_spoofed_host_and_malformed_ports(self):
+        self.start_server(actions_enabled=True)
+        token, cookie = self.csrf()
+        path = "/jobs/api/v1/applications/1/drop"
+        before = self.queue_rows()
+        status, _headers, data = self.post(
+            path, {"note": "spoofed host"}, key="spoof-host",
+            token=token, cookie=cookie,
+            headers={"Host": "evil.example",
+                     "Origin": "https://evil.example"})
+        self.assertEqual(status, 403, data)
+        self.assertEqual(json.loads(data)["code"], "forbidden_origin")
+        self.assertEqual(self.queue_rows(), before)
+        self.assertFalse((self.data / "actions.jsonl").exists())
+
+        for host, origin in (
+                ("127.0.0.1:notaport", "http://127.0.0.1:notaport"),
+                ("127.0.0.1:8765", "http://127.0.0.1:99999"),
+                ("127.0.0.1:8765", "http://127.0.0.1:"),
+                ("[::1]:bad", "http://[::1]:bad")):
+            with self.subTest(host=host, origin=origin):
+                status, _headers, data = self.post(
+                    path, {"note": "bad port"}, key="bad-port",
+                    token=token, cookie=cookie,
+                    headers={"Host": host, "Origin": origin})
+                self.assertEqual(status, 403, data)
+                self.assertEqual(json.loads(data)["code"], "forbidden_origin")
+        self.assertEqual(self.queue_rows(), before)
+        self.assertFalse((self.data / "actions.jsonl").exists())
+
+        self.config.write_text(
+            self.config.read_text()
+            + "dashboard:\n  allowed_hosts: [dash.example]\n"
+            + "  allowed_origins: [https://dash.example]\n")
+        status, _headers, data = self.post(
+            path, {}, key="configured-origin",
+            token=token, cookie=cookie,
+            headers={"Host": "dash.example",
+                     "Origin": "https://dash.example"})
+        self.assertEqual(status, 400, data)
+        self.assertEqual(json.loads(data)["code"], "validation_failed")
+
+    def test_idempotency_body_conflict_and_invalid_body_retry(self):
+        self.start_server(actions_enabled=True)
+        token, cookie = self.csrf()
+        path = "/jobs/api/v1/applications/1/drop"
+        status, _headers, data = self.post(
+            path, {"note": ""}, key="invalid-retry",
+            token=token, cookie=cookie)
+        self.assertEqual(status, 400, data)
+        self.assertEqual(json.loads(data)["code"], "validation_failed")
+        self.assertEqual(self.queue_rows()[1]["status"], "blocked")
+
+        status, _headers, first = self.post(
+            path, {"note": "valid after invalid"}, key="invalid-retry",
+            token=token, cookie=cookie)
+        self.assertEqual(status, 200, first)
+        self.assertEqual(self.queue_rows()[1]["status"], "skipped")
+
+        status, _headers, data = self.post(
+            path, {"note": "different body"}, key="invalid-retry",
+            token=token, cookie=cookie)
+        self.assertEqual(status, 409, data)
+        self.assertEqual(json.loads(data)["code"], "idempotency_conflict")
+        self.assertEqual(self.queue_rows()[1]["status"], "skipped")
+        self.assertEqual(self.queue_rows()[1]["skip_note"],
+                         "valid after invalid")
+
+        status, headers, replay = self.post(
+            path, {"note": "valid after invalid"}, key="invalid-retry",
+            token=token, cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(replay, first)
+        self.assertEqual(headers.get("idempotency-replayed"), "true")
+
+        invalid_body_path = "/jobs/api/v1/applications/3/retry"
+        status, _headers, data = self.post(
+            invalid_body_path, {"extra": "not allowed"}, key="retry-key",
+            token=token, cookie=cookie)
+        self.assertEqual(status, 400, data)
+        status, _headers, data = self.post(
+            invalid_body_path, {"note": "retry now"}, key="retry-key",
+            token=token, cookie=cookie)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(self.queue_rows()[3]["status"], "queued")
+
+    def test_csrf_cookie_secure_flag_behind_https_proxy(self):
+        self.start_server(actions_enabled=True)
+        status, headers, body = self.raw_request(
+            "GET", "/jobs/api/v1/csrf",
+            headers={"X-Forwarded-Proto": "https"})
+        self.assertEqual(status, 200, body)
+        set_cookie = headers.get("set-cookie", "")
+        self.assertIn("Secure", [part.strip() for part in set_cookie.split(";")])
+        status, headers, body = self.raw_request(
+            "GET", "/jobs/api/v1/meta",
+            headers={"X-Forwarded-Proto": "https"})
+        self.assertEqual(status, 200, body)
+        self.assertIn("Secure", [part.strip() for part in headers.get("set-cookie", "").split(";")])
+        status, headers, body = self.raw_request("GET", "/jobs/api/v1/csrf")
+        self.assertEqual(status, 200, body)
+        self.assertNotIn("Secure", [part.strip() for part in headers.get("set-cookie", "").split(";")])
+
+    def test_bad_unauthenticated_requests_do_not_exhaust_rate_limit(self):
+        self.start_server(actions_enabled=True)
+        token, cookie = self.csrf()
+        path = "/jobs/api/v1/applications/1/drop"
+        with mock.patch.object(
+                server_module.dashboard_actions, "MUTATION_RATE_LIMIT", 2):
+            for index in range(5):
+                status, _headers, data = self.post(
+                    path, {"note": "bad csrf"}, key="bad-%d" % index,
+                    token="wrong", cookie=cookie)
+                self.assertEqual(status, 403, data)
+            status, _headers, data = self.post(
+                path, {"note": ""}, key="count-1",
+                token=token, cookie=cookie)
+            self.assertEqual(status, 400, data)
+            status, _headers, data = self.post(
+                path, {"note": ""}, key="count-2",
+                token=token, cookie=cookie)
+            self.assertEqual(status, 400, data)
+            status, _headers, data = self.post(
+                path, {"note": ""}, key="count-3",
+                token=token, cookie=cookie)
+            self.assertEqual(status, 429, data)
+            self.assertEqual(json.loads(data)["code"], "rate_limited")
+
+
     def test_drop_retry_reconcile_end_to_end_idempotency_and_conflicts(self):
         self.start_server(actions_enabled=True)
         token, cookie = self.csrf()

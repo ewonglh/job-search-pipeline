@@ -83,3 +83,10 @@ notify:
 # email:
 #   address: someone@example.com
 #   folders: [INBOX, Archive]
+
+# Extra Host and Origin allowlist entries for the opt-in dashboard action API.
+# Loopback hosts (127.0.0.1, localhost, [::1]) are always allowed. Add your
+# Tailscale hostname here only when the dashboard is served through a proxy.
+# dashboard:
+#   allowed_hosts: [dashboard.example.com]
+#   allowed_origins: [https://dashboard.example.com]

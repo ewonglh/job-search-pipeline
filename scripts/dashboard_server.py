@@ -6,6 +6,7 @@ import json
 import mimetypes
 import re
 import secrets
+import ssl
 import sys
 import threading
 import time
@@ -283,7 +284,7 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         self.action_locks_guard = threading.Lock()
         self.idempotency = {}
         self.idempotency_lock = threading.Lock()
-        self.mutation_attempts = []
+        self.mutation_attempts = {}
         self.mutation_rate_lock = threading.Lock()
         self.view_cache = {}
         self.view_cache_generation = None
@@ -304,15 +305,24 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         with self.action_locks_guard:
             self.action_locks.pop(key, None)
 
-    def allow_mutation(self):
+    def allow_mutation(self, client_key="local"):
         now = time.monotonic()
+        cutoff = now - dashboard_actions.MUTATION_RATE_WINDOW_SECONDS
         with self.mutation_rate_lock:
-            cutoff = now - dashboard_actions.MUTATION_RATE_WINDOW_SECONDS
-            self.mutation_attempts = [
-                stamp for stamp in self.mutation_attempts if stamp > cutoff]
-            if len(self.mutation_attempts) >= dashboard_actions.MUTATION_RATE_LIMIT:
+            if len(self.mutation_attempts) > 256:
+                expired = [
+                    key for key, stamps in self.mutation_attempts.items()
+                    if not any(stamp > cutoff for stamp in stamps)]
+                for key in expired:
+                    self.mutation_attempts.pop(key, None)
+            attempts = [
+                stamp for stamp in self.mutation_attempts.get(client_key, [])
+                if stamp > cutoff]
+            if len(attempts) >= dashboard_actions.MUTATION_RATE_LIMIT:
+                self.mutation_attempts[client_key] = attempts
                 return False
-            self.mutation_attempts.append(now)
+            attempts.append(now)
+            self.mutation_attempts[client_key] = attempts
             return True
 
 
@@ -466,6 +476,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _send_view_json(self, status, value):
         self._send_json(status, _plain_view_value(value))
 
+    def _is_https_request(self):
+        for value in self.headers.get_all("X-Forwarded-Proto") or []:
+            if value.split(",", 1)[0].strip().lower() == "https":
+                return True
+        return isinstance(getattr(self, "connection", None), ssl.SSLSocket)
+
+    def _csrf_cookie(self):
+        parts = [
+            "%s=%s" % (dashboard_actions.CSRF_COOKIE_NAME,
+                       self.server.csrf_token),
+            "Path=/jobs/", "HttpOnly", "SameSite=Strict", "Max-Age=43200",
+        ]
+        if self._is_https_request():
+            parts.append("Secure")
+        return "; ".join(parts)
+
     def _handle_csrf_get(self):
         if not self.server.actions_enabled:
             self._send_json(404, {
@@ -473,8 +499,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "message": "actions are not enabled"})
             return
         token = self.server.csrf_token
-        cookie = "%s=%s; Path=/jobs/; HttpOnly; SameSite=Strict; Max-Age=43200" % (
-            dashboard_actions.CSRF_COOKIE_NAME, token)
+        cookie = self._csrf_cookie()
         self._send_json(200, {
             "csrf_token": token,
             "cookie_name": dashboard_actions.CSRF_COOKIE_NAME,
@@ -501,12 +526,27 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "note": note,
         })
 
-    def _store_idempotency(self, key, status, body):
+    def _store_idempotency(self, key, body_hash, status, body):
         with self.server.idempotency_lock:
-            self.server.idempotency[key] = (status, body)
+            self.server.idempotency[key] = {
+                "body_hash": body_hash, "status": status, "body": body}
             while len(self.server.idempotency) > 512:
                 self.server.idempotency.pop(
                     next(iter(self.server.idempotency)))
+
+    def _replay_idempotent(self, cache_key, body_hash):
+        with self.server.idempotency_lock:
+            cached = self.server.idempotency.get(cache_key)
+        if cached is None:
+            return False
+        if cached.get("body_hash") != body_hash:
+            raise dashboard_actions.ActionError(
+                409, "idempotency_conflict",
+                "Idempotency-Key was already used with a different request body")
+        self._write_response(
+            cached["status"], "application/json; charset=utf-8", cached["body"],
+            headers=(("Idempotency-Replayed", "true"),))
+        return True
 
     def _audit_activity_item(self, entry):
         timestamp = entry.get("timestamp") or ""
@@ -937,8 +977,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 value = dashboard_v1.build_meta_view(
                     snapshot, actions_enabled=True, capabilities=capabilities,
                     csrf_token=token, config=config)
-                cookie = "%s=%s; Path=/jobs/; HttpOnly; SameSite=Strict; Max-Age=43200" % (
-                    dashboard_actions.CSRF_COOKIE_NAME, token)
+                cookie = self._csrf_cookie()
                 body = dashboard._safe_json_response(
                     _plain_view_value(value)).encode("utf-8")
                 self._write_response(
@@ -1073,12 +1112,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         lock_key = None
         acquired = False
         try:
-            if not self.server.allow_mutation():
+            config = dashboard_actions.load_config(self.server.config_path)
+            dashboard_actions.validate_origin(self.headers, config=config)
+            dashboard_actions.validate_csrf(self.headers, self.server.csrf_token)
+            client_key = (self.client_address[0]
+                          if self.client_address else "local")
+            if not self.server.allow_mutation(client_key):
                 raise dashboard_actions.ActionError(
                     429, "rate_limited",
                     "too many action attempts; try again shortly")
-            dashboard_actions.validate_origin(self.headers)
-            dashboard_actions.validate_csrf(self.headers, self.server.csrf_token)
             content_types = self.headers.get_all("Content-Type") or []
             if (len(content_types) != 1
                     or content_types[0].split(";", 1)[0].strip().lower()
@@ -1113,16 +1155,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raise dashboard_actions.ActionError(
                     400, "validation_failed", "invalid JSON body") from None
             idem_key = dashboard_actions.idempotency_key(self.headers)
-            cache_key = (normalized_path, idem_key)
-            with self.server.idempotency_lock:
-                cached = self.server.idempotency.get(cache_key)
-            if cached is not None:
-                status, body = cached
-                self._write_response(
-                    status, "application/json; charset=utf-8", body,
-                    headers=(("Idempotency-Replayed", "true"),))
-                return
             params = dashboard_actions.validate_payload(action, payload, pr=pr)
+            body_hash = dashboard_actions.canonical_body_hash(payload)
+            cache_key = (normalized_path, idem_key)
+            if self._replay_idempotent(cache_key, body_hash):
+                return
             if action in ("hold", "unhold"):
                 audit_target = params["company"]
                 lock_key = "company:" + " ".join(
@@ -1132,7 +1169,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 lock_key = "pipeline:run"
             else:
                 lock_key = "application:%d" % pr
-            config = dashboard_actions.load_config(self.server.config_path)
             if config is None:
                 raise dashboard_actions.ActionError(
                     503, "config_unavailable",
@@ -1142,19 +1178,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     409, "busy",
                     "another action is already running for this target")
             acquired = True
-            with self.server.idempotency_lock:
-                cached = self.server.idempotency.get(cache_key)
-            if cached is not None:
-                status, body = cached
-                self._write_response(
-                    status, "application/json; charset=utf-8", body,
-                    headers=(("Idempotency-Replayed", "true"),))
+            if self._replay_idempotent(cache_key, body_hash):
                 return
             try:
                 result = dashboard_actions.execute(action, params, config)
             except dashboard_actions.ActionError as exc:
                 body = self._action_error_body(exc)
-                self._store_idempotency(cache_key, exc.status, body)
                 self._record_audit(
                     action, audit_target, idem_key, False, exc.code,
                     exc.message, config)
@@ -1164,16 +1193,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             result_ok = bool(result.get("ok", True))
             body = dashboard._safe_json_response(
                 _plain_view_value(result)).encode("utf-8")
-            self._store_idempotency(cache_key, 200, body)
+            self._store_idempotency(cache_key, body_hash, 200, body)
             note = params.get("note") or params.get("reason")
             self._record_audit(
                 action, audit_target, idem_key, result_ok,
                 None if result_ok else "action_failed", note, config)
             self._write_response(200, "application/json; charset=utf-8", body)
         except dashboard_actions.ActionError as exc:
-            self._record_audit(
-                action, audit_target, idem_key, False, exc.code,
-                exc.message, config)
+            if exc.code != "forbidden_origin":
+                self._record_audit(
+                    action, audit_target, idem_key, False, exc.code,
+                    exc.message, config)
             self._write_response(
                 exc.status, "application/json; charset=utf-8",
                 self._action_error_body(exc))

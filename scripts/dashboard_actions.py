@@ -4,6 +4,8 @@ The HTTP layer only validates shape, CSRF, origin, idempotency and locking.
 Every state change goes through ``jobpipe.control`` functions, which own the
 queue locks, gates.yaml lock and shadow-policy sync.
 """
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -27,6 +29,7 @@ CSRF_COOKIE_NAME = "jobpipe_csrf"
 CSRF_HEADER_NAME = "X-CSRF-Token"
 MUTATION_RATE_LIMIT = 60
 MUTATION_RATE_WINDOW_SECONDS = 60
+DEFAULT_ALLOWED_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 _AUDIT_LOCK = threading.Lock()
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
@@ -78,6 +81,32 @@ def _one_header(headers, name):
 
 def utc_timestamp():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def canonical_body_hash(payload):
+    """Stable SHA-256 of a validated JSON object for idempotency binding."""
+    blob = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def _config_list(config, key):
+    if config is None:
+        return []
+    values = getattr(config, "values", None)
+    if isinstance(values, dict):
+        value = values.get(key)
+    elif isinstance(config, dict):
+        value = config.get(key)
+    else:
+        try:
+            value = config[key]
+        except Exception:
+            value = None
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [item.strip() for item in value
+            if isinstance(item, str) and item.strip()]
 
 
 def load_config(explicit=None):
@@ -196,35 +225,126 @@ def read_audit(data_dir, limit=25):
     return entries
 
 
-def validate_origin(headers):
-    """Reject cross-origin mutations; allow same-origin or header-less clients."""
+def _reject_origin(message="request origin is not allowed"):
+    raise ActionError(403, "forbidden_origin", message)
+
+
+def _parse_host_token(value, message="invalid request host"):
+    """Parse Host or an allowed host entry, raising 403 instead of ValueError."""
+    if not isinstance(value, str) or len(value) > 255:
+        _reject_origin(message)
+    text = value.strip()
+    if (not text or text.endswith(":")
+            or any(char in text for char in "/?#@\\ \t\r\n,;%\"'()<>")):
+        _reject_origin(message)
+    candidate = text
+    if not candidate.startswith("[") and candidate.count(":") > 1:
+        candidate = "[" + candidate + "]"
+    try:
+        parsed = urlsplit("//" + candidate)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        _reject_origin(message)
+    if (not hostname or parsed.username is not None
+            or parsed.password is not None or parsed.path not in ("", "/")
+            or parsed.query or parsed.fragment):
+        _reject_origin(message)
+    if port is not None and not 1 <= port <= 65535:
+        _reject_origin(message)
+    return hostname.casefold().rstrip("."), port
+
+
+def _parse_origin_token(value):
+    if not isinstance(value, str) or len(value) > 512:
+        _reject_origin("invalid request origin")
+    text = value.strip()
+    if (not text or text.lower() == "null" or text.endswith(":")
+            or any(ord(char) < 32 or ord(char) == 127 for char in text)):
+        _reject_origin("invalid request origin")
+    try:
+        parsed = urlsplit(text)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        _reject_origin("invalid request origin")
+    scheme = parsed.scheme.lower()
+    if (scheme not in ("http", "https") or not hostname
+            or parsed.username is not None or parsed.password is not None
+            or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+        _reject_origin("invalid request origin")
+    if port is not None and not 1 <= port <= 65535:
+        _reject_origin("invalid request origin")
+    host = hostname.casefold().rstrip(".")
+    effective = port if port is not None else (443 if scheme == "https" else 80)
+    return scheme, host, effective
+
+
+def _allowed_host_entries(config=None, extra=None, include_defaults=True):
+    entries = []
+    values = list(DEFAULT_ALLOWED_HOSTS) if include_defaults else []
+    configured = _config_list(config, "dashboard.allowed_hosts")
+    if extra is not None:
+        configured = list(configured) + list(extra)
+    for value in values + configured:
+        try:
+            entries.append(_parse_host_token(value, "invalid allowed host"))
+        except ActionError:
+            continue
+    return entries
+
+
+def _allowed_origin_entries(config=None, extra=None):
+    entries = []
+    configured = _config_list(config, "dashboard.allowed_origins")
+    if extra is not None:
+        configured = list(configured) + list(extra)
+    for value in configured:
+        try:
+            entries.append(_parse_origin_token(value))
+        except ActionError:
+            continue
+    return entries
+
+
+def _host_allowed(hostname, port, entries):
+    for allowed_host, allowed_port in entries:
+        if allowed_host == hostname and (
+                allowed_port is None or allowed_port == port):
+            return True
+    return False
+
+
+def validate_origin(headers, allowed_hosts=None, allowed_origins=None,
+                    config=None):
+    """Enforce a Host and Origin allowlist; reject cross-origin mutations."""
     fetch_site = _one_header(headers, "Sec-Fetch-Site")
     if fetch_site is not None:
         if fetch_site.strip().lower() not in ("same-origin", "none"):
-            raise ActionError(
-                403, "forbidden_origin", "cross-site action requests are refused")
-    origin = _one_header(headers, "Origin")
-    if origin is None:
-        return
-    value = origin.strip()
-    if not value or value.lower() == "null":
-        raise ActionError(403, "forbidden_origin", "invalid request origin")
-    parsed = urlsplit(value)
-    if (parsed.scheme not in ("http", "https") or not parsed.hostname
-            or parsed.username is not None or parsed.password is not None
-            or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
-        raise ActionError(403, "forbidden_origin", "invalid request origin")
+            _reject_origin("cross-site action requests are refused")
     host_header = _one_header(headers, "Host")
     if not host_header:
-        raise ActionError(403, "forbidden_origin", "request origin has no host")
-    host = urlsplit("//" + host_header.strip())
-    if not host.hostname or host.hostname.casefold() != parsed.hostname.casefold():
-        raise ActionError(403, "forbidden_origin", "cross-origin action requests are refused")
-    if host.port is not None:
-        origin_port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        if origin_port != host.port:
-            raise ActionError(
-                403, "forbidden_origin", "cross-origin action requests are refused")
+        _reject_origin("request has no Host header")
+    host_host, host_port = _parse_host_token(host_header)
+    host_entries = _allowed_host_entries(config, allowed_hosts)
+    if not _host_allowed(host_host, host_port, host_entries):
+        _reject_origin("request Host is not allowlisted")
+    origin = _one_header(headers, "Origin")
+    if origin is None:
+        return True
+    scheme, origin_host, origin_port = _parse_origin_token(origin)
+    origin_entries = _allowed_origin_entries(config, allowed_origins)
+    if (scheme, origin_host, origin_port) in origin_entries:
+        return True
+    same_host = origin_host == host_host
+    if host_port is not None:
+        port_matches = origin_port == host_port
+    else:
+        port_matches = origin_port == (443 if scheme == "https" else 80)
+    if not (same_host and port_matches and _host_allowed(
+            origin_host, origin_port, host_entries)):
+        _reject_origin("cross-origin action requests are refused")
+    return True
 
 
 def validate_csrf(headers, expected_token):
@@ -240,7 +360,10 @@ def validate_csrf(headers, expected_token):
                 break
     if not header or not token or not expected_token:
         raise ActionError(403, "csrf_failed", "missing action CSRF token")
-    if not (header == token == expected_token):
+    expected = expected_token.encode("utf-8")
+    header_ok = hmac.compare_digest(header.encode("utf-8"), expected)
+    cookie_ok = hmac.compare_digest(token.encode("utf-8"), expected)
+    if not (header_ok and cookie_ok):
         raise ActionError(403, "csrf_failed", "action CSRF token does not match")
     return True
 

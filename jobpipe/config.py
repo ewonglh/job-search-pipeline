@@ -75,6 +75,10 @@ SETTINGS = (
     # A URL that holds a secret belongs in JOBPIPE_WEBHOOK_URL instead.
     Setting("notify.url", "url", None, None),
     Setting("notify.chat_id", "text", None, None),
+    # Extra hosts/origins for the opt-in dashboard action API. Loopback hosts
+    # are always allowed; these extend that allowlist.
+    Setting("dashboard.allowed_hosts", "hosts", None, None),
+    Setting("dashboard.allowed_origins", "origins", None, None),
 )
 
 # Variable -> location under data_dir. Always set, so no lane can fall back to
@@ -192,6 +196,51 @@ def _check(setting, value, base):
                 not isinstance(v, str) or not v.strip() or "," in v for v in value):
             raise ValueError("must be a list of names without commas")
         return value
+    if kind in ("hosts", "origins"):
+        if not isinstance(value, list) or any(
+                not isinstance(v, str) or not v.strip() or "\0" in v
+                for v in value):
+            raise ValueError("must be a list of %s" % kind)
+        cleaned = []
+        for item in value:
+            text = item.strip()
+            if kind == "hosts":
+                if (text.endswith(":")
+                        or any(ch in text for ch in "/?#@\\ \t\r\n,;%\"'()<>")):
+                    raise ValueError("host entries must be host or host:port")
+                candidate = text
+                if not candidate.startswith("[") and candidate.count(":") > 1:
+                    candidate = "[" + candidate + "]"
+                try:
+                    parsed = urlsplit("//" + candidate)
+                    port = parsed.port
+                except ValueError:
+                    raise ValueError("host entries must be host or host:port") from None
+                if (not parsed.hostname or parsed.username is not None
+                        or parsed.password is not None or parsed.path != ""
+                        or parsed.query or parsed.fragment
+                        or (port is not None and not 1 <= port <= 65535)):
+                    raise ValueError("host entries must be host or host:port")
+                cleaned.append(text)
+            else:
+                if (text.endswith(":")
+                        or any(ord(ch) < 32 or ord(ch) == 127 for ch in text)):
+                    raise ValueError("origin entries must be http(s) origins")
+                try:
+                    parsed = urlsplit(text)
+                    port = parsed.port
+                except ValueError:
+                    raise ValueError(
+                        "origin entries must be http(s) origins") from None
+                if (parsed.scheme not in ("http", "https") or not parsed.hostname
+                        or parsed.username is not None
+                        or parsed.password is not None
+                        or parsed.path not in ("", "/") or parsed.query
+                        or parsed.fragment
+                        or (port is not None and not 1 <= port <= 65535)):
+                    raise ValueError("origin entries must be http(s) origins")
+                cleaned.append(text)
+        return cleaned
     if not isinstance(value, str) or not value.strip() or "\0" in value:
         raise ValueError("must be non-empty text (quote it if it looks like a number)")
     value = value.strip()
