@@ -9,8 +9,8 @@ import sqlite3
 import subprocess
 import sys
 
-from jobpipe import (__version__, config as cfg, db, demo, doctor, markets, migrate, miniyaml, paths,
-                     shadow, states)
+from jobpipe import (__version__, config as cfg, control, db, demo, doctor, markets, migrate,
+                     miniyaml, paths, shadow, states)
 from jobpipe.adapters import AdapterError, agent, notify, vcs
 from jobpipe.adapters.agent import protocol
 from jobpipe.adapters.vcs.protocol import tracker_json, tracker_yaml, write_atomic
@@ -28,6 +28,10 @@ LANES = collections.OrderedDict((
     ("drain", ("queue.py", [], ["next"], "queue commands for a drain runner (default: next)")),
     ("serve", ("dashboard_server.py", [], [], "serve the local dashboard")),
 ))
+# Lanes that 'jobpipe run' may dispatch. 'shadow-diff' is a jobpipe command
+# rather than a script lane and is handled separately.
+RUN_LANES = ("discover", "rank", "tailor", "automerge", "enqueue", "shadow-diff")
+JSON_ERROR_COMMANDS = frozenset(("retry", "reconcile", "hold", "unhold", "run"))
 # Lanes built on pull requests, and what replaces them with 'approval: local'.
 GITHUB_LANES = {
     "tailor": "jobpipe agent tailor ID", "review": "jobpipe agent review ID",
@@ -307,10 +311,109 @@ def cmd_drop(args):
     if config.local:
         raise AdapterError("'jobpipe drop' works on the pull-request queue; with "
                            "'approval: local' the SQLite record decides")
-    script_args = ["drop", "--pr", str(args.pr), "--note=%s" % args.note]
+    script_args = ["drop", "--pr=%d" % args.pr, "--note=%s" % args.note]
     if args.json:
         script_args.append("--json")
     return subprocess.run(_command("queue.py", script_args), env=_environ(config)).returncode
+
+
+def _print_json(payload):
+    json.dump(payload, sys.stdout, ensure_ascii=False, indent=2)
+    print()
+
+
+def cmd_retry(args):
+    item = control.retry(cfg.load(args.config), args.pr, args.note)
+    if args.json:
+        _print_json({"ok": True, "action": "retry", "pr": args.pr, "item": item})
+    else:
+        print("queued: PR #%s %s" % (args.pr, item.get("company", "")))
+    return 0
+
+
+def cmd_reconcile(args):
+    item, warnings = control.reconcile(cfg.load(args.config), args.pr, args.outcome, args.note)
+    for warning in warnings:
+        print("jobpipe: warning: %s" % warning, file=sys.stderr)
+    if args.json:
+        _print_json({"ok": True, "action": "reconcile", "pr": args.pr,
+                     "outcome": args.outcome, "status": item.get("status"),
+                     "item": item, "warnings": warnings})
+    else:
+        print("%s: PR #%s %s" % (item.get("status"), args.pr, item.get("company", "")))
+    return 0
+
+
+def _print_policy(policy):
+    for item in policy:
+        print("policy: %s (%s)" % (
+            item["database"],
+            " ".join("%s=%d" % pair for pair in item["counts"].items())))
+
+
+def _print_warnings(warnings):
+    for warning in warnings:
+        print("jobpipe: warning: %s" % warning, file=sys.stderr)
+
+
+def cmd_hold(args):
+    result = control.hold(cfg.load(args.config), args.company, until=args.until,
+                          reason=args.reason)
+    _print_warnings(result["warnings"])
+    if args.json:
+        _print_json({"ok": True, "action": "hold", "company": result["company"],
+                     "until": result["until"], "updated": result["updated"],
+                     "entry": result["entry"], "policy": result["policy"],
+                     "warnings": result["warnings"]})
+    else:
+        print("%s: %s%s" % ("updated" if result["updated"] else "held", result["company"],
+                            " until " + result["until"] if result["until"] else " (permanent)"))
+        _print_policy(result["policy"])
+    return 0
+
+
+def cmd_unhold(args):
+    result = control.unhold(cfg.load(args.config), args.company)
+    _print_warnings(result["warnings"])
+    if args.json:
+        _print_json({"ok": True, "action": "unhold", "company": result["company"],
+                     "removed": result["removed"], "policy": result["policy"],
+                     "warnings": result["warnings"]})
+    else:
+        print("unheld: %s (%d entr%s removed)" % (
+            result["company"], result["removed"], "y" if result["removed"] == 1 else "ies"))
+        _print_policy(result["policy"])
+    return 0
+
+
+def cmd_run(args):
+    if args.lane not in RUN_LANES:
+        raise control.ControlError(
+            "unknown_lane",
+            "unknown lane '%s'; allowed lanes: %s" % (args.lane, ", ".join(RUN_LANES)))
+    config = cfg.load(args.config)
+    if args.apply and args.lane != "automerge":
+        raise control.ControlError(
+            "invalid_argument", "--apply only applies to --lane automerge")
+    if args.lane == "shadow-diff":
+        command = [sys.executable, "-m", "jobpipe", "shadow-diff", "--config", config.path]
+        env = dict(os.environ, **config.env())
+    else:
+        script_args = ["--apply"] if args.apply else []
+        _lane_guard(config, args.lane, script_args, prefix="jobpipe run --lane",
+                    apply_usage="jobpipe run --lane automerge --apply")
+        script, fixed, default, _ = LANES[args.lane]
+        command = _command(script, fixed + (script_args or default))
+        env = _environ(config)
+    if not args.json:
+        sys.stdout.flush()
+        os.execve(command[0], command, env)
+        return 0
+    proc = subprocess.run(command, env=env, capture_output=True, text=True)
+    _print_json({"ok": proc.returncode == 0, "action": "run", "lane": args.lane,
+                 "apply": bool(args.apply), "returncode": proc.returncode,
+                 "stdout": proc.stdout, "stderr": proc.stderr})
+    return proc.returncode
 
 
 def cmd_seed(args):
@@ -488,31 +591,52 @@ def _environ(config):
     return dict(os.environ, **config.env())
 
 
-def run_lane(lane, script_args, explicit_config=None):
-    """Replace this process with the lane's script, so signals and exit codes are its own."""
-    script, fixed, default, _ = LANES[lane]
-    config = cfg.load(explicit_config)
+def _lane_guard(config, lane, script_args, prefix="jobpipe", apply_usage=None):
+    """Apply the local-approval and auto_merge guards shared by lanes and 'run'."""
     if config.local and not {"-h", "--help"} & set(script_args):
         if lane in GITHUB_LANES:
-            raise AdapterError("'jobpipe %s' works on pull requests; with 'approval: local' use: "
-                               "%s" % (lane, GITHUB_LANES[lane]))
+            raise AdapterError("'%s %s' works on pull requests; with 'approval: local' use: "
+                               "%s" % (prefix, lane, GITHUB_LANES[lane]))
         if lane == "discover" and "--dry-run" not in script_args:
             raise AdapterError("without GitHub there is no repo to push to; run: jobpipe discover "
                                "-- --dry-run --json > new.json && jobpipe seed new.json")
     if (lane == "automerge" and "--apply" in script_args
             and not {"-h", "--help"} & set(script_args)
             and not config["auto_merge"]):
-        raise AdapterError("'jobpipe automerge -- --apply' requires 'auto_merge: true' in "
-                           "config.yaml; the default reports readiness only")
+        usage = apply_usage or ("%s %s -- --apply" % (prefix, lane))
+        raise AdapterError("'%s' requires 'auto_merge: true' in config.yaml; "
+                           "the default reports readiness only" % usage)
+
+
+def run_lane(lane, script_args, explicit_config=None):
+    """Replace this process with the lane's script, so signals and exit codes are its own."""
+    script, fixed, default, _ = LANES[lane]
+    config = cfg.load(explicit_config)
+    _lane_guard(config, lane, script_args)
     command = _command(script, fixed + (list(script_args) or default))
     sys.stdout.flush()
     os.execve(command[0], command, _environ(config))
 
 
-def build_parser():
-    parser = argparse.ArgumentParser(
+class _ArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that emits structured JSON errors when --json was given."""
+
+    json_errors = False
+
+    def error(self, message):
+        if self.json_errors:
+            _print_json({"ok": False, "error": {
+                "code": "invalid_arguments", "message": message}})
+            print("jobpipe: %s" % message, file=sys.stderr)
+            raise SystemExit(2)
+        super().error(message)
+
+
+def build_parser(json_errors=False):
+    parser = _ArgumentParser(
         prog="jobpipe", description=__doc__,
-        epilog="Lane arguments go after '--', for example: jobpipe rank -- --top 10")
+        epilog="Lane arguments go after '--', for example: jobpipe rank -- --top 10. "
+               "For a value starting with '-', write --note=<value> or --reason=<value>.")
     parser.add_argument("--version", action="version", version="jobpipe " + __version__)
     sub = parser.add_subparsers(dest="command", metavar="command", required=True)
 
@@ -536,9 +660,48 @@ def build_parser():
     command = add("drop", "mark a queued, blocked or unresolved queue item skipped")
     command.add_argument("--pr", type=int, required=True, help="PR number of the item")
     command.add_argument("--note", required=True, metavar="TEXT",
-                         help="owner reason recorded with the skip")
+                         help="owner reason recorded with the skip (use --note=<TEXT> "
+                              "when it starts with '-')")
     command.add_argument("--json", action="store_true", help="print the updated item as JSON")
     command.set_defaults(run=cmd_drop)
+    command = add("retry", "requeue a blocked, failed or retry_later queue item")
+    command.add_argument("--pr", type=int, required=True, metavar="N", help="PR number of the item")
+    command.add_argument("--note", default="", metavar="TEXT",
+                         help="owner note recorded with the retry (use --note=<TEXT> "
+                              "when it starts with '-')")
+    command.add_argument("--json", action="store_true", help="print the result as JSON")
+    command.set_defaults(run=cmd_retry)
+    command = add("reconcile", "resolve an outcome_unknown queue item from owner evidence")
+    command.add_argument("--pr", type=int, required=True, metavar="N", help="PR number of the item")
+    command.add_argument("--outcome", required=True, metavar="{sent,not_sent}",
+                         help="what the owner observed: sent or not_sent")
+    command.add_argument("--note", default="", metavar="TEXT",
+                         help="owner evidence note recorded with the reconciliation "
+                              "(use --note=<TEXT> when it starts with '-')")
+    command.add_argument("--json", action="store_true", help="print the result as JSON")
+    command.set_defaults(run=cmd_reconcile)
+    command = add("hold", "hold a company in gates.yaml and sync the shadow policy")
+    command.add_argument("--company", required=True, metavar="NAME", help="company name")
+    command.add_argument("--until", metavar="YYYY-MM-DD",
+                         help="last active day (inclusive); omit for a permanent hold")
+    command.add_argument("--reason", metavar="TEXT",
+                         help="why the hold exists (use --reason=<TEXT> when it starts "
+                              "with '-')")
+    command.add_argument("--json", action="store_true", help="print the result as JSON")
+    command.set_defaults(run=cmd_hold)
+    command = add("unhold", "remove a company hold from gates.yaml and sync the shadow policy")
+    command.add_argument("--company", required=True, metavar="NAME", help="company name")
+    command.add_argument("--json", action="store_true", help="print the result as JSON")
+    command.set_defaults(run=cmd_unhold)
+    command = add("run", "run one pipeline lane with a structured result")
+    command.add_argument("--lane", required=True,
+                         metavar="{%s}" % ",".join(RUN_LANES),
+                         help="lane to run: %s" % ", ".join(RUN_LANES))
+    command.add_argument("--apply", action="store_true",
+                         help="for automerge: merge ready PRs (requires auto_merge: true)")
+    command.add_argument("--json", action="store_true",
+                         help="run to completion and print a JSON result")
+    command.set_defaults(run=cmd_run)
     database = ("SQLite file (--db wins; default: $JOBPIPE_SHADOW_DB, then shadow_db "
                 "in config.yaml with approval: github, then <data_dir>/%s)" % cfg.DATABASE)
     command = add("import-legacy", "copy the queue, skip list, reviews, tracker, work items "
@@ -608,7 +771,50 @@ def build_parser():
         command.usage = "jobpipe %s [--config PATH] [-- script arguments]" % lane
         command.set_defaults(run=lambda args: run_lane(args.command, args.script_args,
                                                        args.config))
+    if json_errors:
+        pending, seen = [parser], set()
+        while pending:
+            current = pending.pop()
+            if id(current) in seen:
+                continue
+            seen.add(id(current))
+            current.json_errors = True
+            for action in current._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    pending.extend(action.choices.values())
     return parser
+
+
+def _error_code(exc):
+    if isinstance(exc, control.ControlError):
+        return exc.code
+    if isinstance(exc, cfg.ConfigError):
+        return "config_error"
+    if isinstance(exc, (db.DatabaseError, sqlite3.Error)):
+        return "database_error"
+    if isinstance(exc, migrate.LegacyError):
+        return "legacy_error"
+    if isinstance(exc, states.TransitionError):
+        return "invalid_transition"
+    if isinstance(exc, AdapterError):
+        text = str(exc)
+        if "auto_merge: true" in text:
+            return "auto_merge_disabled"
+        if "approval: local" in text or "without GitHub" in text:
+            return "approval_mode_local"
+        return "adapter_error"
+    if isinstance(exc, OSError):
+        return "io_error"
+    return "error"
+
+
+def _fail(args, code, message, hint=None):
+    if getattr(args, "json", False) and getattr(args, "command", None) in JSON_ERROR_COMMANDS:
+        error = {"code": code, "message": message}
+        if hint:
+            error["hint"] = hint
+        _print_json({"ok": False, "error": error})
+    print("jobpipe: %s" % message, file=sys.stderr)
 
 
 def main(argv=None):
@@ -617,7 +823,7 @@ def main(argv=None):
     if "--" in argv:
         split = argv.index("--")
         argv, script_args = argv[:split], argv[split + 1:]
-    parser = build_parser()
+    parser = build_parser(json_errors="--json" in argv)
     args, extra = parser.parse_known_args(argv)
     if extra:
         hint = "; put script arguments after '--'" if args.command in LANES else ""
@@ -627,9 +833,12 @@ def main(argv=None):
     args.script_args = script_args
     try:
         return args.run(args)
+    except control.ControlError as exc:
+        _fail(args, exc.code, str(exc), exc.hint)
+        return 2
     except (cfg.ConfigError, db.DatabaseError, migrate.LegacyError, AdapterError,
             states.TransitionError, sqlite3.Error, OSError) as exc:
-        print("jobpipe: %s" % exc, file=sys.stderr)
+        _fail(args, _error_code(exc), str(exc))
         return 2
 
 

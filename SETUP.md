@@ -53,6 +53,21 @@ jobpipe rank -- --top 10         # arguments after -- go to the script
 - `jobpipe drop --pr N --note TEXT` marks a queued, retry_later, blocked or
   outcome_unknown queue item as skipped with the owner note and audit entry,
   under the queue lock and through the shadow mirror.
+- `jobpipe retry --pr N [--note TEXT]` requeues a blocked, failed or retry_later
+  queue item under the queue lock and shadow mirror. It refuses outcome_unknown
+  (reconcile it first), in_progress, submitted and already queued rows.
+- `jobpipe reconcile --pr N --outcome sent|not_sent [--note TEXT]` resolves an
+  outcome_unknown row through `queue.py reconcile`, recording the owner note as
+  evidence. It refuses any row that is not outcome_unknown.
+- `jobpipe hold --company NAME [--until YYYY-MM-DD] [--reason TEXT]` and
+  `jobpipe unhold --company NAME` edit `gates.yaml` atomically under a lock,
+  keeping comments and other entries, and sync the shadow policy table when
+  `shadow_db` is configured. A hold without `--until` is permanent.
+- `jobpipe run --lane discover|rank|tailor|automerge|enqueue|shadow-diff
+  [--apply]` dispatches one existing lane; `--apply` is only valid for
+  `automerge` and still requires `auto_merge: true`. Unknown lanes are refused.
+- The commands above accept `--json`. Refusals exit 2 and print a structured
+  `{ok: false, error: {code, message, hint?}}` object on stdout.
 
 ### Market packs
 

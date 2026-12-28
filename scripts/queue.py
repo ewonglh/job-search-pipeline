@@ -32,6 +32,8 @@ This script is the mechanical half of that flow:
     against the exact attempt, before releasing its browser owner.
   * ``drop`` -- mark a queued, retry_later, blocked or outcome_unknown item as
     skipped with an owner note, without requiring a live claim.
+  * ``retry`` -- requeue a blocked, failed or retry_later item; outcome_unknown
+    and live or submitted attempts are refused.
   * ``finalize-snapshot`` -- repair provenance for an already submitted attempt;
     it never submits or reconstructs missing historical files.
   * ``browser-owner`` / ``finish-attempt`` -- retain browser ownership until an
@@ -99,6 +101,7 @@ Usage:
   queue.py status --pr N --status submitted --attempt-id ID --date D --sent TEXT
                    --confirmation-evidence TEXT [--route TEXT] [--queue FILE]
   queue.py drop --pr N --note TEXT [--queue FILE] [--json]
+  queue.py retry --pr N [--note TEXT] [--queue FILE] [--json]
   queue.py finalize-snapshot --pr N --attempt-id ID
   queue.py release-stale [--queue FILE]
   queue.py reconcile --pr N --attempt-id ID --result {retry,submitted}
@@ -1911,11 +1914,14 @@ def _read_gate_entries(path, required=False):
         raise QueueStateError("cannot safely read owner application caps") from exc
     explicit_empty = any(line.strip() == "[]" for line in text.splitlines())
     entries, current = [], None
-    in_reason = False
     lines = text.splitlines()
-    for line_no, raw in enumerate(lines, 1):
+    index = 0
+    while index < len(lines):
+        raw = lines[index]
+        line_no = index + 1
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
+            index += 1
             continue
         if stripped == "[]":
             if entries or current is not None or any(
@@ -1923,9 +1929,6 @@ def _read_gate_entries(path, required=False):
                     for line in lines[line_no:]):
                 raise QueueStateError("malformed owner cap file at line %d" % line_no)
             return []
-        if raw.startswith("    ") and in_reason:
-            continue
-        in_reason = False
         if stripped.startswith("- "):
             current = {}
             entries.append(current)
@@ -1946,11 +1949,55 @@ def _read_gate_entries(path, required=False):
             content = value[1:-1].strip()
             current[key] = [part.strip().strip("\"'") for part in content.split(",")
                             if part.strip()]
-        elif value in (">-", ">", "|", "|-") and key == "reason":
-            current[key] = ""
-            in_reason = True
-        else:
-            current[key] = _scalar(value)
+            index += 1
+            continue
+        if key == "reason" and value in (">-", ">", "|", "|-", ">+", "|+"):
+            block, cursor = [], index + 1
+            while cursor < len(lines):
+                raw_line = lines[cursor]
+                if not raw_line.strip():
+                    look = cursor
+                    while look < len(lines) and not lines[look].strip():
+                        look += 1
+                    if look < len(lines):
+                        following = lines[look]
+                        indent = len(following) - len(following.lstrip(" "))
+                        if indent > 2 and not following.lstrip().startswith("#"):
+                            block.append(raw_line)
+                            cursor += 1
+                            continue
+                    break
+                indent = len(raw_line) - len(raw_line.lstrip(" "))
+                if indent <= 2:
+                    break
+                block.append(raw_line)
+                cursor += 1
+            non_blank = [line for line in block if line.strip()]
+            base = min((len(line) - len(line.lstrip(" ")) for line in non_blank),
+                       default=4)
+            content = [(line[base:] if line.strip() else "").rstrip()
+                       for line in block]
+            while content and not content[-1]:
+                content.pop()
+            while content and not content[0]:
+                content.pop(0)
+            if value.startswith(">"):
+                paragraphs, paragraph = [], []
+                for line in content:
+                    if line.strip():
+                        paragraph.append(line.strip())
+                    elif paragraph:
+                        paragraphs.append(" ".join(paragraph))
+                        paragraph = []
+                if paragraph:
+                    paragraphs.append(" ".join(paragraph))
+                current[key] = "\n".join(paragraphs)
+            else:
+                current[key] = "\n".join(content)
+            index = cursor
+            continue
+        current[key] = _scalar(value)
+        index += 1
     if required and not entries and not explicit_empty:
         raise QueueStateError("owner application caps have no explicit empty-list marker or entries")
     return entries
@@ -3693,6 +3740,67 @@ def cmd_drop(args, log):
     return 0
 
 
+def cmd_retry(args, log):
+    """Requeue a blocked, failed or retry_later item under the queue lock."""
+    note = norm_text(args.note)
+    try:
+        with queue_lock(args.queue):
+            items = load_queue(args.queue)
+            idx = _unique_item_index(items, args.pr)
+            item = dict(items[idx])
+            current = str(item.get("status") or "queued")
+            if (current == "outcome_unknown" or item.get("attempt_state") == "outcome_unknown"
+                    or item.get("outcome_unknown_at") or item.get("submit_started_at")
+                    or item.get("submit_started_attempt_id")):
+                raise QueueStateError(
+                    "PR %s is outcome_unknown; resolve it with reconcile before retrying"
+                    % args.pr)
+            if current not in ("blocked", "failed", "retry_later"):
+                raise QueueStateError(
+                    "retry applies only to blocked, failed or retry_later items; "
+                    "PR %s is %s" % (args.pr, current))
+            if _owner_for_item(item) is not None:
+                raise QueueStateError(
+                    "PR %s still has a browser owner; finish the attempt before retrying"
+                    % args.pr)
+            retried_at = now_utc()
+            evidence = {
+                "kind": "owner_retry", "source": "owner", "note": note,
+                "from_status": current, "checked_at": retried_at,
+            }
+            item["status"] = "queued"
+            item["retried_at"] = retried_at
+            item["retried_from"] = current
+            item["retry_evidence"] = json.dumps(
+                evidence, sort_keys=True, separators=(",", ":"))
+            if item.get("attempt_id") or item.get("claimed_at"):
+                _append_attempt_history(item, evidence)
+            for key in ("attempt_id", "attempt_state", "submit_gate", "claimed_at",
+                        "outcome_unknown_at", "next_action", "claim_application_id",
+                        "claim_profile_path", "claim_profile_sha256", "claim_jd_sha256",
+                        "eligibility_evidence", "blocked_at", "blocked_notes",
+                        "blocked_evidence", "failed_at", "failure_evidence",
+                        "submit_started_at", "submit_started_attempt_id",
+                        "retry_after", "retry_later_count", "retry_later_reason",
+                        "retry_later_last_at", "retry_later_since"):
+                item.pop(key, None)
+            if note:
+                item["retry_note"] = note
+                append_note(item, "retried from %s: %s" % (current, note))
+            else:
+                append_note(item, "retried from %s" % current)
+            items[idx] = item
+            _write_queue_unlocked(args.queue, items)
+    except (OSError, QueueStateError, ValueError) as exc:
+        log("queue: retry failed: " + str(exc))
+        return 2
+    if args.json:
+        print(json.dumps(item, indent=2, ensure_ascii=False))
+    else:
+        print("queued: %s" % render_item_line(item))
+    return 0
+
+
 def _snapshot_claim(queue_path, pr_number, attempt_id, runner_id=None, session_ref=None):
     """Read one live claim; callers perform snapshot I/O outside the lock."""
     with queue_lock(queue_path):
@@ -4582,6 +4690,12 @@ def build_parser():
     d.add_argument("--note", required=True, help="owner reason recorded with the skip")
     d.add_argument("--json", action="store_true")
 
+    t = sub.add_parser("retry", help="requeue a blocked, failed or retry_later item")
+    add_common(t)
+    t.add_argument("--pr", type=int, required=True, help="PR number of the item")
+    t.add_argument("--note", default="", help="owner note recorded with the retry")
+    t.add_argument("--json", action="store_true")
+
     prep = sub.add_parser("prepare-snapshot",
                           help="retain selected PDF and answers for the active attempt")
     add_common(prep)
@@ -4713,6 +4827,8 @@ def main(argv=None):
             return cmd_status(args, log)
         if args.cmd == "drop":
             return cmd_drop(args, log)
+        if args.cmd == "retry":
+            return cmd_retry(args, log)
         if args.cmd == "prepare-snapshot":
             return cmd_prepare_snapshot(args, log)
         if args.cmd == "verify-snapshot":
