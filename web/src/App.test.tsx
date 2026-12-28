@@ -15,7 +15,6 @@ const tabPaths = [
   ['/jobs/', 'Today'],
   ['/jobs/applications/', 'Applications'],
   ['/jobs/analytics/', 'Analytics'],
-  ['/jobs/runs/', 'Runs'],
   ['/jobs/tailoring/', 'Tailoring'],
   ['/jobs/system-health/', 'System health'],
 ] as const;
@@ -23,7 +22,6 @@ const phoneLabels: Readonly<Record<string, string>> = {
   Today: 'Today',
   Applications: 'Apps',
   Analytics: 'Analytics',
-  Runs: 'Runs',
   Tailoring: 'Tailoring',
   'System health': 'Health',
 };
@@ -222,26 +220,6 @@ function viewFor(url: URL): unknown {
       },
     };
   }
-  if (url.pathname.endsWith('/runs.json')) {
-    return {
-      title: 'Runs',
-      empty_label: 'Run history is unverified.',
-      empty_icon: 'circle-help',
-      empty_href: '/jobs/system-health/#source-traces',
-      source_state: 'unknown',
-      source_state_label: 'Unknown',
-      collection_status: 'unknown',
-      source_error: null,
-      rows: [],
-      pagination: {
-        total: 0,
-        label: 'Page 1 of 1',
-        previous_href: null,
-        next_href: null,
-      },
-      methodology: 'Fixture methodology.',
-    };
-  }
   if (url.pathname.endsWith('/tailoring.json')) {
     return {
       title: 'Tailoring',
@@ -345,7 +323,7 @@ describe('App loading and route data', () => {
     }
   });
 
-  it('renders six accessible navigation items with the active page marked', async () => {
+  it('renders five accessible navigation items with the active page marked', async () => {
     clearDashboardViewCache();
     window.history.replaceState({}, '', '/jobs/');
     const fetchMock = installFetch();
@@ -354,7 +332,7 @@ describe('App loading and route data', () => {
       name: 'Dashboard pages',
     });
     const links = within(navigation).getAllByRole('link');
-    expect(links).toHaveLength(6);
+    expect(links).toHaveLength(5);
     expect(links.map((link) => link.getAttribute('aria-label'))).toEqual(
       tabPaths.map(([, label]) => label),
     );
@@ -362,7 +340,7 @@ describe('App loading and route data', () => {
     expect(links[0]).toHaveAttribute('aria-current', 'page');
     expect(links[1]).not.toHaveAttribute('aria-current');
     expect(within(links[1]!).getByText('Apps')).toBeInTheDocument();
-    expect(within(links[5]!).getByText('Health')).toBeInTheDocument();
+    expect(within(links[4]!).getByText('Health')).toBeInTheDocument();
     fetchMock.mockClear();
     fireEvent.touchStart(links[2]!);
     await waitFor(() =>

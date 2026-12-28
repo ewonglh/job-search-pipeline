@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react';
 import {
-  Activity,
   BarChart3,
   Briefcase,
   FileText,
@@ -16,7 +15,6 @@ const navigationIcons: Readonly<Record<string, LucideIcon>> = {
   '/jobs/': LayoutDashboard,
   '/jobs/applications/': Briefcase,
   '/jobs/analytics/': BarChart3,
-  '/jobs/runs/': Activity,
   '/jobs/tailoring/': FileText,
   '/jobs/system-health/': Monitor,
 };

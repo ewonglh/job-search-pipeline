@@ -9,10 +9,8 @@ import {
 import { TopBar } from '@/components/shell/TopBar';
 import { ApplicationDetailPage } from '@/components/dashboard/ApplicationDetailPage';
 import { ApplicationsPage } from '@/components/dashboard/ApplicationsPage';
-import { RunDetailPage } from '@/components/dashboard/RunDetailPage';
 import {
   AnalyticsPage,
-  RunsPage,
   SystemHealthPage,
   TailoringPage,
 } from '@/components/dashboard/ReportingPages';
@@ -28,8 +26,6 @@ import type {
   ApplicationDetailViewModel,
   ApplicationListViewModel,
   AnalyticsViewModel,
-  RunsViewModel,
-  RunDetailViewModel,
   ShellViewModel,
   SystemHealthViewModel,
   TailoringViewModel,
@@ -40,11 +36,9 @@ type PageRoute =
   | { readonly page: 'today' }
   | { readonly page: 'applications' }
   | { readonly page: 'analytics' }
-  | { readonly page: 'runs' }
   | { readonly page: 'tailoring' }
   | { readonly page: 'system-health' }
-  | { readonly page: 'application-detail'; readonly key: string }
-  | { readonly page: 'run-detail'; readonly key: string };
+  | { readonly page: 'application-detail'; readonly key: string };
 
 type AppLocation = {
   readonly pathname: string;
@@ -79,13 +73,6 @@ type LoadState =
   | {
       readonly status: 'ready';
       readonly routeKey: string;
-      readonly page: 'run-detail';
-      readonly detail: RunDetailViewModel;
-      readonly shell: ShellViewModel;
-    }
-  | {
-      readonly status: 'ready';
-      readonly routeKey: string;
       readonly page: 'analytics';
       readonly analytics: AnalyticsViewModel;
       readonly shell: ShellViewModel;
@@ -95,13 +82,6 @@ type LoadState =
       readonly routeKey: string;
       readonly page: 'tailoring';
       readonly tailoring: TailoringViewModel;
-      readonly shell: ShellViewModel;
-    }
-  | {
-      readonly status: 'ready';
-      readonly routeKey: string;
-      readonly page: 'runs';
-      readonly runs: RunsViewModel;
       readonly shell: ShellViewModel;
     }
   | {
@@ -125,7 +105,6 @@ const tabPaths = [
   '/jobs/',
   '/jobs/applications/',
   '/jobs/analytics/',
-  '/jobs/runs/',
   '/jobs/tailoring/',
   '/jobs/system-health/',
 ] as const;
@@ -134,11 +113,9 @@ const pageLabels: Record<PageRoute['page'], string> = {
   today: 'Today',
   applications: 'Applications',
   analytics: 'Analytics',
-  runs: 'Runs',
   tailoring: 'Tailoring',
   'system-health': 'System health',
   'application-detail': 'Application details',
-  'run-detail': 'Run details',
 };
 
 function readLocation(): AppLocation {
@@ -154,8 +131,6 @@ function routeKey(location: Pick<AppLocation, 'pathname' | 'search'>): string {
 }
 
 function resolveRoute(pathname: string): PageRoute {
-  const runDetail = /^\/jobs\/runs\/([0-9a-f]{64})\/?$/.exec(pathname);
-  if (runDetail) return { page: 'run-detail', key: runDetail[1]! };
   const detail = /^\/jobs\/applications\/([0-9a-f]{64})\/?$/.exec(
     pathname,
   );
@@ -164,7 +139,6 @@ function resolveRoute(pathname: string): PageRoute {
     return { page: 'applications' };
   if (/^\/jobs\/analytics\/?$/.test(pathname))
     return { page: 'analytics' };
-  if (/^\/jobs\/runs\/?$/.test(pathname)) return { page: 'runs' };
   if (/^\/jobs\/tailoring\/?$/.test(pathname))
     return { page: 'tailoring' };
   if (/^\/jobs\/system-health\/?$/.test(pathname))
@@ -175,11 +149,10 @@ function resolveRoute(pathname: string): PageRoute {
 function isDashboardPath(pathname: string): boolean {
   return (
     /^\/jobs\/?$/.test(pathname) ||
-    /^\/jobs\/(applications|analytics|runs|tailoring|system-health)\/?$/.test(
+    /^\/jobs\/(applications|analytics|tailoring|system-health)\/?$/.test(
       pathname,
     ) ||
-    /^\/jobs\/applications\/[0-9a-f]{64}\/?$/.test(pathname) ||
-    /^\/jobs\/runs\/[0-9a-f]{64}\/?$/.test(pathname)
+    /^\/jobs\/applications\/[0-9a-f]{64}\/?$/.test(pathname)
   );
 }
 
@@ -189,10 +162,7 @@ function routeRequest(
   const route = resolveRoute(location.pathname);
   let pageUrl: string;
 
-  if (route.page === 'run-detail') {
-    const query = new URLSearchParams({ key: route.key });
-    pageUrl = `/jobs/api/view/run.json?${query.toString()}`;
-  } else if (route.page === 'application-detail') {
+  if (route.page === 'application-detail') {
     const query = new URLSearchParams({ key: route.key });
     const from = new URLSearchParams(location.search).get('from');
     if (from) query.set('from', from);
@@ -201,8 +171,6 @@ function routeRequest(
     pageUrl = `/jobs/api/view/applications.json${location.search}`;
   } else if (route.page === 'analytics') {
     pageUrl = `/jobs/api/view/analytics.json${location.search}`;
-  } else if (route.page === 'runs') {
-    pageUrl = `/jobs/api/view/runs.json${location.search}`;
   } else if (route.page === 'tailoring') {
     pageUrl = '/jobs/api/view/tailoring.json';
   } else if (route.page === 'system-health') {
@@ -271,14 +239,6 @@ function readyState(
   shell: ShellViewModel,
 ): ReadyState {
   const { route, routeKey: key } = request;
-  if (route.page === 'run-detail')
-    return {
-      status: 'ready',
-      page: route.page,
-      routeKey: key,
-      detail: view as RunDetailViewModel,
-      shell,
-    };
   if (route.page === 'application-detail')
     return {
       status: 'ready',
@@ -301,14 +261,6 @@ function readyState(
       page: route.page,
       routeKey: key,
       analytics: view as AnalyticsViewModel,
-      shell,
-    };
-  if (route.page === 'runs')
-    return {
-      status: 'ready',
-      page: route.page,
-      routeKey: key,
-      runs: view as RunsViewModel,
       shell,
     };
   if (route.page === 'tailoring')
@@ -356,12 +308,8 @@ function sameReadyData(left: ReadyState | null, right: ReadyState): boolean {
     return left.applications === right.applications;
   if (left.page === 'application-detail' && right.page === 'application-detail')
     return left.detail === right.detail;
-  if (left.page === 'run-detail' && right.page === 'run-detail')
-    return left.detail === right.detail;
   if (left.page === 'analytics' && right.page === 'analytics')
     return left.analytics === right.analytics;
-  if (left.page === 'runs' && right.page === 'runs')
-    return left.runs === right.runs;
   if (left.page === 'tailoring' && right.page === 'tailoring')
     return left.tailoring === right.tailoring;
   return (
@@ -631,9 +579,7 @@ export function App() {
     const currentTab =
       request.route.page === 'application-detail'
         ? 'applications'
-        : request.route.page === 'run-detail'
-          ? 'runs'
-          : request.route.page;
+        : request.route.page;
     const run = () => {
       for (const path of tabPaths) {
         const nextRoute = resolveRoute(path).page;
@@ -741,16 +687,12 @@ export function App() {
         </main>
       ) : state.page === 'today' ? (
         <TodayPage today={state.today} />
-      ) : state.page === 'run-detail' ? (
-        <RunDetailPage detail={state.detail} />
       ) : state.page === 'applications' ? (
         <ApplicationsPage model={state.applications} />
       ) : state.page === 'analytics' ? (
         <AnalyticsPage model={state.analytics} />
       ) : state.page === 'tailoring' ? (
         <TailoringPage model={state.tailoring} />
-      ) : state.page === 'runs' ? (
-        <RunsPage model={state.runs} />
       ) : state.page === 'system-health' ? (
         <SystemHealthPage model={state.health} />
       ) : (

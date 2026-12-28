@@ -371,6 +371,35 @@ class DoctorTests(Sandbox):
         self.assertEqual(doctor.check_python((3, 8, 18))[0], doctor.FAIL)
         self.assertEqual(doctor.check_python((3, 9, 0))[0], doctor.PASS)
 
+    def test_collect_returns_structured_checks_and_keeps_cli_text(self):
+        self.ready()
+        raw = doctor._collect_raw(str(self.config))
+        items = doctor.collect(str(self.config))
+        self.assertEqual(len(items), len(raw))
+        self.assertEqual(len({item["id"] for item in items}), len(items))
+        for item, (status, _name, detail) in zip(items, raw):
+            self.assertEqual(
+                set(item),
+                {"id", "title", "status", "summary", "hint", "technical",
+                 "group"})
+            self.assertEqual(item["technical"], str(detail or ""))
+            self.assertEqual(
+                item["status"],
+                {"pass": "pass", "warn": "warn", "fail": "fail"}[status.lower()])
+            self.assertTrue(item["id"])
+            self.assertTrue(item["title"])
+            self.assertTrue(item["summary"])
+            self.assertTrue(item["group"])
+        code, out = self.doctor()
+        lines = out.splitlines()
+        self.assertEqual(
+            lines[:len(raw)],
+            ["%-4s  %-12s %s" % row for row in raw])
+        self.assertEqual(
+            lines[-1],
+            "ready: 0 failed, 0 warning(s), %d passed" % len(raw))
+        self.assertEqual(code, 0)
+
     @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
     def test_unwritable_data_dir_fails(self):
         self.ready()
