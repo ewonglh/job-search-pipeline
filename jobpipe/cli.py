@@ -625,7 +625,8 @@ class _ArgumentParser(argparse.ArgumentParser):
 
     def error(self, message):
         if self.json_errors:
-            _print_json({"ok": False, "code": "invalid_arguments", "message": message})
+            _print_json({"ok": False, "error": {
+                "code": "invalid_arguments", "message": message}})
             print("jobpipe: %s" % message, file=sys.stderr)
             raise SystemExit(2)
         super().error(message)
@@ -634,7 +635,8 @@ class _ArgumentParser(argparse.ArgumentParser):
 def build_parser(json_errors=False):
     parser = _ArgumentParser(
         prog="jobpipe", description=__doc__,
-        epilog="Lane arguments go after '--', for example: jobpipe rank -- --top 10")
+        epilog="Lane arguments go after '--', for example: jobpipe rank -- --top 10. "
+               "For a value starting with '-', write --note=<value> or --reason=<value>.")
     parser.add_argument("--version", action="version", version="jobpipe " + __version__)
     sub = parser.add_subparsers(dest="command", metavar="command", required=True)
 
@@ -658,13 +660,15 @@ def build_parser(json_errors=False):
     command = add("drop", "mark a queued, blocked or unresolved queue item skipped")
     command.add_argument("--pr", type=int, required=True, help="PR number of the item")
     command.add_argument("--note", required=True, metavar="TEXT",
-                         help="owner reason recorded with the skip")
+                         help="owner reason recorded with the skip (use --note=<TEXT> "
+                              "when it starts with '-')")
     command.add_argument("--json", action="store_true", help="print the updated item as JSON")
     command.set_defaults(run=cmd_drop)
     command = add("retry", "requeue a blocked, failed or retry_later queue item")
     command.add_argument("--pr", type=int, required=True, metavar="N", help="PR number of the item")
     command.add_argument("--note", default="", metavar="TEXT",
-                         help="owner note recorded with the retry")
+                         help="owner note recorded with the retry (use --note=<TEXT> "
+                              "when it starts with '-')")
     command.add_argument("--json", action="store_true", help="print the result as JSON")
     command.set_defaults(run=cmd_retry)
     command = add("reconcile", "resolve an outcome_unknown queue item from owner evidence")
@@ -672,14 +676,17 @@ def build_parser(json_errors=False):
     command.add_argument("--outcome", required=True, metavar="{sent,not_sent}",
                          help="what the owner observed: sent or not_sent")
     command.add_argument("--note", default="", metavar="TEXT",
-                         help="owner evidence note recorded with the reconciliation")
+                         help="owner evidence note recorded with the reconciliation "
+                              "(use --note=<TEXT> when it starts with '-')")
     command.add_argument("--json", action="store_true", help="print the result as JSON")
     command.set_defaults(run=cmd_reconcile)
     command = add("hold", "hold a company in gates.yaml and sync the shadow policy")
     command.add_argument("--company", required=True, metavar="NAME", help="company name")
     command.add_argument("--until", metavar="YYYY-MM-DD",
                          help="last active day (inclusive); omit for a permanent hold")
-    command.add_argument("--reason", metavar="TEXT", help="why the hold exists")
+    command.add_argument("--reason", metavar="TEXT",
+                         help="why the hold exists (use --reason=<TEXT> when it starts "
+                              "with '-')")
     command.add_argument("--json", action="store_true", help="print the result as JSON")
     command.set_defaults(run=cmd_hold)
     command = add("unhold", "remove a company hold from gates.yaml and sync the shadow policy")

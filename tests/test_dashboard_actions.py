@@ -299,7 +299,10 @@ class ReconcileTests(ActionCase):
                 "never submitted; the portal only shows a draft",
                 "didn't submit this application at all",
                 "not submitted despite the reminder email",
-                "no application was sent from this attempt"):
+                "no application was sent from this attempt",
+                "no application submitted through this portal",
+                "no submission was made from this attempt",
+                "did not apply after closing the browser"):
             with self.subTest(note=note):
                 code, payload, err = self.json_main(
                     "reconcile", "--pr", "8", "--outcome", "sent", "--note", note)
@@ -314,6 +317,25 @@ class ReconcileTests(ActionCase):
             "--note", "not submitted; employer portal history shows a draft")
         self.assertEqual(code, 0, err)
         self.assertEqual(payload["item"]["status"], "queued")
+
+    def test_reconcile_accepts_incidental_no_application_phrases_on_sent(self):
+        self.prepare_shadow()
+        for note in (
+                "no application fee; submission received confirmation 12345",
+                "no application ID was shown; application submitted receipt 12345"):
+            with self.subTest(note=note):
+                rows = [dict(row) for row in self.rows]
+                for row in rows:
+                    if row["pr_number"] == 8:
+                        row.update({"status": "outcome_unknown",
+                                    "attempt_id": "attempt-8",
+                                    "attempt_state": "outcome_unknown",
+                                    "outcome_unknown_at": "2027-01-07T00:00:00Z"})
+                self.write_queue(rows)
+                code, payload, err = self.json_main(
+                    "reconcile", "--pr", "8", "--outcome", "sent", "--note", note)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(payload["item"]["status"], "submitted")
 
     def test_reconcile_browser_owner_refusal_is_classified(self):
         self.prepare_shadow()
@@ -629,8 +651,9 @@ class RunTests(ActionCase):
         self.assertEqual(code, 2)
         payload = json.loads(out)
         self.assertFalse(payload["ok"])
-        self.assertEqual(payload["code"], "invalid_arguments")
-        self.assertTrue(payload["message"])
+        self.assertEqual(payload["error"]["code"], "invalid_arguments")
+        self.assertTrue(payload["error"]["message"])
+        self.assertEqual(set(payload), {"ok", "error"})
         self.assertIn("jobpipe: ", err)
         self.assertNotIn("usage:", out)
         self.assertNotIn("usage:", err)
@@ -639,7 +662,7 @@ class RunTests(ActionCase):
         self.assertEqual(code, 2)
         payload = json.loads(out)
         self.assertFalse(payload["ok"])
-        self.assertEqual(payload["code"], "invalid_arguments")
+        self.assertEqual(payload["error"]["code"], "invalid_arguments")
         self.assertNotIn("usage:", err)
 
     def test_unknown_lane_fails_closed_without_running_anything(self):

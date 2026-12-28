@@ -40,16 +40,21 @@ _NOT_SENT_RE = re.compile(
 _CONFIRM_RE = re.compile(
     r"\b(submitted|submission received|application received|confirmation|receipt|"
     r"successfully applied|thank you for applying)\b", re.I)
+# A sent-evidence note that mentions "no application fee" or "no application ID"
+# is not a negated submission. Require a submission verb/object after the
+# negative word so those phrases stay valid while real negations are refused.
 _NEGATED_SENT_RE = re.compile(
-    r"\b(?:not|never|no|did not|didn'?t|was not|wasn'?t|were not|weren'?t|"
-    r"has not|hasn'?t|have not|haven'?t|had not|hadn'?t|is not|isn'?t)\s+"
-    r"(?:yet\s+)?(?:been\s+)?(?:submit(?:ted)?|submission|send|sent|apply|applied|"
-    r"application)\b",
-    re.I)
-_NEGATED_CONFIRM_RE = re.compile(
-    r"\b(?:no|not|never|without)\s+(?:a\s+|any\s+|an\s+)?"
-    r"(?:submission|application)\b|\b"
-    r"(?:did not|didn'?t|never)\s+(?:submit|send|apply)\b",
+    r"\b(?:"
+    r"(?:not|never|did not|didn'?t|was not|wasn'?t|were not|weren'?t|"
+    r"has not|hasn'?t|have not|haven'?t|had not|hadn'?t|is not|isn'?t|"
+    r"am not)\s+(?:yet\s+)?(?:ever\s+|been\s+)?"
+    r"(?:submit(?:ted)?|submission|send|sending|sent|apply|applied|"
+    r"application\s+(?:was\s+|has\s+been\s+|is\s+)?(?:submitted|sent|made)|"
+    r"applied\s+through)"
+    r"|(?:no|without)\s+(?:a\s+|any\s+|an\s+)?"
+    r"(?:submission|submit(?:ted|ting)?|sending|"
+    r"application\s+(?:was\s+|has\s+been\s+|is\s+)?(?:submitted|sent|made))"
+    r")\b",
     re.I)
 
 
@@ -226,8 +231,7 @@ def reconcile(config, pr, outcome, note=""):
         raise ControlError("invalid_argument",
                            "PR #%s has no attempt_id; it cannot be reconciled" % pr)
     text = " ".join(str(note or "").split())
-    if outcome == "sent" and (_NEGATED_SENT_RE.search(text)
-                              or _NEGATED_CONFIRM_RE.search(text)):
+    if outcome == "sent" and _NEGATED_SENT_RE.search(text):
         raise ControlError(
             "invalid_argument",
             "--outcome sent conflicts with a note that says no submission was made",
