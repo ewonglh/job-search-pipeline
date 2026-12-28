@@ -692,6 +692,14 @@ python3 scripts/dashboard.py --json
 python3 scripts/dashboard_server.py --port 8765
 ```
 
+The default server is strictly GET-only and rejects every POST/PUT/PATCH/DELETE
+with 405. Enable the opt-in action endpoints only on purpose with
+`python3 scripts/dashboard_server.py --port 8765 --enable-actions` (or
+`jobpipe serve --enable-actions`). Actions require the CSRF token from
+`/jobs/api/v1/csrf`, a JSON body, a same-origin request and an `Idempotency-Key`
+header, and append an audit line to `actions.jsonl` in `data_dir`. See
+[dashboard operations](docs/dashboard-operations.md#opt-in-actions-phase-2b).
+
 The page is at `http://127.0.0.1:8765/`. The exact routes are `/`,
 `/index.html`, `/api/snapshot.json`, and `/healthz`; the same routes are
 available under the `/jobs` prefix for a Tailscale Serve mount. The API returns

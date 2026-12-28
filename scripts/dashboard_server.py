@@ -2,8 +2,11 @@
 """Read-only loopback HTTP entrypoint for the cached jobs dashboard."""
 import argparse
 import hashlib
+import json
 import mimetypes
 import re
+import secrets
+import ssl
 import sys
 import threading
 import time
@@ -14,6 +17,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 import dashboard
+import dashboard_actions
 import dashboard_state
 import dashboard_v1
 import projection
@@ -64,6 +68,13 @@ V1_QUERY_PATHS = frozenset((
 V1_STATE_PATHS = frozenset((
     "/jobs/api/v1/meta", "/jobs/api/v1/home", "/jobs/api/v1/needs-you",
     "/jobs/api/v1/companies", "/jobs/api/v1/setup", "/jobs/api/v1/activity"))
+ACTION_PATH_RE = re.compile(
+    r"^/jobs/api/v1/applications/(\d+)/(drop|retry|reconcile)/?$")
+ACTION_EXACT = {
+    "/jobs/api/v1/companies/hold": "hold",
+    "/jobs/api/v1/companies/unhold": "unhold",
+    "/jobs/api/v1/pipeline/run": "run",
+}
 SECURITY_HEADERS = (
     ("Cache-Control", "no-store, max-age=0"),
     ("Pragma", "no-cache"),
@@ -261,10 +272,20 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         # Do not print request or parser details to a runtime log.
         return
 
-    def __init__(self, server_address, handler_class, db_path=None):
+    def __init__(self, server_address, handler_class, db_path=None,
+                 actions_enabled=False, config_path=None):
         if not isinstance(server_address, tuple) or server_address[0] != HOST:
             raise ValueError("dashboard server must bind to 127.0.0.1")
         self.db_path = db_path
+        self.actions_enabled = bool(actions_enabled)
+        self.config_path = config_path
+        self.csrf_token = secrets.token_urlsafe(32)
+        self.action_locks = {}
+        self.action_locks_guard = threading.Lock()
+        self.idempotency = {}
+        self.idempotency_lock = threading.Lock()
+        self.mutation_attempts = {}
+        self.mutation_rate_lock = threading.Lock()
         self.view_cache = {}
         self.view_cache_generation = None
         self.view_cache_lock = threading.Lock()
@@ -272,6 +293,37 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         if self.server_address[0] != HOST:
             self.server_close()
             raise ValueError("dashboard server must bind to 127.0.0.1")
+
+    def acquire_action_target(self, key):
+        with self.action_locks_guard:
+            if key in self.action_locks:
+                return False
+            self.action_locks[key] = True
+            return True
+
+    def release_action_target(self, key):
+        with self.action_locks_guard:
+            self.action_locks.pop(key, None)
+
+    def allow_mutation(self, client_key="local"):
+        now = time.monotonic()
+        cutoff = now - dashboard_actions.MUTATION_RATE_WINDOW_SECONDS
+        with self.mutation_rate_lock:
+            if len(self.mutation_attempts) > 256:
+                expired = [
+                    key for key, stamps in self.mutation_attempts.items()
+                    if not any(stamp > cutoff for stamp in stamps)]
+                for key in expired:
+                    self.mutation_attempts.pop(key, None)
+            attempts = [
+                stamp for stamp in self.mutation_attempts.get(client_key, [])
+                if stamp > cutoff]
+            if len(attempts) >= dashboard_actions.MUTATION_RATE_LIMIT:
+                self.mutation_attempts[client_key] = attempts
+                return False
+            attempts.append(now)
+            self.mutation_attempts[client_key] = attempts
+            return True
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -416,12 +468,122 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _read_snapshot(self):
         return projection.read_snapshot(self.server.db_path)
 
-    def _send_json(self, status, value):
+    def _send_json(self, status, value, headers=()):
         body = dashboard._safe_json_response(value).encode("utf-8")
-        self._write_response(status, "application/json; charset=utf-8", body)
+        self._write_response(status, "application/json; charset=utf-8", body,
+                             headers=headers)
 
     def _send_view_json(self, status, value):
         self._send_json(status, _plain_view_value(value))
+
+    def _is_https_request(self):
+        for value in self.headers.get_all("X-Forwarded-Proto") or []:
+            if value.split(",", 1)[0].strip().lower() == "https":
+                return True
+        return isinstance(getattr(self, "connection", None), ssl.SSLSocket)
+
+    def _csrf_cookie(self):
+        parts = [
+            "%s=%s" % (dashboard_actions.CSRF_COOKIE_NAME,
+                       self.server.csrf_token),
+            "Path=/jobs/", "HttpOnly", "SameSite=Strict", "Max-Age=43200",
+        ]
+        if self._is_https_request():
+            parts.append("Secure")
+        return "; ".join(parts)
+
+    def _handle_csrf_get(self):
+        if not self.server.actions_enabled:
+            self._send_json(404, {
+                "ok": False, "code": "not_found",
+                "message": "actions are not enabled"})
+            return
+        token = self.server.csrf_token
+        cookie = self._csrf_cookie()
+        self._send_json(200, {
+            "csrf_token": token,
+            "cookie_name": dashboard_actions.CSRF_COOKIE_NAME,
+            "header_name": dashboard_actions.CSRF_HEADER_NAME,
+        }, headers=(("Set-Cookie", cookie),))
+
+    def _record_audit(self, action, target, key, ok, error_code=None,
+                      note=None, config=None):
+        if not self.server.actions_enabled or not action:
+            return
+        if config is None:
+            config = dashboard_actions.load_config(self.server.config_path)
+        if config is None:
+            return
+        directory = dashboard_actions.audit_directory(
+            config, self.server.config_path)
+        dashboard_actions.append_audit(directory, {
+            "actor": dashboard_actions.actor_from_headers(self.headers),
+            "action": action,
+            "target": target,
+            "idempotency_key": key,
+            "ok": ok,
+            "error_code": error_code,
+            "note": note,
+        })
+
+    def _store_idempotency(self, key, body_hash, status, body):
+        with self.server.idempotency_lock:
+            self.server.idempotency[key] = {
+                "body_hash": body_hash, "status": status, "body": body}
+            while len(self.server.idempotency) > 512:
+                self.server.idempotency.pop(
+                    next(iter(self.server.idempotency)))
+
+    def _replay_idempotent(self, cache_key, body_hash):
+        with self.server.idempotency_lock:
+            cached = self.server.idempotency.get(cache_key)
+        if cached is None:
+            return False
+        if cached.get("body_hash") != body_hash:
+            raise dashboard_actions.ActionError(
+                409, "idempotency_conflict",
+                "Idempotency-Key was already used with a different request body")
+        self._write_response(
+            cached["status"], "application/json; charset=utf-8", cached["body"],
+            headers=(("Idempotency-Replayed", "true"),))
+        return True
+
+    def _audit_activity_item(self, entry):
+        timestamp = entry.get("timestamp") or ""
+        action = entry.get("action") or "action"
+        target = entry.get("target") or ""
+        actor = entry.get("actor") or "local"
+        ok = bool(entry.get("ok"))
+        error_code = entry.get("error_code")
+        note = entry.get("note")
+        bits = ["by %s" % actor]
+        if target:
+            bits.append(target)
+        if error_code:
+            bits.append(error_code)
+        if note:
+            bits.append(note)
+        digest = hashlib.sha256(
+            "|".join((timestamp, action, target, actor,
+                      str(entry.get("idempotency_key") or ""))).encode("utf-8")
+        ).hexdigest()[:24]
+        return {
+            "id": "action-" + digest,
+            "type": "action",
+            "at": timestamp,
+            "title": "Action %s%s" % (action, "" if ok else " failed"),
+            "detail": " · ".join(bits),
+            "application_key": None,
+            "href": "/jobs/advanced/",
+            "timestamp": timestamp,
+            "actor": actor,
+            "action": action,
+            "target": target,
+            "ok": ok,
+            "error_code": error_code,
+            "note": note,
+            "idempotency_key": entry.get("idempotency_key"),
+        }
 
     def _send_cached_view_json(self, snapshot, route, query, builder):
         snapshot_id = snapshot.get("snapshot_id")
@@ -502,6 +664,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._write_response(404, "text/plain; charset=utf-8", b"not found\n")
             return
         path, separator, query = target.partition("?")
+        if path == "/jobs/api/v1/csrf":
+            if separator or "%" in path:
+                self._write_response(404, "text/plain; charset=utf-8", b"not found\n")
+                return
+            if not self._safe_get_only():
+                return
+            self._handle_csrf_get()
+            return
         if path == "/jobs/next" or path.startswith("/jobs/next/"):
             if ("%" in path
                     or any(ord(char) < 32 or ord(char) == 127 for char in query)):
@@ -800,7 +970,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if v1_query is not None:
             cache_query["q"] = v1_query
         try:
-            if route == "v1:meta":
+            if route == "v1:meta" and self.server.actions_enabled:
+                config = dashboard_actions.load_config(self.server.config_path)
+                capabilities = dashboard_actions.action_capabilities(config, True)
+                token = self.server.csrf_token
+                value = dashboard_v1.build_meta_view(
+                    snapshot, actions_enabled=True, capabilities=capabilities,
+                    csrf_token=token, config=config)
+                cookie = self._csrf_cookie()
+                body = dashboard._safe_json_response(
+                    _plain_view_value(value)).encode("utf-8")
+                self._write_response(
+                    200, "application/json; charset=utf-8", body,
+                    headers={"Set-Cookie": cookie})
+            elif route == "v1:meta":
                 self._send_cached_view_json(
                     snapshot, route, cache_query,
                     lambda: dashboard_v1.build_meta_view(snapshot))
@@ -845,10 +1028,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     snapshot, route, cache_query,
                     lambda: dashboard_v1.build_setup_view(snapshot))
             elif route == "v1:activity":
-                self._send_cached_view_json(
-                    snapshot, route, cache_query,
-                    lambda: dashboard_v1.build_activity_view(
-                        snapshot, v1_query))
+                if self.server.actions_enabled:
+                    config = dashboard_actions.load_config(self.server.config_path)
+                    directory = dashboard_actions.audit_directory(
+                        config, self.server.config_path)
+                    rows = dashboard_actions.read_audit(
+                        directory, v1_query.get("limit", 25))
+                    extra = [self._audit_activity_item(row) for row in rows]
+                    result = dashboard_v1.build_activity_view(
+                        snapshot, v1_query, extra_items=extra, config=config)
+                    result["actions"] = extra
+                    self._send_json(200, _plain_view_value(result))
+                else:
+                    self._send_cached_view_json(
+                        snapshot, route, cache_query,
+                        lambda: dashboard_v1.build_activity_view(
+                            snapshot, v1_query))
             elif route == "v1:diagnostics-sources":
                 self._send_cached_view_json(
                     snapshot, route, cache_query,
@@ -878,8 +1073,152 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         self.send_error(405)
 
+    def _action_error_body(self, error):
+        value = {"ok": False, "code": error.code, "message": error.message}
+        if error.hint:
+            value["hint"] = error.hint
+        return dashboard._safe_json_response(value).encode("utf-8")
+
     def do_POST(self):
-        self.send_error(405)
+        if not self.server.actions_enabled:
+            self.send_error(405)
+            return
+        target_path = self.path
+        if (not isinstance(target_path, str)
+                or len(target_path) > MAX_REQUEST_LINE
+                or any(char in target_path for char in ("\\", "#", "\x00", "?", "%"))):
+            self._send_json(404, {
+                "ok": False, "code": "not_found", "message": "not found"})
+            return
+        normalized_path = (target_path[:-1]
+                           if target_path.endswith("/") and target_path != "/"
+                           else target_path)
+        match = ACTION_PATH_RE.fullmatch(target_path)
+        pr = None
+        action = ACTION_EXACT.get(normalized_path)
+        if match:
+            pr = int(match.group(1))
+            action = match.group(2)
+        if action is None:
+            self._send_json(404, {
+                "ok": False, "code": "not_found", "message": "not found"})
+            return
+
+        key_values = self.headers.get_all("Idempotency-Key") or []
+        idem_key = (dashboard_actions._safe_text(key_values[0].strip(), 128)
+                    if len(key_values) == 1 else None)
+        audit_target = str(pr) if pr is not None else ""
+        config = None
+        lock_key = None
+        acquired = False
+        try:
+            config = dashboard_actions.load_config(self.server.config_path)
+            dashboard_actions.validate_origin(self.headers, config=config)
+            dashboard_actions.validate_csrf(self.headers, self.server.csrf_token)
+            client_key = (self.client_address[0]
+                          if self.client_address else "local")
+            if not self.server.allow_mutation(client_key):
+                raise dashboard_actions.ActionError(
+                    429, "rate_limited",
+                    "too many action attempts; try again shortly")
+            content_types = self.headers.get_all("Content-Type") or []
+            if (len(content_types) != 1
+                    or content_types[0].split(";", 1)[0].strip().lower()
+                    != "application/json"):
+                raise dashboard_actions.ActionError(
+                    415, "unsupported_media_type",
+                    "Content-Type must be application/json")
+            lengths = self.headers.get_all("Content-Length") or []
+            if (self.headers.get("Transfer-Encoding") or len(lengths) > 1
+                    or self.headers.get("Expect")):
+                raise dashboard_actions.ActionError(
+                    400, "validation_failed", "invalid request length")
+            try:
+                length = int(lengths[0]) if lengths else 0
+            except (TypeError, ValueError):
+                raise dashboard_actions.ActionError(
+                    400, "validation_failed", "invalid Content-Length") from None
+            if length < 0:
+                raise dashboard_actions.ActionError(
+                    400, "validation_failed", "invalid Content-Length")
+            if length > dashboard_actions.MAX_BODY_BYTES:
+                raise dashboard_actions.ActionError(
+                    413, "payload_too_large", "request body exceeds 64 KiB")
+            raw = self.rfile.read(length) if length else b""
+            if len(raw) != length:
+                raise dashboard_actions.ActionError(
+                    400, "validation_failed", "incomplete request body")
+            try:
+                text = raw.decode("utf-8")
+                payload = json.loads(text) if text.strip() else None
+            except (UnicodeError, ValueError):
+                raise dashboard_actions.ActionError(
+                    400, "validation_failed", "invalid JSON body") from None
+            idem_key = dashboard_actions.idempotency_key(self.headers)
+            params = dashboard_actions.validate_payload(action, payload, pr=pr)
+            body_hash = dashboard_actions.canonical_body_hash(payload)
+            cache_key = (normalized_path, idem_key)
+            if self._replay_idempotent(cache_key, body_hash):
+                return
+            if action in ("hold", "unhold"):
+                audit_target = params["company"]
+                lock_key = "company:" + " ".join(
+                    params["company"].split()).casefold()
+            elif action == "run":
+                audit_target = params["lane"]
+                lock_key = "pipeline:run"
+            else:
+                lock_key = "application:%d" % pr
+            if config is None:
+                raise dashboard_actions.ActionError(
+                    503, "config_unavailable",
+                    "jobpipe config is unavailable; run jobpipe init")
+            if not self.server.acquire_action_target(lock_key):
+                raise dashboard_actions.ActionError(
+                    409, "busy",
+                    "another action is already running for this target")
+            acquired = True
+            if self._replay_idempotent(cache_key, body_hash):
+                return
+            try:
+                result = dashboard_actions.execute(action, params, config)
+            except dashboard_actions.ActionError as exc:
+                body = self._action_error_body(exc)
+                self._record_audit(
+                    action, audit_target, idem_key, False, exc.code,
+                    exc.message, config)
+                self._write_response(
+                    exc.status, "application/json; charset=utf-8", body)
+                return
+            result_ok = bool(result.get("ok", True))
+            body = dashboard._safe_json_response(
+                _plain_view_value(result)).encode("utf-8")
+            self._store_idempotency(cache_key, body_hash, 200, body)
+            note = params.get("note") or params.get("reason")
+            self._record_audit(
+                action, audit_target, idem_key, result_ok,
+                None if result_ok else "action_failed", note, config)
+            self._write_response(200, "application/json; charset=utf-8", body)
+        except dashboard_actions.ActionError as exc:
+            if exc.code != "forbidden_origin":
+                self._record_audit(
+                    action, audit_target, idem_key, False, exc.code,
+                    exc.message, config)
+            self._write_response(
+                exc.status, "application/json; charset=utf-8",
+                self._action_error_body(exc))
+        except Exception:
+            self._record_audit(
+                action, audit_target, idem_key, False, "internal_error",
+                "action failed", config)
+            self._write_response(
+                500, "application/json; charset=utf-8",
+                dashboard._safe_json_response({
+                    "ok": False, "code": "internal_error",
+                    "message": "action failed"}).encode("utf-8"))
+        finally:
+            if acquired and lock_key is not None:
+                self.server.release_action_target(lock_key)
 
     def do_PUT(self):
         self.send_error(405)
@@ -906,6 +1245,11 @@ def build_parser():
                         help="loopback port (default: %(default)s)")
     parser.add_argument("--db", default=None,
                         help="projection database path; read-only")
+    parser.add_argument("--enable-actions", action="store_true",
+                        help="enable opt-in CSRF-protected POST actions under "
+                             "/jobs/api/v1/ (default: GET-only)")
+    parser.add_argument("--config", default=None,
+                        help="jobpipe config.yaml path used by enabled actions")
     return parser
 
 
@@ -915,8 +1259,9 @@ def main(argv=None):
         print("dashboard_server: port must be between 0 and 65535", file=sys.stderr)
         return 2
     try:
-        server = DashboardHTTPServer((HOST, args.port), DashboardHandler,
-                                     db_path=args.db)
+        server = DashboardHTTPServer(
+            (HOST, args.port), DashboardHandler, db_path=args.db,
+            actions_enabled=args.enable_actions, config_path=args.config)
     except (OSError, ValueError):
         print("dashboard_server: could not bind the private loopback endpoint",
               file=sys.stderr)

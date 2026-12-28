@@ -50,3 +50,41 @@ check was performed as part of the code change.
 
 - Limit rollout to the dashboard reader and preserved cache. Follow the
   [owner acceptance checks](#owner-acceptance-gate) before accepting the UI.
+
+## Opt-in actions (Phase 2b)
+
+The dashboard stays GET-only by default. POST actions exist only when the
+server is started with `--enable-actions` (or `jobpipe serve --enable-actions`):
+
+- `POST /jobs/api/v1/applications/{pr}/drop` (`note`)
+- `POST /jobs/api/v1/applications/{pr}/retry` (`note`)
+- `POST /jobs/api/v1/applications/{pr}/reconcile` (`outcome`, `note`)
+- `POST /jobs/api/v1/companies/hold` (`company`, optional `until`, `reason`)
+- `POST /jobs/api/v1/companies/unhold` (`company`)
+- `POST /jobs/api/v1/pipeline/run` (`lane` allowlisted; optional `apply` only
+  for `automerge` when `auto_merge: true`)
+- `GET /jobs/api/v1/csrf` issues the `jobpipe_csrf` cookie and token;
+  `GET /jobs/api/v1/meta` reports `actions_enabled` and capabilities and
+  includes the token.
+
+Every mutation requires a JSON body (64 KiB cap), an `Idempotency-Key` header,
+a same-origin `Origin` / `Sec-Fetch-Site`, and an `X-CSRF-Token` header matching
+the `jobpipe_csrf` cookie. Host and Origin are checked against an allowlist that
+always includes loopback hosts (`127.0.0.1`, `localhost`, `[::1]`); extend it
+with `dashboard.allowed_hosts` and `dashboard.allowed_origins` in `config.yaml`
+when the dashboard sits behind a proxy. The CSRF cookie gets `Secure` when
+TLS or `X-Forwarded-Proto: https` is present. Rate limits are tracked per client
+IP after origin and CSRF validation. Handlers call `jobpipe` / `jobpipe.control`
+only, serialize requests per target (409 `busy`), and replay duplicate
+`Idempotency-Key` values within the server run only when the canonical request
+body hash matches; reusing a key with a different body returns 409
+`idempotency_conflict`, and validation errors are never cached. Every completed
+attempt is appended to `<data_dir>/actions.jsonl` with actor
+(`Tailscale-User-Login` or `local`), UTC timestamp, action, target, idempotency
+key, result and error code. Secrets, tokens and cookies are never logged.
+`GET /jobs/api/v1/activity` includes the recent audit entries newest first with
+a bounded `limit` query.
+
+There are no Pause or Resume endpoints and no Pause capability. When enabling
+actions in a service unit, narrow writable paths to the job-search state
+directory and resume repository instead of widening the default read-only unit.

@@ -716,7 +716,76 @@ class RunTests(ActionCase):
                 execve.assert_not_called()
 
 
+class DropTests(ActionCase):
+    def test_control_drop_skips_allowed_states_refuses_others_and_mirrors(self):
+        self.prepare_shadow()
+        config = cfg.load(str(self.config))
+        for pr in (1, 3, 4, 7):
+            with self.subTest(pr=pr):
+                item = control.drop(config, pr, "owner dropped for testing")
+                self.assertEqual(item["status"], "skipped")
+                self.assertEqual(item["skip_note"], "owner dropped for testing")
+                self.assertEqual(self.shadow_app(pr)["state"], "skipped")
+        before = self.queue.read_bytes()
+        for pr, expected in ((5, "invalid_transition"), (6, "invalid_transition"),
+                             (99, "not_found")):
+            with self.subTest(pr=pr):
+                with self.assertRaises(control.ControlError) as caught:
+                    control.drop(config, pr, "refused")
+                self.assertEqual(caught.exception.code, expected)
+        with self.assertRaises(control.ControlError) as caught:
+            control.drop(config, 1, "   ")
+        self.assertEqual(caught.exception.code, "invalid_argument")
+        self.assertEqual(self.queue.read_bytes(), before)
+
+
+class RunCommandLayerTests(ActionCase):
+    def test_control_run_lane_command_guards_and_dispatches_apply(self):
+        config = cfg.load(str(self.config))
+        with self.assertRaises(control.ControlError) as caught:
+            control.run_lane_command(config, "rank", apply=True)
+        self.assertEqual(caught.exception.code, "invalid_argument")
+        with self.assertRaises(control.ControlError) as caught:
+            control.run_lane_command(config, "automerge", apply=True)
+        self.assertEqual(caught.exception.code, "auto_merge_disabled")
+        with self.assertRaises(control.ControlError) as caught:
+            control.run_lane_command(config, "rm -rf /")
+        self.assertEqual(caught.exception.code, "unknown_lane")
+        self.config.write_text(
+            self.config.read_text() + "auto_merge: true\n")
+        config = cfg.load(str(self.config))
+        completed = mock.Mock(
+            returncode=0,
+            stdout=json.dumps({"ok": True, "action": "run",
+                               "lane": "automerge", "apply": True,
+                               "returncode": 0}),
+            stderr="")
+        with mock.patch.object(control.subprocess, "run",
+                               return_value=completed) as run:
+            result = control.run_lane_command(config, "automerge", apply=True)
+        self.assertEqual(result, {"ok": True, "lane": "automerge",
+                                  "apply": True, "returncode": 0})
+        command = run.call_args[0][0]
+        self.assertIn("--apply", command)
+        self.assertEqual(command[:4], [sys.executable, "-m", "jobpipe", "run"])
+
+
 class CommandSurfaceTests(ActionCase):
+    def test_serve_enable_actions_flag_dispatches_to_dashboard_server(self):
+        with mock.patch.object(cli.os, "execve") as execve:
+            cli.main(["serve", "--config", str(self.config),
+                      "--enable-actions"])
+        program, command, env = execve.call_args[0]
+        self.assertEqual(program, sys.executable)
+        self.assertEqual(os.path.basename(command[1]), "dashboard_server.py")
+        self.assertEqual(command[2:], ["--enable-actions"])
+        self.assertEqual(env["JOBPIPE_CONFIG"], str(self.config))
+
+        with mock.patch.object(cli.os, "execve") as execve:
+            cli.main(["serve", "--config", str(self.config), "--", "--help"])
+        command = execve.call_args[0][1]
+        self.assertEqual(command[2:], ["--help"])
+
     def test_no_pause_or_resume_command_exists(self):
         parser = cli.build_parser()
         subparsers = next(action for action in parser._actions

@@ -698,12 +698,13 @@ class ServerRouteTests(unittest.TestCase):
         self.assertEqual(meta["version"], 1)
         self.assertEqual(meta["mode"], "flat")
         self.assertEqual(meta["approval"], "github")
+        self.assertFalse(meta["actions_enabled"])
         self.assertTrue(all(value is False
                             for value in meta["capabilities"].values()))
         self.assertEqual(
             set(meta["capabilities"]),
-            {"approve", "drop", "retry", "mark_sent", "hold", "pause", "run",
-             "settings"})
+            {"drop", "retry", "reconcile", "hold", "unhold", "run",
+             "approve_merge"})
         self.assertEqual(meta["timezone"], "UTC")
         self.assertTrue(meta["jobpipe_version"])
         self.assertEqual(headers.get("Cache-Control"), "private, no-cache")
