@@ -90,7 +90,7 @@ export function ApplicationDetailPage({
           ['blocked', 'failed', 'retry_later'].includes(status),
         )),
     reconcile: outcomeUnknown,
-    approveMerge: detail.merge_ready !== false && prNumber !== null,
+    approveMerge: detail.merge_ready === true && prNumber !== null,
   };
   const renderedActionIds = renderableActionIds(flags, can, prNumber !== null);
   const { links, suggested } = actionLinks(detail, renderedActionIds);

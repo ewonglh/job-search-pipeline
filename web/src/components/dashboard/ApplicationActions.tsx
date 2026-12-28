@@ -116,7 +116,6 @@ function ApplicationActionDialog({
 }) {
   const [note, setNote] = useState('');
   const submission = useActionSubmission();
-  const label = companyLabel(company, role);
   const noteText = note.trim();
   const copy = useMemo(
     () => dialogCopy(kind, company, role),
@@ -184,7 +183,7 @@ function ApplicationActionDialog({
           />
           {kind === 'drop' ? (
             <span className="action-field-hint">
-              A short note is required, for {label}.
+              A short note is required, for {companyLabel(company, role)}.
             </span>
           ) : null}
         </label>
@@ -332,7 +331,8 @@ export function HoldCompanyForm() {
         body,
         successMessage: `Put ${trimmedCompany} on hold.`,
       },
-      () => {
+      (result) => {
+        if (!result) return;
         setCompany('');
         setUntil('');
         setReason('');

@@ -9,6 +9,7 @@ export interface ActionsContextValue {
   readonly can: (capability: ActionCapability) => boolean;
   readonly csrfToken: string | null;
   readonly ensureCsrfToken: () => Promise<string>;
+  readonly refreshCsrfToken: () => Promise<string>;
   readonly refresh: () => void;
   readonly notify: (kind: ToastKind, message: string) => void;
 }
@@ -29,6 +30,8 @@ export const defaultActionsContext: ActionsContextValue = {
   can: () => false,
   csrfToken: null,
   ensureCsrfToken: () =>
+    Promise.reject(new Error('Dashboard actions are disabled.')),
+  refreshCsrfToken: () =>
     Promise.reject(new Error('Dashboard actions are disabled.')),
   refresh: () => undefined,
   notify: () => undefined,

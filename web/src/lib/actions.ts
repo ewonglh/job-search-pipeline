@@ -1,13 +1,5 @@
-export const ACTION_RUN_LANES = [
-  'discover',
-  'rank',
-  'tailor',
-  'automerge',
-  'enqueue',
-  'shadow-diff',
-] as const;
-
-export type RunLane = (typeof ACTION_RUN_LANES)[number];
+export type RunLane =
+  'discover' | 'rank' | 'tailor' | 'automerge' | 'enqueue' | 'shadow-diff';
 
 export type ActionCapability =
   'drop' | 'retry' | 'reconcile' | 'hold' | 'unhold' | 'run' | 'approve_merge';
@@ -153,11 +145,20 @@ export function formatActionError(error: ActionError): string {
 }
 
 export function formatConflictError(error: ActionError): string {
-  const message = withSentence(
-    error.message || 'This changed while you were working',
-  );
-  const hint = error.hint ? ` ${withSentence(error.hint)}` : '';
-  return `That changed while you were working. ${message} The page has been refreshed.${hint}`;
+  const message = withSentence(error.message);
+  const lowered = message.toLowerCase();
+  const generic =
+    !message ||
+    lowered === 'this changed while you were working.' ||
+    lowered === 'that changed while you were working.' ||
+    lowered === 'state changed.';
+  const parts = ['That changed while you were working.'];
+  if (!generic && !lowered.includes('changed while you were working')) {
+    parts.push(message);
+  }
+  parts.push('The page has been refreshed.');
+  if (error.hint) parts.push(withSentence(error.hint));
+  return parts.join(' ');
 }
 
 /** Generate a fresh UUID v4 Idempotency-Key for one action submission. */

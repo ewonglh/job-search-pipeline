@@ -612,6 +612,60 @@ class ActionServerCase(unittest.TestCase):
         self.assertEqual(mirrored, {
             1: "skipped", 2: "queued", 4: "queued", 8: "submitted"})
 
+    def test_drop_and_retry_refresh_views_after_mutation(self):
+        def snapshot_with_queue(*_args, **_kwargs):
+            snapshot = synthetic_snapshot()
+            rows = self.queue_rows()
+            snapshot["facts"]["attempts"] = [
+                {
+                    "application_id": None,
+                    "attempt_id": row.get("attempt_id"),
+                    "status": row["status"],
+                    "company": row["company"],
+                    "role": row["role"],
+                    "link": row["link"],
+                    "pr": row["pr"],
+                    "blocker_code": "manual_review",
+                }
+                for pr in (1, 2)
+                for row in (rows[pr],)
+            ]
+            return snapshot
+
+        with mock.patch.object(
+                projection, "read_snapshot", side_effect=snapshot_with_queue):
+            server = self.start_server(actions_enabled=True)
+            token, cookie = self.csrf()
+            status, _headers, first_body = self.raw_request(
+                "GET", "/jobs/api/v1/needs-you")
+            self.assertEqual(status, 200, first_body)
+            self.assertEqual(json.loads(first_body)["total"], 2)
+            self.assertTrue(server.view_cache)
+
+            status, _headers, drop_body = self.post(
+                "/jobs/api/v1/applications/1/drop",
+                {"note": "no longer interested"}, key="refresh-drop-1",
+                token=token, cookie=cookie)
+            self.assertEqual(status, 200, drop_body)
+            self.assertEqual(server.view_cache, {})
+            status, _headers, second_body = self.raw_request(
+                "GET", "/jobs/api/v1/needs-you")
+            self.assertEqual(status, 200, second_body)
+            second = json.loads(second_body)
+            self.assertEqual(second["total"], 1)
+            self.assertEqual(second["items"][0]["company"], "Example 2")
+
+            status, _headers, retry_body = self.post(
+                "/jobs/api/v1/applications/2/retry",
+                {"note": "fixed the form"}, key="refresh-retry-2",
+                token=token, cookie=cookie)
+            self.assertEqual(status, 200, retry_body)
+            self.assertEqual(server.view_cache, {})
+            status, _headers, third_body = self.raw_request(
+                "GET", "/jobs/api/v1/needs-you")
+            self.assertEqual(status, 200, third_body)
+            self.assertEqual(json.loads(third_body)["total"], 0)
+
     def test_hold_unhold_end_to_end_and_policy_sync(self):
         self.start_server(actions_enabled=True)
         token, cookie = self.csrf()

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -41,6 +41,17 @@ function responseJson(value: unknown, status = 200) {
   };
 }
 
+function responseNonJson(status: number) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: () => null },
+    json: async () => {
+      throw new SyntaxError('Unexpected token in non-JSON response');
+    },
+  };
+}
+
 function installFetch(handler?: Handler) {
   const calls: RecordedCall[] = [];
   const fetchMock = vi.fn(
@@ -58,11 +69,11 @@ function installFetch(handler?: Handler) {
         body,
       };
       calls.push(call);
+      const handled = handler ? await handler(call) : undefined;
+      if (handled !== undefined) return handled;
       if (url.pathname === '/jobs/api/v1/csrf') {
         return responseJson({ csrf_token: 'csrf-token-1' });
       }
-      const handled = handler ? await handler(call) : undefined;
-      if (handled !== undefined) return handled;
       return responseJson({ ok: true, action: 'test' });
     },
   );
@@ -232,6 +243,32 @@ describe('Read-only mode', () => {
       ).toBe(true),
     );
   });
+
+  it('fails closed when detail merge_ready is missing', async () => {
+    installFetch();
+    renderWithActions(
+      <ApplicationDetailPage
+        detail={{ ...detailWithQueue('blocked'), merge_ready: undefined }}
+      />,
+      enabledMetaModel({ approve_merge: true }),
+    );
+    expect(
+      screen.queryByRole('button', { name: /Approve and merge/ }),
+    ).toBeNull();
+    const link = screen.getByRole('link', {
+      name: 'Open review pull request',
+    });
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    await waitFor(() =>
+      expect(
+        vi
+          .mocked(fetch)
+          .mock.calls.some(([input]) =>
+            String(input).includes('/jobs/api/v1/csrf'),
+          ),
+      ).toBe(true),
+    );
+  });
 });
 
 describe('Action API client headers and idempotency', () => {
@@ -316,6 +353,87 @@ describe('Action API client headers and idempotency', () => {
     expect(postCalls(calls)[1]!.headers.get('Idempotency-Key')).toBe(firstKey);
     expect(postCalls(calls)[1]!.body).toEqual({ company: 'Netflix' });
     expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('refetches the CSRF token and retries exactly once after a 403 csrf_failed', async () => {
+    let csrfFetches = 0;
+    let postAttempts = 0;
+    const { calls } = installFetch((call) => {
+      if (call.url.pathname === '/jobs/api/v1/csrf') {
+        csrfFetches += 1;
+        return responseJson({ csrf_token: `csrf-token-${csrfFetches}` });
+      }
+      if (call.method === 'POST') {
+        postAttempts += 1;
+        if (postAttempts === 1) {
+          return responseJson(
+            {
+              ok: false,
+              code: 'csrf_failed',
+              message: 'The action security token was rejected.',
+            },
+            403,
+          );
+        }
+        return responseJson({ ok: true, action: 'hold' });
+      }
+      return undefined;
+    });
+    const user = userEvent.setup();
+    const { onRefresh } = renderWithActions(
+      <CompaniesPage model={companiesModel()} />,
+    );
+    await user.type(screen.getByLabelText('Company'), 'Netflix');
+    await user.click(screen.getByRole('button', { name: 'Hold company' }));
+    expect(await screen.findByText('Put Netflix on hold.')).toBeInTheDocument();
+    const posts = postCalls(calls);
+    expect(posts).toHaveLength(2);
+    expect(csrfFetches).toBe(2);
+    expect(posts[0]!.headers.get('X-CSRF-Token')).toBe('csrf-token-1');
+    expect(posts[1]!.headers.get('X-CSRF-Token')).toBe('csrf-token-2');
+    expect(posts[1]!.headers.get('Idempotency-Key')).toBe(
+      posts[0]!.headers.get('Idempotency-Key'),
+    );
+    expect(posts[1]!.body).toEqual({ company: 'Netflix' });
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops after one retry when a repeated 403 csrf_failed still fails', async () => {
+    let csrfFetches = 0;
+    const { calls } = installFetch((call) => {
+      if (call.url.pathname === '/jobs/api/v1/csrf') {
+        csrfFetches += 1;
+        return responseJson({ csrf_token: `csrf-token-${csrfFetches}` });
+      }
+      if (call.method === 'POST') {
+        return responseJson(
+          {
+            ok: false,
+            code: 'csrf_failed',
+            message: 'The action security token was rejected.',
+          },
+          403,
+        );
+      }
+      return undefined;
+    });
+    const user = userEvent.setup();
+    const { onRefresh } = renderWithActions(
+      <CompaniesPage model={companiesModel()} />,
+    );
+    await user.type(screen.getByLabelText('Company'), 'Netflix');
+    await user.click(screen.getByRole('button', { name: 'Hold company' }));
+    const alerts = await screen.findAllByRole('alert');
+    expect(
+      alerts.some((element) =>
+        element.textContent?.includes(
+          'The action security token was rejected.',
+        ),
+      ),
+    ).toBe(true);
+    expect(postCalls(calls)).toHaveLength(2);
+    expect(csrfFetches).toBe(2);
+    expect(onRefresh).not.toHaveBeenCalled();
   });
 });
 
@@ -449,6 +567,48 @@ describe('Application actions', () => {
     );
     expect(postCalls(calls)[0]!.body).toEqual({ note: 'closed posting' });
   });
+
+  it('ignores a double submit while the first request is in flight', async () => {
+    const pending: { release?: (value: unknown) => void } = {};
+    const { calls } = installFetch((call) => {
+      if (call.method !== 'POST') return undefined;
+      return new Promise((resolve) => {
+        pending.release = resolve;
+      });
+    });
+    const user = userEvent.setup();
+    const { onRefresh } = renderWithActions(
+      <ApplicationDetailPage detail={detailWithQueue('blocked')} />,
+      enabledMetaModel({ approve_merge: false }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Drop' }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(
+      within(dialog).getByLabelText('Why are you dropping it?'),
+      'no longer interested',
+    );
+    const form = dialog.querySelector('form') as HTMLFormElement;
+    act(() => {
+      form.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+      form.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
+    await waitFor(() => expect(postCalls(calls)).toHaveLength(1));
+    expect(
+      within(dialog).getByRole('button', { name: 'Working…' }),
+    ).toBeDisabled();
+    expect(postCalls(calls)).toHaveLength(1);
+    expect(pending.release).toBeTypeOf('function');
+    pending.release?.(responseJson({ ok: true, action: 'drop' }));
+    expect(
+      await screen.findByText('Dropped Acme & Co application.'),
+    ).toBeInTheDocument();
+    expect(postCalls(calls)).toHaveLength(1);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('Company hold and release actions', () => {
@@ -483,6 +643,9 @@ describe('Company hold and release actions', () => {
       reason: 'campus cap until January',
     });
     expect(await screen.findByText('Put TikTok on hold.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Company')).toHaveValue('');
+    expect(screen.getByLabelText('Hold until (optional)')).toHaveValue('');
+    expect(screen.getByLabelText('Reason (optional)')).toHaveValue('');
 
     const byteDanceRow = screen
       .getByText('ByteDance')
@@ -503,6 +666,51 @@ describe('Company hold and release actions', () => {
     );
     expect(postCalls(calls)[1]!.body).toEqual({ company: 'ByteDance' });
     expect(onRefresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps hold form values when the hold fails with a conflict', async () => {
+    const { calls } = installFetch((call) => {
+      if (call.method === 'POST') {
+        return responseJson(
+          {
+            ok: false,
+            code: 'state_changed',
+            message: 'The company hold changed.',
+          },
+          409,
+        );
+      }
+      return undefined;
+    });
+    const user = userEvent.setup();
+    const { onRefresh } = renderWithActions(
+      <CompaniesPage model={companiesModel()} />,
+    );
+    await user.type(screen.getByLabelText('Company'), 'TikTok');
+    await user.type(
+      screen.getByLabelText('Hold until (optional)'),
+      '2027-01-01',
+    );
+    await user.type(
+      screen.getByLabelText('Reason (optional)'),
+      'campus cap until January',
+    );
+    await user.click(screen.getByRole('button', { name: 'Hold company' }));
+    await waitFor(() => expect(postCalls(calls)).toHaveLength(1));
+    const alerts = await screen.findAllByRole('alert');
+    expect(
+      alerts.some((element) =>
+        element.textContent?.includes('The page has been refreshed.'),
+      ),
+    ).toBe(true);
+    expect(screen.getByLabelText('Company')).toHaveValue('TikTok');
+    expect(screen.getByLabelText('Hold until (optional)')).toHaveValue(
+      '2027-01-01',
+    );
+    expect(screen.getByLabelText('Reason (optional)')).toHaveValue(
+      'campus cap until January',
+    );
+    expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -576,11 +784,47 @@ describe('Conflicts and errors', () => {
       within(dialog).getByRole('button', { name: 'Drop application' }),
     );
     await waitFor(() => expect(postCalls(calls)).toHaveLength(1));
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('That changed while you were working.');
-    expect(alert).toHaveTextContent('The page has been refreshed.');
+    const alerts = await screen.findAllByRole('alert');
+    const conflict = alerts.find((element) =>
+      element.textContent?.includes('The page has been refreshed.'),
+    );
+    expect(conflict).toHaveTextContent('That changed while you were working.');
+    expect(conflict).toHaveTextContent('The page has been refreshed.');
     expect(onRefresh).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('does not duplicate the conflict sentence for non-JSON 409 responses', async () => {
+    const { calls } = installFetch((call) => {
+      if (call.method === 'POST') return responseNonJson(409);
+      return undefined;
+    });
+    const user = userEvent.setup();
+    const { onRefresh } = renderWithActions(
+      <NeedsYouPage model={needsYouWithBlockedItem()} kind="all" />,
+      enabledMetaModel({ approve_merge: false }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Drop' }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(
+      within(dialog).getByLabelText('Why are you dropping it?'),
+      'no longer interested',
+    );
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Drop application' }),
+    );
+    await waitFor(() => expect(postCalls(calls)).toHaveLength(1));
+    expect(
+      await screen.findByText(
+        'That changed while you were working. The page has been refreshed.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        'That changed while you were working. This changed while you were working.',
+      ),
+    ).toBeNull();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
   it('parses nested structured error responses into a plain error toast', async () => {
@@ -671,9 +915,62 @@ describe('Conflicts and errors', () => {
     await user.click(
       within(dialog).getByRole('button', { name: 'Drop application' }),
     );
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'The page has been refreshed.',
+    const conflictAlerts = await screen.findAllByRole('alert');
+    expect(
+      conflictAlerts.some((element) =>
+        element.textContent?.includes('The page has been refreshed.'),
+      ),
+    ).toBe(true);
+    await waitFor(() => expect(needsYouLoads).toBeGreaterThanOrEqual(2));
+    expect(
+      await screen.findByText(
+        'Nothing needs you right now. New requests will show up here.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('refreshes current page data through App after a successful drop', async () => {
+    window.history.replaceState({}, '', '/jobs/needs-you/');
+    let needsYouLoads = 0;
+    const { calls } = installFetch((call) => {
+      if (call.method === 'POST') {
+        return responseJson({ ok: true, action: 'drop' });
+      }
+      if (call.url.pathname === '/jobs/api/v1/meta') {
+        return responseJson(enabledMetaModel({ approve_merge: false }), 200);
+      }
+      if (call.url.pathname.endsWith('/shell.json')) {
+        return responseJson(shellView('/jobs/needs-you/'), 200);
+      }
+      if (call.url.pathname === '/jobs/api/v1/needs-you') {
+        needsYouLoads += 1;
+        return responseJson(
+          needsYouLoads === 1
+            ? needsYouWithBlockedItem()
+            : { ...needsYouWithBlockedItem(), items: [], total: 0 },
+          200,
+        );
+      }
+      return undefined;
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    expect(
+      await screen.findByRole('heading', { name: 'Needs You', level: 1 }),
+    ).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Drop' }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(
+      within(dialog).getByLabelText('Why are you dropping it?'),
+      'no longer interested',
     );
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Drop application' }),
+    );
+    expect(
+      await screen.findByText('Dropped Acme & Co application.'),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(postCalls(calls)).toHaveLength(1));
     await waitFor(() => expect(needsYouLoads).toBeGreaterThanOrEqual(2));
     expect(
       await screen.findByText(

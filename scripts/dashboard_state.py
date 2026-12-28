@@ -91,6 +91,8 @@ def resolve_paths(config=None):
                  or _clean_path(os.path.join(
                      os.path.expanduser("~"), ".local", "state",
                      "orca-pipelines", "automerge-state.json")))
+    queue = (_env_path("JOBSEARCH_QUEUE")
+             or os.path.join(data_dir, "queue.yaml"))
     return {
         "config": config,
         "config_path": config_path,
@@ -99,6 +101,7 @@ def resolve_paths(config=None):
         "skipped": skipped,
         "deadlines": deadlines,
         "automerge": automerge,
+        "queue": queue,
     }
 
 
@@ -606,7 +609,7 @@ def fingerprint():
     paths = resolve_paths()
     parts = []
     for key in ("config_path", "data_dir", "gates", "skipped", "deadlines",
-                "automerge"):
+                "automerge", "queue"):
         path = paths.get(key)
         if not path:
             parts.append("%s:missing" % key)

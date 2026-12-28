@@ -37,7 +37,7 @@ export interface ActionSubmission {
  * reuses the same key and body.
  */
 export function useActionSubmission(): ActionSubmission {
-  const { ensureCsrfToken, notify, refresh } = useActions();
+  const { ensureCsrfToken, refreshCsrfToken, notify, refresh } = useActions();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<ActionError | null>(null);
   const [failed, setFailed] = useState<FailedRequest | null>(null);
@@ -50,14 +50,26 @@ export function useActionSubmission(): ActionSubmission {
       busyRef.current = true;
       setSubmitting(true);
       setError(null);
-      try {
-        const csrfToken = await ensureCsrfToken();
-        const result = await postAction<unknown>({
+      const post = (csrfToken: string) =>
+        postAction<unknown>({
           path: request.path,
           body: request.body,
           csrfToken,
           idempotencyKey: key,
         });
+      try {
+        const csrfToken = await ensureCsrfToken();
+        let result: unknown;
+        try {
+          result = await post(csrfToken);
+        } catch (caught) {
+          const firstError = ActionError.from(caught);
+          if (firstError.status !== 403 || firstError.code !== 'csrf_failed') {
+            throw firstError;
+          }
+          const freshToken = await refreshCsrfToken();
+          result = await post(freshToken);
+        }
         setFailed(null);
         notify('success', request.successMessage);
         refresh();
@@ -72,7 +84,6 @@ export function useActionSubmission(): ActionSubmission {
           setFailed(null);
           notify('error', formatConflictError(actionError));
           refresh();
-          latestDone.current?.(null);
         } else {
           setFailed(null);
           notify('error', formatActionError(actionError));
@@ -82,7 +93,7 @@ export function useActionSubmission(): ActionSubmission {
         setSubmitting(false);
       }
     },
-    [ensureCsrfToken, notify, refresh],
+    [ensureCsrfToken, refreshCsrfToken, notify, refresh],
   );
 
   const submit = useCallback(

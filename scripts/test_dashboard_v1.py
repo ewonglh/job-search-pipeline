@@ -430,6 +430,19 @@ class FlatStateTests(unittest.TestCase):
                 state = state_reader.load_state(today=date(2026, 12, 28))
                 self.assertNotIn("pause", state)
 
+    def test_fingerprint_changes_with_queue_store(self):
+        with tempfile.TemporaryDirectory() as root:
+            paths, env = _write_fixture(root)
+            queue = os.path.join(paths["data_dir"], "queue.yaml")
+            with open(queue, "w", encoding="utf-8") as stream:
+                stream.write("[]\n")
+            with mock.patch.dict(os.environ, env, clear=False):
+                first = state_reader.fingerprint()
+                with open(queue, "a", encoding="utf-8") as stream:
+                    stream.write("- pr_number: 1\n  status: blocked\n")
+                second = state_reader.fingerprint()
+                self.assertNotEqual(first, second)
+
 
 class BuilderTests(unittest.TestCase):
     def setUp(self):

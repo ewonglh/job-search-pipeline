@@ -59,35 +59,49 @@ export function ActionsProvider({
   const [csrfToken, setCsrfToken] = useState<string | null>(null);
   const csrfRef = useRef<string | null>(null);
   const csrfPromise = useRef<Promise<string> | null>(null);
+  const csrfGeneration = useRef(0);
   const [toasts, setToasts] = useState<readonly Toast[]>([]);
   const nextToastId = useRef(0);
   const timers = useRef(new Map<number, number>());
 
-  const loadCsrfToken = useCallback(async () => {
-    if (!enabled) {
-      throw new ActionError({
-        status: 403,
-        code: 'capability_disabled',
-        message: 'Actions are disabled on this dashboard.',
-      });
-    }
-    if (csrfRef.current) return csrfRef.current;
-    if (!csrfPromise.current) {
-      csrfPromise.current = fetchCsrfToken()
-        .then((token) => {
-          csrfRef.current = token;
-          setCsrfToken(token);
-          return token;
-        })
-        .finally(() => {
-          csrfPromise.current = null;
+  const loadCsrfToken = useCallback(
+    async (forceRefresh = false) => {
+      if (!enabled) {
+        throw new ActionError({
+          status: 403,
+          code: 'capability_disabled',
+          message: 'Actions are disabled on this dashboard.',
         });
-    }
-    return csrfPromise.current;
-  }, [enabled]);
+      }
+      if (!forceRefresh && csrfRef.current) return csrfRef.current;
+      if (forceRefresh) {
+        csrfGeneration.current += 1;
+        csrfRef.current = null;
+        csrfPromise.current = null;
+      }
+      if (!csrfPromise.current) {
+        const generation = csrfGeneration.current;
+        const promise = fetchCsrfToken()
+          .then((token) => {
+            if (csrfGeneration.current === generation) {
+              csrfRef.current = token;
+              setCsrfToken(token);
+            }
+            return token;
+          })
+          .finally(() => {
+            if (csrfPromise.current === promise) csrfPromise.current = null;
+          });
+        csrfPromise.current = promise;
+      }
+      return csrfPromise.current;
+    },
+    [enabled],
+  );
 
   useEffect(() => {
     if (!enabled) {
+      csrfGeneration.current += 1;
       csrfRef.current = null;
       csrfPromise.current = null;
       return;
@@ -123,6 +137,10 @@ export function ActionsProvider({
   }, []);
 
   const ensureCsrfToken = useCallback(() => loadCsrfToken(), [loadCsrfToken]);
+  const refreshCsrfToken = useCallback(
+    () => loadCsrfToken(true),
+    [loadCsrfToken],
+  );
 
   const can = useCallback(
     (capability: ActionCapability) =>
@@ -137,10 +155,20 @@ export function ActionsProvider({
       can,
       csrfToken: enabled ? csrfToken : null,
       ensureCsrfToken,
+      refreshCsrfToken,
       refresh: onRefresh,
       notify,
     }),
-    [enabled, capabilities, can, csrfToken, ensureCsrfToken, onRefresh, notify],
+    [
+      enabled,
+      capabilities,
+      can,
+      csrfToken,
+      ensureCsrfToken,
+      refreshCsrfToken,
+      onRefresh,
+      notify,
+    ],
   );
 
   return (
