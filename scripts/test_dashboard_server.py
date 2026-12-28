@@ -307,7 +307,7 @@ def test_react_bundle_and_view_routes_are_read_only_and_csp_restricted():
                     urlencode({"path": "/jobs/applications/"}))
                 shell = json.loads(body)
                 assert status == 200
-                assert shell["navigation"]["items"][1]["current"]
+                assert shell["navigation"]["items"][2]["current"]
 
                 list_query = urlencode({"q": "Acme", "stage": "Interview",
                                         "sort": "company", "dir": "asc",
@@ -378,6 +378,10 @@ def test_react_bundle_and_view_routes_are_read_only_and_csp_restricted():
                 status, headers, _body = request_without_redirect(
                     base + "/jobs/next/analytics/?x=1")
                 assert status == 302 and headers.get("Location") == "/jobs/analytics/?x=1"
+                status, headers, _body = request_without_redirect(
+                    base + "/jobs/next/needs-you/?kind=approve")
+                assert status == 302 and headers.get("Location") == (
+                    "/jobs/needs-you/?kind=approve")
                 status, headers, _body = request_without_redirect(
                     base + "/jobs/next/?view=board")
                 assert status == 302 and headers.get("Location") == "/jobs/?view=board"
@@ -522,8 +526,9 @@ def test_every_react_view_json_endpoint_returns_plain_text_and_keeps_classic_par
                 check_plain(payload)
 
             shell = payloads[1]
-            assert shell["navigation"]["items"][2]["current"] is True
-            assert shell["navigation"]["items"][2]["href"] == "/jobs/analytics/"
+            assert shell["navigation"]["items"][-1]["current"] is True
+            assert shell["navigation"]["items"][-1]["href"] == "/jobs/advanced/"
+            assert shell["navigation"]["items"][-1]["label"] == "Advanced"
             analytics = payloads[4]
             expected_state = server_module.explorer.parse_query(custom)
             expected_report = dashboard_charts.build_report(
@@ -546,9 +551,23 @@ def test_every_react_view_json_endpoint_returns_plain_text_and_keeps_classic_par
 
             for route in ("/jobs/analytics/?" + custom,
                           "/jobs/tailoring/",
-                          "/jobs/system-health/#source-queue"):
-                status, _headers, _body = request(base + route.split("#", 1)[0])
+                          "/jobs/system-health/#source-queue",
+                          "/jobs/needs-you/?kind=approve",
+                          "/jobs/companies/",
+                          "/jobs/setup/",
+                          "/jobs/advanced/?tab=sources"):
+                status, headers, _body = request(base + route.split("#", 1)[0])
                 assert status == 200, route
+                assert headers.get("Content-Security-Policy") == server_module.SPA_CSP
+            for path in ("/jobs/needs-you/", "/jobs/companies/",
+                         "/jobs/setup/", "/jobs/advanced/",
+                         "/jobs/analytics/", "/jobs/tailoring/",
+                         "/jobs/system-health/"):
+                status, _headers, body = request(
+                    base + "/jobs/api/view/shell.json?" +
+                    urlencode({"path": path}))
+                assert status == 200, path
+                assert len(json.loads(body)["navigation"]["items"]) == 6
             status, headers, _body = request_without_redirect(
                 base + "/jobs/next/analytics/?x=1")
             assert status == 302 and headers.get("Location") == "/jobs/analytics/?x=1"

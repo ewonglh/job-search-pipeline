@@ -795,6 +795,13 @@ def _today_summary(snapshot):
     }
 
 
+def needs_you_count(snapshot, now=None):
+    """Count open Needs You items without exposing the full inbox."""
+    today = now.date() if isinstance(now, datetime) else now
+    state = state_reader.load_state(today=today)
+    return len(_derive_needs_you(snapshot, state, now=now))
+
+
 def build_home_view(snapshot, now=None):
     today = now.date() if isinstance(now, datetime) else now
     state = state_reader.load_state(today=today)
@@ -817,6 +824,7 @@ def build_home_view(snapshot, now=None):
     funnel = [{
         "stage": label,
         "key": key,
+        "icon": copy.stage_icon(key),
         "count": counts.get(key, 0),
         "href": "/jobs/applications/?stage={}".format(key),
     } for key, label in copy.FUNNEL_STAGES]
@@ -936,6 +944,7 @@ def _application_view_row(row, app, attempts, state, needs_item):
         "role": row.get("role", "Role unknown"),
         "stage": stage,
         "stage_label": copy.stage_label(stage),
+        "stage_icon": copy.stage_icon(stage),
         "needs_you": needs_item is not None,
         "next_step": _next_step(stage, needs_item, policy),
         "last_update": _last_update(row, attempts),
@@ -1015,6 +1024,7 @@ def build_applications_view(snapshot, query, now=None):
         return {"key": stage_key,
                 "stage": copy.stage_label(stage_key),
                 "label": copy.stage_label(stage_key),
+                "icon": copy.stage_icon(stage_key),
                 "count": len(lane),
                 "rows": lane[:LANE_SIZE]}
 
@@ -1180,7 +1190,6 @@ def build_application_detail_view(snapshot, key, now=None):
         label, _meaning = dashboard.APPLICATION_DETAIL_STATUS_LABELS.get(
             ("queue", queue_status), (queue_status or "Queue attempt", ""))
         blocker = attempt.get("blocker_code")
-        blocker_text = _display(blocker, "", 80) if blocker else ""
         plain = copy.describe_reason(
             blocker or queue_status, detail=_attempt_note(attempt))
         detail_bits = [plain["headline"]] if plain["headline"] else []
@@ -1190,8 +1199,6 @@ def build_application_detail_view(snapshot, key, now=None):
                 (_display(attempt.get("attempt_state"), "", 48), ""))
             if state_label:
                 detail_bits.append("Attempt state: {}".format(state_label))
-        if blocker_text:
-            detail_bits.append("Blocker: {}".format(blocker_text))
         timeline.append({
             "at": _iso_timestamp(_attempt_time(
                 attempt, "updated_at", "submitted_at", "outcome_unknown_at",
@@ -1227,6 +1234,7 @@ def build_application_detail_view(snapshot, key, now=None):
         },
         "stage": stage,
         "stage_label": copy.stage_label(stage),
+        "stage_icon": copy.stage_icon(stage),
         "stage_meaning": detail.get("status_meaning"),
         "next_actions": actions,
         "timeline": timeline,
@@ -1370,10 +1378,6 @@ def _derive_activity(snapshot, state, now=None):
         stage = copy.funnel_stage_for_application(
             status, (), row.get("applied_date"))
         detail_bits = ["{} · {}".format(company, role)]
-        raw_stage = row.get("stage") or row.get("status")
-        if isinstance(raw_stage, str) and raw_stage.strip():
-            detail_bits.append("Recorded stage code: {}".format(
-                _display(raw_stage, "", 80)))
         if row.get("stage_since"):
             items.append({
                 "id": _stable_item_id("act", "application", application_key,

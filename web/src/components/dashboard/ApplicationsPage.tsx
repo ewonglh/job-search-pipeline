@@ -1,21 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  ArrowDown,
-  ArrowUp,
-  Calendar,
-  ChevronLeft,
-  ChevronDown,
-  ChevronRight,
-  ArrowUpDown,
-  Check,
-} from 'lucide-react';
-import { InfoPopover } from '@/components/InfoPopover';
+import { Check, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { StatusIcon as StatusIconView } from '@/components/StatusIcon';
 import {
   Select,
   SelectContent,
-  SelectGroup,
-  SelectGroupLabel,
   SelectIcon,
   SelectItem,
   SelectItemIndicator,
@@ -23,34 +11,60 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { formatDate } from '@/lib/format';
 import type {
-  ApplicationLane,
-  ApplicationListRow,
-  ApplicationListViewModel,
-  ApplicationStageFilterOption,
-  StatusIcon,
+  V1ApplicationRow,
+  V1ApplicationsViewModel,
+  V1BoardLane,
 } from '@/types';
+
+type ListOverrides = {
+  readonly q?: string;
+  readonly stage?: string;
+  readonly view?: 'table' | 'board';
+  readonly page?: number;
+};
+
+function listHref(
+  model: V1ApplicationsViewModel,
+  overrides: ListOverrides = {},
+): string {
+  const { filters } = model;
+  const params = new URLSearchParams();
+  const q = overrides.q ?? filters.q;
+  const stage = overrides.stage ?? filters.stage;
+  const view = overrides.view ?? model.view;
+  const page = overrides.page ?? 1;
+  if (q) params.set('q', q);
+  if (stage && stage !== 'all') params.set('stage', stage);
+  if (filters.company) params.set('company', filters.company);
+  params.set('sort', filters.sort);
+  params.set('dir', filters.dir);
+  if (view !== 'table') params.set('view', view);
+  if (page > 1) params.set('page', String(page));
+  return `/jobs/applications/?${params.toString()}`;
+}
 
 export function ApplicationsPage({
   model,
 }: {
-  readonly model: ApplicationListViewModel;
+  readonly model: V1ApplicationsViewModel;
 }) {
   const filterFormRef = useRef<HTMLFormElement>(null);
   const stageInputRef = useRef<HTMLInputElement>(null);
-  const stageItems = [
-    model.filters.all_stages,
-    ...model.filters.stage_groups.flatMap((group) => group.options),
-  ].map(({ value, label }) => ({ value, label }));
+  const stageItems = model.filters.stages.map(({ key, label }) => ({
+    value: key,
+    label,
+  }));
 
   return (
     <main className="page-content applications-page" id="main">
-      <h1 className="page-title">{model.title}</h1>
+      <h1 className="page-title">Applications</h1>
       <div className="applications-toolbar">
         <form
           className="applications-filters"
           method="get"
-          action={model.filters.action}
+          action="/jobs/applications/"
           aria-label="Application filters"
           ref={filterFormRef}
         >
@@ -58,13 +72,13 @@ export function ApplicationsPage({
             type="search"
             name="q"
             maxLength={120}
-            defaultValue={model.filters.search_value}
-            aria-label={model.filters.search_label}
-            placeholder={model.filters.search_label}
+            defaultValue={model.filters.q}
+            aria-label="Search applications"
+            placeholder="Search company or role"
           />
           <Select
-            key={model.filters.stage_value}
-            defaultValue={model.filters.stage_value}
+            key={model.filters.stage}
+            defaultValue={model.filters.stage}
             items={stageItems}
             onValueChange={(value) => {
               if (typeof value !== 'string') return;
@@ -74,7 +88,7 @@ export function ApplicationsPage({
           >
             <SelectTrigger
               className="applications-stage-select"
-              aria-label={model.filters.stage_label}
+              aria-label="Stage"
             >
               <SelectValue />
               <SelectIcon>
@@ -82,14 +96,23 @@ export function ApplicationsPage({
               </SelectIcon>
             </SelectTrigger>
             <SelectContent>
-              <StageSelectItem option={model.filters.all_stages} />
-              {model.filters.stage_groups.map((group) => (
-                <SelectGroup key={group.label}>
-                  <SelectGroupLabel>{group.label}</SelectGroupLabel>
-                  {group.options.map((option) => (
-                    <StageSelectItem key={option.value} option={option} />
-                  ))}
-                </SelectGroup>
+              {model.filters.stages.map((option) => (
+                <SelectItem
+                  key={option.key}
+                  className="stage-select-item"
+                  value={option.key}
+                  label={option.label}
+                >
+                  <SelectItemText className="min-w-0 flex-1 truncate">
+                    {option.label}
+                  </SelectItemText>
+                  <span className="stage-select-count ml-auto shrink-0 text-muted-foreground tabular-nums">
+                    {option.count}
+                  </span>
+                  <SelectItemIndicator className="stage-select-indicator ml-0">
+                    <Check aria-hidden="true" />
+                  </SelectItemIndicator>
+                </SelectItem>
               ))}
             </SelectContent>
           </Select>
@@ -97,33 +120,29 @@ export function ApplicationsPage({
             ref={stageInputRef}
             type="hidden"
             name="stage"
-            defaultValue={model.filters.stage_value}
+            defaultValue={model.filters.stage}
           />
-          <input type="hidden" name="view" value={model.view} />
-          {model.filters.hidden.map((field) => (
-            <input
-              key={field.name}
-              type="hidden"
-              name={field.name}
-              value={field.value}
-            />
-          ))}
+          <input type="hidden" name="sort" value={model.filters.sort} />
+          <input type="hidden" name="dir" value={model.filters.dir} />
+          {model.filters.view !== 'table' ? (
+            <input type="hidden" name="view" value={model.filters.view} />
+          ) : null}
+          {model.filters.company ? (
+            <input type="hidden" name="company" value={model.filters.company} />
+          ) : null}
           <button className="sr-only" type="submit">
             Apply filters
           </button>
         </form>
-        <nav
-          className="application-view-toggle"
-          aria-label={model.filters.view_label}
-        >
+        <nav className="application-view-toggle" aria-label="Application view">
           <a
-            href={model.filters.table_href}
+            href={listHref(model, { view: 'table' })}
             aria-current={model.view === 'table' ? 'page' : undefined}
           >
             Table
           </a>
           <a
-            href={model.filters.board_href}
+            href={listHref(model, { view: 'board' })}
             aria-current={model.view === 'board' ? 'page' : undefined}
           >
             Board
@@ -132,69 +151,33 @@ export function ApplicationsPage({
       </div>
 
       <div className="application-count-line">
-        <p role="status">{model.count_label}</p>
-        {model.population_note ? (
-          <InfoPopover
-            title="Application counts"
-            ariaLabel="Information about application counts"
-          >
-            {model.population_note}
-          </InfoPopover>
-        ) : null}
+        <p role="status">
+          {model.total === 1 ? '1 application' : `${model.total} applications`}
+        </p>
       </div>
 
       {model.total === 0 ? (
-        <EmptyState label={model.empty_label} icon={model.empty_icon} />
+        <p className="applications-empty" role="status">
+          <StatusIconView name="circle-help" />
+          <span>No applications match these filters.</span>
+        </p>
       ) : model.view === 'table' ? (
         <>
-          <ApplicationTable model={model} />
+          <ApplicationTable rows={model.rows} />
           <Pagination model={model} />
         </>
       ) : (
-        <Board
-          lanes={model.board_lanes}
-          stageCountLabel={model.board_stage_count_label}
-          navigationLabel={model.board_navigation_label}
-          regionLabel={model.board_region_label}
-          previousLabel={model.board_previous_label}
-          nextLabel={model.board_next_label}
-        />
+        <Board lanes={model.board_lanes} />
       )}
     </main>
   );
 }
 
-function StageSelectItem({
-  option,
-}: {
-  readonly option: ApplicationStageFilterOption;
-}) {
-  return (
-    <SelectItem
-      className="stage-select-item"
-      value={option.value}
-      label={option.label}
-    >
-      <StatusIconView name={option.icon} className="stage-select-icon" />
-      <SelectItemText className="min-w-0 flex-1 truncate">
-        {option.label}
-      </SelectItemText>
-      <span className="stage-select-count ml-auto shrink-0 tabular-nums text-muted-foreground">
-        {option.count === null ? 'Unavailable' : option.count}
-      </span>
-      <SelectItemIndicator className="stage-select-indicator ml-0">
-        <Check aria-hidden="true" />
-      </SelectItemIndicator>
-    </SelectItem>
-  );
-}
-
 function ApplicationTable({
-  model,
+  rows,
 }: {
-  readonly model: ApplicationListViewModel;
+  readonly rows: readonly V1ApplicationRow[];
 }) {
-  const { filters } = model;
   return (
     <>
       <div className="applications-table-wrap">
@@ -202,46 +185,17 @@ function ApplicationTable({
           <caption className="sr-only">Applications</caption>
           <thead>
             <tr>
-              <th
-                scope="col"
-                aria-sort={filters.company_sort_aria ?? undefined}
-              >
-                <a
-                  href={filters.company_sort_href}
-                  aria-label={filters.company_sort_aria_label}
-                >
-                  Company
-                  <SortIndicator value={filters.company_sort_indicator} />
-                </a>
-              </th>
-              <th scope="col" aria-sort={filters.role_sort_aria ?? undefined}>
-                <a
-                  href={filters.role_sort_href}
-                  aria-label={filters.role_sort_aria_label}
-                >
-                  Role
-                  <SortIndicator value={filters.role_sort_indicator} />
-                </a>
-              </th>
+              <th scope="col">Company</th>
+              <th scope="col">Role</th>
               <th scope="col">Stage</th>
-              <th scope="col">Source</th>
-              <th scope="col">
-                <span className="recorded-column-heading">
-                  <span>{model.recorded_date_column_label}</span>
-                  <InfoPopover
-                    title={model.recorded_date_column_label}
-                    ariaLabel={model.recorded_date_column_info_aria_label}
-                  >
-                    {model.recorded_date_column_info}
-                  </InfoPopover>
-                </span>
-              </th>
+              <th scope="col">Next step</th>
+              <th scope="col">Last update</th>
             </tr>
           </thead>
           <tbody>
-            {model.rows.map((row) => (
+            {rows.map((row) => (
               <ApplicationTableRow
-                key={row.application_key ?? row.company + row.role}
+                key={row.key ?? row.company + row.role}
                 row={row}
               />
             ))}
@@ -249,9 +203,9 @@ function ApplicationTable({
         </table>
       </div>
       <ul className="applications-phone-list" aria-label="Applications">
-        {model.rows.map((row) => (
+        {rows.map((row) => (
           <PhoneApplicationRow
-            key={row.application_key ?? row.company + row.role}
+            key={row.key ?? row.company + row.role}
             row={row}
           />
         ))}
@@ -260,7 +214,7 @@ function ApplicationTable({
   );
 }
 
-function ApplicationTableRow({ row }: { readonly row: ApplicationListRow }) {
+function ApplicationTableRow({ row }: { readonly row: V1ApplicationRow }) {
   return (
     <tr>
       <td className="application-company-cell">
@@ -268,17 +222,19 @@ function ApplicationTableRow({ row }: { readonly row: ApplicationListRow }) {
       </td>
       <td className="application-role-cell">{row.role}</td>
       <td>
-        <StageBadge label={row.status} icon={row.status_icon} />
+        <StageBadge row={row} />
       </td>
-      <td>{row.source}</td>
       <td>
-        <RecordedDate row={row} />
+        <NextStep row={row} />
+      </td>
+      <td>
+        <LastUpdate row={row} />
       </td>
     </tr>
   );
 }
 
-function PhoneApplicationRow({ row }: { readonly row: ApplicationListRow }) {
+function PhoneApplicationRow({ row }: { readonly row: V1ApplicationRow }) {
   const content = (
     <>
       <span className="phone-application-identity">
@@ -286,8 +242,9 @@ function PhoneApplicationRow({ row }: { readonly row: ApplicationListRow }) {
         <span>{row.role}</span>
       </span>
       <span className="phone-application-meta">
-        <StageBadge label={row.status} icon={row.status_icon} />
-        <RecordedDate row={row} phone />
+        <StageBadge row={row} />
+        <NextStep row={row} />
+        <LastUpdate row={row} phone />
       </span>
       {row.href ? <ChevronRight aria-hidden="true" /> : null}
     </>
@@ -299,89 +256,55 @@ function PhoneApplicationRow({ row }: { readonly row: ApplicationListRow }) {
           {content}
         </a>
       ) : (
-        <div className="phone-application-row" data-unmatched="true">
-          {content}
-        </div>
+        <div className="phone-application-row">{content}</div>
       )}
     </li>
   );
 }
 
-function RecordedDate({
-  row,
-  phone = false,
-}: {
-  readonly row: ApplicationListRow;
-  readonly phone?: boolean;
-}) {
-  const date = row.applied_date;
-  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date))
-    return phone ? (
-      <span
-        className="phone-recorded-date"
-        role="group"
-        aria-label={row.recorded_aria_label}
-      >
-        <Calendar aria-hidden="true" />
-        <span>{row.recorded_label}</span>
-      </span>
-    ) : (
-      <>{row.recorded_label}</>
-    );
-  const parsed = new Date(`${date}T00:00:00.000Z`);
-  if (
-    !Number.isFinite(parsed.getTime()) ||
-    parsed.toISOString().slice(0, 10) !== date
-  )
-    return <>{row.recorded_label}</>;
-  return (
-    <time
-      className={phone ? 'phone-recorded-date' : undefined}
-      dateTime={date}
-      aria-label={phone ? row.recorded_aria_label : undefined}
-    >
-      {phone ? <Calendar aria-hidden="true" /> : null}
-      <span>{row.recorded_label}</span>
-    </time>
-  );
-}
-
-function StageBadge({
-  label,
-  icon,
-}: {
-  readonly label: string;
-  readonly icon: StatusIcon;
-}) {
+function StageBadge({ row }: { readonly row: V1ApplicationRow }) {
   return (
     <span className="stage-badge">
-      <StatusIconView name={icon} />
-      <span>{label}</span>
+      <StatusIconView name={row.stage_icon} />
+      <span>{row.stage_label}</span>
     </span>
   );
 }
 
-function SortIndicator({ value }: { readonly value: string | null }) {
-  if (value === 'asc') return <ArrowUp aria-hidden="true" />;
-  if (value === 'desc') return <ArrowDown aria-hidden="true" />;
-  return <ArrowUpDown aria-hidden="true" />;
+function NextStep({ row }: { readonly row: V1ApplicationRow }) {
+  return (
+    <span className="application-next-step">
+      {row.needs_you ? <span className="needs-badge">Needs you</span> : null}
+      <span>{row.next_step}</span>
+    </span>
+  );
 }
 
-function Board({
-  lanes,
-  stageCountLabel,
-  navigationLabel,
-  regionLabel,
-  previousLabel,
-  nextLabel,
+function LastUpdate({
+  row,
+  phone = false,
 }: {
-  readonly lanes: readonly ApplicationLane[];
-  readonly stageCountLabel: string;
-  readonly navigationLabel: string;
-  readonly regionLabel: string;
-  readonly previousLabel: string;
-  readonly nextLabel: string;
+  readonly row: V1ApplicationRow;
+  readonly phone?: boolean;
 }) {
+  if (!row.last_update) {
+    return (
+      <span className={phone ? 'phone-recorded-date' : undefined}>
+        Not recorded
+      </span>
+    );
+  }
+  return (
+    <time
+      className={phone ? 'phone-recorded-date' : undefined}
+      dateTime={row.last_update}
+    >
+      {formatDate(row.last_update, 'Not recorded')}
+    </time>
+  );
+}
+
+function Board({ lanes }: { readonly lanes: readonly V1BoardLane[] }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [overflow, setOverflow] = useState({ left: false, right: false });
 
@@ -428,61 +351,19 @@ function Board({
     });
   };
 
-  const renderLane = (lane: ApplicationLane) => (
-    <section
-      className={
-        lane.rows.length
-          ? 'applications-lane'
-          : 'applications-lane applications-lane-empty'
-      }
-      key={lane.stage}
-      aria-label={lane.aria_label}
-    >
-      <h2>
-        <StatusIconView name={lane.icon} className="lane-icon" />
-        <span className="lane-name">{lane.stage}</span>
-        <span className="lane-count">{lane.count}</span>
-      </h2>
-      {lane.rows.length ? (
-        <ul className="lane-cards">
-          {lane.rows.map((row) => (
-            <li key={row.application_key ?? row.company + row.role}>
-              {row.href ? (
-                <a href={row.href}>
-                  <strong>{row.company}</strong>
-                  <span>{row.role}</span>
-                </a>
-              ) : (
-                <div data-unmatched="true">
-                  <strong>{row.company}</strong>
-                  <span>{row.role}</span>
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {lane.load_more_href ? (
-        <a className="lane-load-more" href={lane.load_more_href}>
-          Load 10 more ({lane.remaining} remaining)
-        </a>
-      ) : null}
-    </section>
-  );
-
   return (
     <>
       <div className="applications-board-heading">
-        <p>{stageCountLabel}</p>
+        <p>{lanes.length} stages</p>
         <div
           className="applications-board-controls"
           role="group"
-          aria-label={navigationLabel}
+          aria-label="Application stage navigation"
           hidden={!overflow.left && !overflow.right}
         >
           <button
             type="button"
-            aria-label={previousLabel}
+            aria-label="Previous stage"
             disabled={!overflow.left}
             onClick={() => scrollOneLane(-1)}
           >
@@ -490,7 +371,7 @@ function Board({
           </button>
           <button
             type="button"
-            aria-label={nextLabel}
+            aria-label="Next stage"
             disabled={!overflow.right}
             onClick={() => scrollOneLane(1)}
           >
@@ -507,22 +388,49 @@ function Board({
           ref={scrollRef}
           className="applications-board-scroll"
           role="region"
-          aria-label={regionLabel}
+          aria-label="Application stages"
           tabIndex={0}
         >
           <div className="applications-board">
-            {groupEmptyLanes(lanes).map((group) =>
-              group.length > 1 ? (
-                <div
-                  className="applications-lane-stack"
-                  key={group.map((lane) => lane.stage).join('|')}
-                >
-                  {group.map(renderLane)}
-                </div>
-              ) : (
-                group.map(renderLane)
-              ),
-            )}
+            {lanes.map((lane) => (
+              <section
+                className={
+                  lane.rows.length
+                    ? 'applications-lane'
+                    : 'applications-lane applications-lane-empty'
+                }
+                key={lane.key}
+                aria-label={`${lane.label}: ${lane.count}`}
+              >
+                <h2>
+                  <StatusIconView name={lane.icon} className="lane-icon" />
+                  <span className="lane-name">{lane.label}</span>
+                  <span className="lane-count">{lane.count}</span>
+                </h2>
+                {lane.rows.length ? (
+                  <ul className="lane-cards">
+                    {lane.rows.map((row) => (
+                      <li key={row.key ?? row.company + row.role}>
+                        {row.href ? (
+                          <a href={row.href}>
+                            <strong>{row.company}</strong>
+                            <span>{row.role}</span>
+                            {row.needs_you ? (
+                              <span className="needs-badge">Needs you</span>
+                            ) : null}
+                          </a>
+                        ) : (
+                          <div>
+                            <strong>{row.company}</strong>
+                            <span>{row.role}</span>
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </section>
+            ))}
           </div>
         </div>
         <span
@@ -538,26 +446,13 @@ function Board({
   );
 }
 
-function EmptyState({
-  label,
-  icon,
-}: {
-  readonly label: string;
-  readonly icon: StatusIcon;
-}) {
-  return (
-    <p className="applications-empty" role="status">
-      <StatusIconView name={icon} />
-      <span>{label}</span>
-    </p>
-  );
-}
-
-function Pagination({ model }: { readonly model: ApplicationListViewModel }) {
+function Pagination({ model }: { readonly model: V1ApplicationsViewModel }) {
+  const previous = model.page > 1 ? model.page - 1 : null;
+  const next = model.page < model.pages ? model.page + 1 : null;
   return (
     <nav className="application-pagination" aria-label="Application pages">
-      {model.pagination.previous_href ? (
-        <a href={model.pagination.previous_href}>
+      {previous ? (
+        <a href={listHref(model, { page: previous })}>
           <ChevronLeft aria-hidden="true" />
           <span>Previous</span>
         </a>
@@ -567,9 +462,11 @@ function Pagination({ model }: { readonly model: ApplicationListViewModel }) {
           <span>Previous</span>
         </span>
       )}
-      <span className="application-page-label">{model.pagination.label}</span>
-      {model.pagination.next_href ? (
-        <a href={model.pagination.next_href}>
+      <span className="application-page-label">
+        Page {model.page} of {model.pages}
+      </span>
+      {next ? (
+        <a href={listHref(model, { page: next })}>
           <span>Next</span>
           <ChevronRight aria-hidden="true" />
         </a>
@@ -581,20 +478,4 @@ function Pagination({ model }: { readonly model: ApplicationListViewModel }) {
       )}
     </nav>
   );
-}
-
-/** Runs of consecutive empty stages share one column, keeping stage order. */
-function groupEmptyLanes(
-  lanes: readonly ApplicationLane[],
-): ApplicationLane[][] {
-  const groups: ApplicationLane[][] = [];
-  for (const lane of lanes) {
-    const previous = groups.at(-1);
-    if (!lane.rows.length && previous?.every((item) => !item.rows.length)) {
-      previous.push(lane);
-    } else {
-      groups.push([lane]);
-    }
-  }
-  return groups;
 }

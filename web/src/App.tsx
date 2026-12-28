@@ -7,14 +7,17 @@ import {
   useTransition,
 } from 'react';
 import { TopBar } from '@/components/shell/TopBar';
+import {
+  AdvancedPage,
+  type AdvancedPayload,
+  type AdvancedTab,
+} from '@/components/dashboard/AdvancedPage';
 import { ApplicationDetailPage } from '@/components/dashboard/ApplicationDetailPage';
 import { ApplicationsPage } from '@/components/dashboard/ApplicationsPage';
-import {
-  AnalyticsPage,
-  SystemHealthPage,
-  TailoringPage,
-} from '@/components/dashboard/ReportingPages';
-import { TodayPage } from '@/components/dashboard/TodayPage';
+import { CompaniesPage } from '@/components/dashboard/CompaniesPage';
+import { HomePage } from '@/components/dashboard/HomePage';
+import { NeedsYouPage } from '@/components/dashboard/NeedsYouPage';
+import { SetupPage } from '@/components/dashboard/SetupPage';
 import { ThemeToggle } from '@/components/theme-toggle';
 import {
   inFlightViews,
@@ -23,22 +26,27 @@ import {
   type CachedView,
 } from '@/dashboard-view-cache';
 import type {
-  ApplicationDetailViewModel,
-  ApplicationListViewModel,
   AnalyticsViewModel,
   ShellViewModel,
   SystemHealthViewModel,
   TailoringViewModel,
-  TodayViewModel,
+  V1ActivityViewModel,
+  V1ApplicationDetailViewModel,
+  V1ApplicationsViewModel,
+  V1CompaniesViewModel,
+  V1HomeViewModel,
+  V1NeedsYouViewModel,
+  V1SetupViewModel,
 } from '@/types';
 
 type PageRoute =
-  | { readonly page: 'today' }
+  | { readonly page: 'home' }
+  | { readonly page: 'needs-you' }
   | { readonly page: 'applications' }
-  | { readonly page: 'analytics' }
-  | { readonly page: 'tailoring' }
-  | { readonly page: 'system-health' }
-  | { readonly page: 'application-detail'; readonly key: string };
+  | { readonly page: 'application-detail'; readonly key: string }
+  | { readonly page: 'companies' }
+  | { readonly page: 'setup' }
+  | { readonly page: 'advanced'; readonly tab: AdvancedTab };
 
 type AppLocation = {
   readonly pathname: string;
@@ -46,53 +54,59 @@ type AppLocation = {
   readonly hash: string;
 };
 
-type LoadState =
-  | { readonly status: 'loading' }
-  | { readonly status: 'error' }
+type ReadyState =
   | {
       readonly status: 'ready';
       readonly routeKey: string;
-      readonly page: 'today';
-      readonly today: TodayViewModel;
+      readonly page: 'home';
+      readonly home: V1HomeViewModel;
+      readonly shell: ShellViewModel;
+    }
+  | {
+      readonly status: 'ready';
+      readonly routeKey: string;
+      readonly page: 'needs-you';
+      readonly model: V1NeedsYouViewModel;
       readonly shell: ShellViewModel;
     }
   | {
       readonly status: 'ready';
       readonly routeKey: string;
       readonly page: 'applications';
-      readonly applications: ApplicationListViewModel;
+      readonly model: V1ApplicationsViewModel;
       readonly shell: ShellViewModel;
     }
   | {
       readonly status: 'ready';
       readonly routeKey: string;
       readonly page: 'application-detail';
-      readonly detail: ApplicationDetailViewModel;
+      readonly detail: V1ApplicationDetailViewModel;
       readonly shell: ShellViewModel;
     }
   | {
       readonly status: 'ready';
       readonly routeKey: string;
-      readonly page: 'analytics';
-      readonly analytics: AnalyticsViewModel;
+      readonly page: 'companies';
+      readonly model: V1CompaniesViewModel;
       readonly shell: ShellViewModel;
     }
   | {
       readonly status: 'ready';
       readonly routeKey: string;
-      readonly page: 'tailoring';
-      readonly tailoring: TailoringViewModel;
+      readonly page: 'setup';
+      readonly model: V1SetupViewModel;
       readonly shell: ShellViewModel;
     }
   | {
       readonly status: 'ready';
       readonly routeKey: string;
-      readonly page: 'system-health';
-      readonly health: SystemHealthViewModel;
+      readonly page: 'advanced';
+      readonly payload: AdvancedPayload;
       readonly shell: ShellViewModel;
     };
 
-type ReadyState = Exclude<LoadState, { readonly status: 'loading' | 'error' }>;
+type LoadState =
+  { readonly status: 'loading' } | { readonly status: 'error' } | ReadyState;
 
 type RouteRequest = {
   readonly route: PageRoute;
@@ -103,20 +117,29 @@ type RouteRequest = {
 
 const tabPaths = [
   '/jobs/',
+  '/jobs/needs-you/',
   '/jobs/applications/',
-  '/jobs/analytics/',
-  '/jobs/tailoring/',
-  '/jobs/system-health/',
+  '/jobs/companies/',
+  '/jobs/setup/',
+  '/jobs/advanced/',
 ] as const;
 
 const pageLabels: Record<PageRoute['page'], string> = {
-  today: 'Today',
+  home: 'Home',
+  'needs-you': 'Needs You',
   applications: 'Applications',
-  analytics: 'Analytics',
-  tailoring: 'Tailoring',
-  'system-health': 'System health',
   'application-detail': 'Application details',
+  companies: 'Companies',
+  setup: 'Setup & Health',
+  advanced: 'Advanced',
 };
+
+const advancedTabs: readonly AdvancedTab[] = [
+  'sources',
+  'tailoring',
+  'analytics',
+  'activity',
+];
 
 function readLocation(): AppLocation {
   return {
@@ -130,53 +153,89 @@ function routeKey(location: Pick<AppLocation, 'pathname' | 'search'>): string {
   return `${location.pathname}${location.search}`;
 }
 
-function resolveRoute(pathname: string): PageRoute {
-  const detail = /^\/jobs\/applications\/([0-9a-f]{64})\/?$/.exec(
-    pathname,
-  );
+function resolveRoute(pathname: string, search: string): PageRoute {
+  const detail = /^\/jobs\/applications\/([0-9a-f]{64})\/?$/.exec(pathname);
   if (detail) return { page: 'application-detail', key: detail[1]! };
   if (/^\/jobs\/applications\/?$/.test(pathname))
     return { page: 'applications' };
-  if (/^\/jobs\/analytics\/?$/.test(pathname))
-    return { page: 'analytics' };
-  if (/^\/jobs\/tailoring\/?$/.test(pathname))
-    return { page: 'tailoring' };
+  if (/^\/jobs\/needs-you\/?$/.test(pathname)) return { page: 'needs-you' };
+  if (/^\/jobs\/companies\/?$/.test(pathname)) return { page: 'companies' };
+  if (/^\/jobs\/setup\/?$/.test(pathname)) return { page: 'setup' };
   if (/^\/jobs\/system-health\/?$/.test(pathname))
-    return { page: 'system-health' };
-  return { page: 'today' };
+    return { page: 'advanced', tab: 'sources' };
+  if (/^\/jobs\/tailoring\/?$/.test(pathname))
+    return { page: 'advanced', tab: 'tailoring' };
+  if (/^\/jobs\/analytics\/?$/.test(pathname))
+    return { page: 'advanced', tab: 'analytics' };
+  if (/^\/jobs\/advanced\/?$/.test(pathname)) {
+    const requested = new URLSearchParams(search).get('tab');
+    const tab = advancedTabs.find((candidate) => candidate === requested);
+    return { page: 'advanced', tab: tab ?? 'sources' };
+  }
+  return { page: 'home' };
 }
 
 function isDashboardPath(pathname: string): boolean {
   return (
     /^\/jobs\/?$/.test(pathname) ||
-    /^\/jobs\/(applications|analytics|tailoring|system-health)\/?$/.test(
+    /^\/jobs\/(home|needs-you|applications|companies|setup|advanced|analytics|tailoring|system-health)\/?$/.test(
       pathname,
     ) ||
     /^\/jobs\/applications\/[0-9a-f]{64}\/?$/.test(pathname)
   );
 }
 
+function copyParams(
+  search: string,
+  keys: readonly string[],
+  drop?: string,
+): string {
+  const source = new URLSearchParams(search);
+  const target = new URLSearchParams();
+  for (const key of keys) {
+    const value = source.get(key);
+    if (value !== null && key !== drop) target.set(key, value);
+  }
+  const query = target.toString();
+  return query ? `?${query}` : '';
+}
+
 function routeRequest(
   location: Pick<AppLocation, 'pathname' | 'search'>,
 ): RouteRequest {
-  const route = resolveRoute(location.pathname);
+  const route = resolveRoute(location.pathname, location.search);
   let pageUrl: string;
 
   if (route.page === 'application-detail') {
-    const query = new URLSearchParams({ key: route.key });
-    const from = new URLSearchParams(location.search).get('from');
-    if (from) query.set('from', from);
-    pageUrl = `/jobs/api/view/application.json?${query.toString()}`;
+    pageUrl = `/jobs/api/v1/applications/${route.key}`;
   } else if (route.page === 'applications') {
-    pageUrl = `/jobs/api/view/applications.json${location.search}`;
-  } else if (route.page === 'analytics') {
-    pageUrl = `/jobs/api/view/analytics.json${location.search}`;
-  } else if (route.page === 'tailoring') {
-    pageUrl = '/jobs/api/view/tailoring.json';
-  } else if (route.page === 'system-health') {
-    pageUrl = '/jobs/api/view/system-health.json';
+    pageUrl = `/jobs/api/v1/applications${location.search}`;
+  } else if (route.page === 'needs-you') {
+    pageUrl = `/jobs/api/v1/needs-you${location.search}`;
+  } else if (route.page === 'companies') {
+    pageUrl = `/jobs/api/v1/companies${location.search}`;
+  } else if (route.page === 'setup') {
+    pageUrl = '/jobs/api/v1/setup';
+  } else if (route.page === 'advanced') {
+    if (route.tab === 'sources') {
+      pageUrl = '/jobs/api/v1/diagnostics/sources';
+    } else if (route.tab === 'tailoring') {
+      pageUrl = '/jobs/api/v1/diagnostics/tailoring';
+    } else if (route.tab === 'analytics') {
+      pageUrl = `/jobs/api/view/analytics.json${copyParams(
+        location.search,
+        ['period', 'start', 'end', 'metric', 'from', 'to', 'company'],
+        'tab',
+      )}`;
+    } else {
+      pageUrl = `/jobs/api/v1/activity${copyParams(
+        location.search,
+        ['type', 'since', 'cursor'],
+        'tab',
+      )}`;
+    }
   } else {
-    pageUrl = '/jobs/api/view/today.json';
+    pageUrl = '/jobs/api/v1/home';
   }
 
   const shellQuery = new URLSearchParams({ path: location.pathname });
@@ -244,7 +303,7 @@ function readyState(
       status: 'ready',
       page: route.page,
       routeKey: key,
-      detail: view as ApplicationDetailViewModel,
+      detail: view as V1ApplicationDetailViewModel,
       shell,
     };
   if (route.page === 'applications')
@@ -252,38 +311,51 @@ function readyState(
       status: 'ready',
       page: route.page,
       routeKey: key,
-      applications: view as ApplicationListViewModel,
+      model: view as V1ApplicationsViewModel,
       shell,
     };
-  if (route.page === 'analytics')
+  if (route.page === 'needs-you')
     return {
       status: 'ready',
       page: route.page,
       routeKey: key,
-      analytics: view as AnalyticsViewModel,
+      model: view as V1NeedsYouViewModel,
       shell,
     };
-  if (route.page === 'tailoring')
+  if (route.page === 'companies')
     return {
       status: 'ready',
       page: route.page,
       routeKey: key,
-      tailoring: view as TailoringViewModel,
+      model: view as V1CompaniesViewModel,
       shell,
     };
-  if (route.page === 'system-health')
+  if (route.page === 'setup')
     return {
       status: 'ready',
       page: route.page,
       routeKey: key,
-      health: view as SystemHealthViewModel,
+      model: view as V1SetupViewModel,
       shell,
     };
+  if (route.page === 'advanced') {
+    let payload: AdvancedPayload;
+    if (route.tab === 'sources') {
+      payload = { tab: 'sources', model: view as SystemHealthViewModel };
+    } else if (route.tab === 'tailoring') {
+      payload = { tab: 'tailoring', model: view as TailoringViewModel };
+    } else if (route.tab === 'analytics') {
+      payload = { tab: 'analytics', model: view as AnalyticsViewModel };
+    } else {
+      payload = { tab: 'activity', model: view as V1ActivityViewModel };
+    }
+    return { status: 'ready', page: route.page, routeKey: key, payload, shell };
+  }
   return {
     status: 'ready',
-    page: 'today',
+    page: 'home',
     routeKey: key,
-    today: view as TodayViewModel,
+    home: view as V1HomeViewModel,
     shell,
   };
 }
@@ -302,21 +374,28 @@ function sameReadyData(left: ReadyState | null, right: ReadyState): boolean {
   if (!left || left.routeKey !== right.routeKey || left.page !== right.page)
     return false;
   if (left.shell !== right.shell) return false;
-  if (left.page === 'today' && right.page === 'today')
-    return left.today === right.today;
-  if (left.page === 'applications' && right.page === 'applications')
-    return left.applications === right.applications;
-  if (left.page === 'application-detail' && right.page === 'application-detail')
-    return left.detail === right.detail;
-  if (left.page === 'analytics' && right.page === 'analytics')
-    return left.analytics === right.analytics;
-  if (left.page === 'tailoring' && right.page === 'tailoring')
-    return left.tailoring === right.tailoring;
-  return (
-    left.page === 'system-health' &&
-    right.page === 'system-health' &&
-    left.health === right.health
-  );
+  switch (left.page) {
+    case 'home':
+      return right.page === 'home' && left.home === right.home;
+    case 'needs-you':
+      return right.page === 'needs-you' && left.model === right.model;
+    case 'applications':
+      return right.page === 'applications' && left.model === right.model;
+    case 'application-detail':
+      return (
+        right.page === 'application-detail' && left.detail === right.detail
+      );
+    case 'companies':
+      return right.page === 'companies' && left.model === right.model;
+    case 'setup':
+      return right.page === 'setup' && left.model === right.model;
+    case 'advanced':
+      return (
+        right.page === 'advanced' &&
+        left.payload.tab === right.payload.tab &&
+        left.payload.model === right.payload.model
+      );
+  }
 }
 
 function formUrl(form: HTMLFormElement): URL | null {
@@ -576,14 +655,21 @@ export function App() {
   useEffect(() => {
     if (!isCurrentReady || didPrefetchTabs.current) return;
     didPrefetchTabs.current = true;
-    const currentTab =
+    const currentTabPath =
       request.route.page === 'application-detail'
-        ? 'applications'
-        : request.route.page;
+        ? '/jobs/applications/'
+        : request.route.page === 'advanced'
+          ? '/jobs/advanced/'
+          : request.route.page === 'needs-you'
+            ? '/jobs/needs-you/'
+            : request.route.page === 'companies'
+              ? '/jobs/companies/'
+              : request.route.page === 'setup'
+                ? '/jobs/setup/'
+                : '/jobs/';
     const run = () => {
       for (const path of tabPaths) {
-        const nextRoute = resolveRoute(path).page;
-        if (nextRoute === currentTab) continue;
+        if (path === currentTabPath) continue;
         prefetchLocation({ pathname: path, search: '', hash: '' });
       }
     };
@@ -626,6 +712,7 @@ export function App() {
     state.status === 'ready' &&
     (!isCurrentReady || loadingKey === currentKey || isTransitionPending);
   const showRouteError = state.status === 'ready' && errorKey === currentKey;
+  const needKind = new URLSearchParams(location.search).get('kind') ?? 'all';
 
   return (
     <div className="app-shell">
@@ -671,9 +758,7 @@ export function App() {
       ) : state.status === 'error' ? (
         <main className="page-content" id="main">
           <p role="alert" className="error-message">
-            {request.route.page === 'today'
-              ? 'Today data could not be loaded.'
-              : `${pageLabel} data could not be loaded.`}
+            {pageLabel} data could not be loaded.
           </p>
           <button
             type="button"
@@ -685,16 +770,18 @@ export function App() {
             Retry
           </button>
         </main>
-      ) : state.page === 'today' ? (
-        <TodayPage today={state.today} />
+      ) : state.page === 'home' ? (
+        <HomePage home={state.home} />
       ) : state.page === 'applications' ? (
-        <ApplicationsPage model={state.applications} />
-      ) : state.page === 'analytics' ? (
-        <AnalyticsPage model={state.analytics} />
-      ) : state.page === 'tailoring' ? (
-        <TailoringPage model={state.tailoring} />
-      ) : state.page === 'system-health' ? (
-        <SystemHealthPage model={state.health} />
+        <ApplicationsPage model={state.model} />
+      ) : state.page === 'needs-you' ? (
+        <NeedsYouPage model={state.model} kind={needKind} />
+      ) : state.page === 'companies' ? (
+        <CompaniesPage model={state.model} />
+      ) : state.page === 'setup' ? (
+        <SetupPage model={state.model} />
+      ) : state.page === 'advanced' ? (
+        <AdvancedPage payload={state.payload} />
       ) : (
         <ApplicationDetailPage detail={state.detail} />
       )}

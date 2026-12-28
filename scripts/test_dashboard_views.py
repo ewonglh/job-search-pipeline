@@ -293,19 +293,39 @@ def test_today_and_shell_json_view_models_keep_source_states_explicit():
     assert today["classic"]["headline"]
     assert shell["sync"]["counts"]["stale"] == 2
     assert shell["sync"]["counts"]["unavailable"] == 1
-    assert shell["sync"]["summary"] == "2 stale · 1 unavailable"
-    assert shell["sync"]["short_summary"] == "2 stale · 1 down"
+    assert shell["sync"]["summary"] == "3 checks need attention"
+    assert shell["sync"]["short_summary"] == "3 need attention"
+    assert shell["sync"]["aria_label"] == (
+        "Setup status: 3 checks need attention")
+    assert shell["sync"]["health_href"] == "/jobs/setup/"
     assert shell["sync"]["sources"][0]["href"].startswith(
-        "/jobs/system-health/#source-")
+        "/jobs/advanced/?tab=sources#source-")
     assert shell["navigation"]["items"][0] == {
-        "label": "Today", "href": "/jobs/", "phone_label": "Today",
-        "current": True}
-    assert shell["navigation"]["items"][1]["phone_label"] == "Apps"
-    assert shell["navigation"]["items"][-1]["phone_label"] == "Health"
-    assert shell["navigation"]["items"][1]["href"] == "/jobs/applications/"
+        "label": "Home", "href": "/jobs/", "phone_label": "Home",
+        "current": True, "badge": None}
+    assert shell["navigation"]["items"][1] == {
+        "label": "Needs You", "href": "/jobs/needs-you/",
+        "phone_label": "Needs", "current": False, "badge": None}
+    assert shell["navigation"]["items"][2]["phone_label"] == "Apps"
+    assert shell["navigation"]["items"][2]["href"] == "/jobs/applications/"
+    assert shell["navigation"]["items"][-1]["phone_label"] == "Advanced"
+    assert shell["navigation"]["items"][-1]["href"] == "/jobs/advanced/"
+    badged = d.build_shell_view_model(data["sources"], needs_you_count=4)
+    assert badged["navigation"]["items"][1]["badge"] == 4
+    assert badged["navigation"]["items"][0]["badge"] is None
     application_shell = d.build_shell_view_model(
         data["sources"], current_path="/jobs/applications/" + "a" * 64)
-    assert application_shell["navigation"]["items"][1]["current"]
+    assert application_shell["navigation"]["items"][2]["current"]
+    for legacy in ("/jobs/analytics/", "/jobs/tailoring/",
+                   "/jobs/system-health/"):
+        legacy_shell = d.build_shell_view_model(
+            data["sources"], current_path=legacy)
+        assert legacy_shell["navigation"]["items"][-1]["current"], legacy
+    for current in ("/jobs/needs-you/", "/jobs/companies/", "/jobs/setup/"):
+        page_shell = d.build_shell_view_model(
+            data["sources"], current_path=current)
+        assert any(item["current"] and item["href"] == current
+                   for item in page_shell["navigation"]["items"]), current
 
 
 def test_unknown_only_review_history_has_no_acceptance_rate():
@@ -818,7 +838,7 @@ def test_react_reporting_models_keep_populations_unknowns_pairs_and_health_ancho
     shell = d.build_shell_view_model(snapshot["sources"], "/jobs/system-health/")
     assert shell["navigation"]["items"][-1]["current"] is True
     assert shell["sync"]["sources"][0]["href"].startswith(
-        "/jobs/system-health/#source-")
+        "/jobs/advanced/?tab=sources#source-")
 
 
 def test_render_escapes_html_svg_attributes_and_embedded_json():

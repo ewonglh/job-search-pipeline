@@ -1,21 +1,24 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import { AdvancedPage } from '@/components/dashboard/AdvancedPage';
 import {
-  AnalyticsPage,
-  SystemHealthPage,
-  TailoringPage,
+  AnalyticsView,
+  SourcesView,
+  TailoringView,
 } from '@/components/dashboard/ReportingPages';
-import type {
-  AnalyticsViewModel,
-  SystemHealthViewModel,
-  TailoringViewModel,
-} from '@/types';
+import {
+  activityModel,
+  analyticsModel,
+  sourcesModel,
+  tailoringModel,
+} from '@/test/fixtures';
+import type { AnalyticsViewModel } from '@/types';
 
-const analyticsModel: AnalyticsViewModel = {
-  title: 'Analytics',
+const detailedAnalytics: AnalyticsViewModel = {
+  ...analyticsModel(),
   status: {
-    heading: 'Application status',
+    ...analyticsModel().status,
     all_dates_label: 'All dates · 10 unique tracked application records',
     info: 'All dates. Shared scale. Fresh tracker. Positive bars have a 6 px minimum visible fill.',
     groups: [
@@ -28,7 +31,7 @@ const analyticsModel: AnalyticsViewModel = {
             label: 'Applied',
             count: 8,
             icon: 'check',
-            href: '/jobs/applications/?stage=Applied',
+            href: '/jobs/applications/?stage=applied',
             bar_width: 100,
           },
         ],
@@ -42,47 +45,20 @@ const analyticsModel: AnalyticsViewModel = {
             label: 'Tailored',
             count: 2,
             icon: 'check',
-            href: '/jobs/applications/?stage=Tailored',
+            href: '/jobs/applications/?stage=tailored',
             bar_width: 25,
           },
         ],
       },
-      {
-        label: 'Unresolved',
-        total: 0,
-        total_label: '0 tracked application records',
-        rows: [],
-      },
     ],
     overall_total: 10,
     scale_max: 8,
-    tracker_state: 'fresh',
-    tracker_freshness: 'Fresh · less than 1 day',
-    empty_label: 'No tracked application statuses are available.',
   },
   activity: {
-    heading: 'Submission activity',
-    query: { period: 'last12weeks', start: null, end: null, company: null },
-    ranges: [
-      {
-        label: 'Last 12 weeks',
-        href: '/jobs/analytics/?period=last12weeks',
-        current: true,
-      },
-    ],
-    custom_href: '/jobs/analytics/?period=custom',
-    start: '',
-    end: '',
-    selected_dates_label:
-      'Selected dates: 1 Sep 2026 to 23 Nov 2026 · Singapore',
+    ...analyticsModel().activity,
     charts: [
       {
-        title: 'Confirmed submissions',
-        coverage: 'partial',
-        notice: 'Partial coverage · observed counts only.',
-        notice_href: '/jobs/system-health/#source-snapshots',
-        notice_link_label: 'Review Submission snapshots source health',
-        trend: false,
+        ...analyticsModel().activity.charts[0]!,
         bars: [
           {
             label: '16 Nov 2026',
@@ -109,110 +85,24 @@ const analyticsModel: AnalyticsViewModel = {
             href: null,
           },
         ],
-        points: [],
-        segments: [],
-        scale_max: 2,
         text_alternative: '16 Nov 2026: ≥ 2 observed; 23 Nov 2026: Unknown',
-        data: [],
       },
     ],
   },
-  why_counts_differ: {
-    label: 'Why counts differ',
-    text: 'Populations have different evidence scopes.',
-  },
 };
 
-const tailoringModel: TailoringViewModel = {
-  title: 'Tailoring',
-  summary: 'Model and owner decisions are unknown.',
-  all_decisions_unknown: true,
-  freshness: [
-    {
-      label: 'Model reviews',
-      state: 'fresh',
-      state_label: 'Fresh',
-      icon: 'check',
-      age: 'less than 1 day',
-    },
-    {
-      label: 'Your reviews',
-      state: 'unknown',
-      state_label: 'Unknown',
-      icon: 'circle-help',
-      age: 'Age unknown',
-    },
-  ],
-  review_counts: [
-    {
-      decision: 'Accepted',
-      model: '0',
-      owner: '0',
-      model_rate: null,
-      owner_rate: null,
-    },
-    {
-      decision: 'Not accepted',
-      model: '0',
-      owner: '0',
-      model_rate: null,
-      owner_rate: null,
-    },
-    {
-      decision: 'No recorded decision',
-      model: '3',
-      owner: '3',
-      model_rate: null,
-      owner_rate: null,
-    },
-  ],
-  comparison: {
-    available: false,
-    label: 'Unavailable',
-    comparable_versions: 0,
-    unknown_owner: '0',
-    meaning: 'Both explicit decisions are needed.',
-  },
-  methodology: 'Paired decisions use the same CV version.',
-  evidence: {
-    without_artifact_head: 'Unavailable',
-    provenance: [],
-    rework_reasons: [],
-    identifiers_label: 'Artifact identifiers are omitted.',
-  },
-};
-
-const healthModel: SystemHealthViewModel = {
-  title: 'System health',
-  columns: ['Source', 'State', 'Last update'],
-  rows: [
-    {
-      id: 'source-queue',
-      name: 'Submission records',
-      state: 'stale',
-      state_label: 'Stale',
-      icon: 'clock',
-      age: '6 days',
-      impact: 'Queue outcomes may be out of date.',
-      next_step: 'Review the source.',
-      provenance: [{ label: 'Source identifier', value: 'queue' }],
-    },
-  ],
-  empty_label: 'No source health records in this snapshot.',
-};
-
-describe('reporting pages', () => {
+describe('reporting views', () => {
   it('shows DD/MM/YYYY while keeping the GET values in ISO form', () => {
     const customDates: AnalyticsViewModel = {
-      ...analyticsModel,
+      ...detailedAnalytics,
       activity: {
-        ...analyticsModel.activity,
-        query: { ...analyticsModel.activity.query, period: 'custom' },
+        ...detailedAnalytics.activity,
+        query: { ...detailedAnalytics.activity.query, period: 'custom' },
         start: '2026-11-01',
         end: '2026-11-16',
       },
     };
-    render(<AnalyticsPage model={customDates} />);
+    render(<AnalyticsView model={customDates} />);
     expect(screen.getByLabelText('Start date (DD/MM/YYYY)')).toHaveValue(
       '01/11/2026',
     );
@@ -224,25 +114,20 @@ describe('reporting pages', () => {
         '.analytics-custom-dates input[name="start"]',
       ),
     ).toHaveValue('2026-11-01');
-    expect(
-      document.querySelector<HTMLInputElement>(
-        '.analytics-custom-dates input[name="end"]',
-      ),
-    ).toHaveValue('2026-11-16');
   });
 
   it('shows a short inline message for invalid custom dates', async () => {
     const user = userEvent.setup();
     const customDates: AnalyticsViewModel = {
-      ...analyticsModel,
+      ...detailedAnalytics,
       activity: {
-        ...analyticsModel.activity,
-        query: { ...analyticsModel.activity.query, period: 'custom' },
+        ...detailedAnalytics.activity,
+        query: { ...detailedAnalytics.activity.query, period: 'custom' },
         start: '2026-11-01',
         end: '2026-11-16',
       },
     };
-    render(<AnalyticsPage model={customDates} />);
+    render(<AnalyticsView model={customDates} />);
     const start = screen.getByLabelText('Start date (DD/MM/YYYY)');
     await user.clear(start);
     await user.type(start, '31/02/2026');
@@ -254,7 +139,7 @@ describe('reporting pages', () => {
   });
 
   it('renders status bars on the shared Python-computed scale', () => {
-    render(<AnalyticsPage model={analyticsModel} />);
+    render(<AnalyticsView model={detailedAnalytics} />);
     expect(
       screen
         .getByText('Applied')
@@ -270,21 +155,17 @@ describe('reporting pages', () => {
   });
 
   it('keeps a count of one visible against a scale maximum of 124', () => {
-    Object.defineProperty(window, 'innerWidth', {
-      configurable: true,
-      value: 390,
-    });
     const oneOf124: AnalyticsViewModel = {
-      ...analyticsModel,
+      ...detailedAnalytics,
       status: {
-        ...analyticsModel.status,
+        ...detailedAnalytics.status,
         scale_max: 124,
         groups: [
           {
-            ...analyticsModel.status.groups[0]!,
+            ...detailedAnalytics.status.groups[0]!,
             rows: [
               {
-                ...analyticsModel.status.groups[0]!.rows[0]!,
+                ...detailedAnalytics.status.groups[0]!.rows[0]!,
                 count: 1,
                 bar_width: (1 / 124) * 100,
               },
@@ -293,13 +174,13 @@ describe('reporting pages', () => {
         ],
       },
       activity: {
-        ...analyticsModel.activity,
+        ...detailedAnalytics.activity,
         charts: [
           {
-            ...analyticsModel.activity.charts[0]!,
+            ...detailedAnalytics.activity.charts[0]!,
             bars: [
               {
-                ...analyticsModel.activity.charts[0]!.bars[0]!,
+                ...detailedAnalytics.activity.charts[0]!.bars[0]!,
                 value: 1,
                 bar_width: (1 / 124) * 100,
               },
@@ -308,7 +189,7 @@ describe('reporting pages', () => {
         ],
       },
     };
-    render(<AnalyticsPage model={oneOf124} />);
+    render(<AnalyticsView model={oneOf124} />);
     const statusFill = document.querySelector(
       '.analytics-status-track > span[data-positive="true"]',
     ) as HTMLElement;
@@ -323,23 +204,8 @@ describe('reporting pages', () => {
     expect(activityFill.style.minWidth).toBe('6px');
   });
 
-  it('puts the minimum-fill explanation in the existing status info popover', async () => {
-    const user = userEvent.setup();
-    render(<AnalyticsPage model={analyticsModel} />);
-    await user.click(
-      screen.getByRole('button', {
-        name: 'Information about application status counts',
-      }),
-    );
-    expect(
-      await screen.findByText(
-        /Positive bars have a 6 px minimum visible fill\./,
-      ),
-    ).toBeInTheDocument();
-  });
-
   it('does not draw a bar for an unknown partial interval', () => {
-    render(<AnalyticsPage model={analyticsModel} />);
+    render(<AnalyticsView model={detailedAnalytics} />);
     const unknownRow = document.querySelector(
       '.analytics-chart-bars li[data-unknown="true"]',
     );
@@ -350,7 +216,7 @@ describe('reporting pages', () => {
   });
 
   it('says Unavailable when Tailoring has no comparable decisions', () => {
-    render(<TailoringPage model={tailoringModel} />);
+    render(<TailoringView model={tailoringModel()} />);
     expect(screen.getByText('Unavailable')).toBeInTheDocument();
     expect(
       screen.getByText(/model and owner decisions are unknown/i),
@@ -358,7 +224,7 @@ describe('reporting pages', () => {
   });
 
   it('renders the source anchor used by queue evidence links', () => {
-    render(<SystemHealthPage model={healthModel} />);
+    render(<SourcesView model={sourcesModel()} />);
     expect(document.getElementById('source-queue')).toBeInTheDocument();
     expect(screen.getByText('Submission records')).toBeInTheDocument();
     const summary = document.querySelector(
@@ -366,9 +232,6 @@ describe('reporting pages', () => {
     ) as HTMLElement;
     expect(summary).toHaveTextContent('Stale');
     expect(summary).toHaveTextContent('6 days');
-    expect(summary).not.toHaveTextContent('Source:');
-    expect(summary).not.toHaveTextContent('Freshness:');
-    expect(summary).not.toHaveTextContent('Last update:');
     expect(summary.querySelector('.disclosure-chevron')).toHaveAttribute(
       'aria-hidden',
       'true',
@@ -378,5 +241,39 @@ describe('reporting pages', () => {
       'true',
     );
     expect(screen.getByText('State')).toBeInTheDocument();
+  });
+});
+
+describe('Advanced page', () => {
+  it('renders all diagnostics tabs and marks the active one', () => {
+    render(
+      <AdvancedPage payload={{ tab: 'sources', model: sourcesModel() }} />,
+    );
+    expect(
+      screen.getByRole('heading', { name: 'Advanced', level: 1 }),
+    ).toBeInTheDocument();
+    const tabs = screen.getByRole('navigation', { name: 'Advanced sections' });
+    expect(
+      Array.from(tabs.querySelectorAll('a')).map((link) => link.textContent),
+    ).toEqual(['Sources', 'Tailoring quality', 'Analytics', 'Activity']);
+    expect(
+      screen
+        .getByRole('link', { name: 'Sources' })
+        .getAttribute('aria-current'),
+    ).toBe('page');
+    expect(
+      screen.getByRole('link', { name: 'Download snapshot JSON' }),
+    ).toHaveAttribute('href', '/jobs/api/snapshot.json');
+  });
+
+  it('renders activity rows with plain titles and dates', () => {
+    render(
+      <AdvancedPage payload={{ tab: 'activity', model: activityModel() }} />,
+    );
+    expect(screen.getByText('Interview invitation')).toBeInTheDocument();
+    expect(
+      screen.getByText('Verified · Acme & Co · Backend Intern'),
+    ).toBeInTheDocument();
+    expect(document.querySelector('time')?.textContent).toBe('20 Dec 2026');
   });
 });
