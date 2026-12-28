@@ -33,6 +33,7 @@ const activityTypes = [
   { key: 'queue', label: 'Submission queue' },
   { key: 'event', label: 'Recruiter events' },
   { key: 'policy', label: 'Company holds' },
+  { key: 'action', label: 'Actions' },
 ] as const;
 
 function activityHref(type: string, cursor?: string): string {
@@ -126,6 +127,87 @@ function ActivityView({ model }: { readonly model: V1ActivityViewModel }) {
           </a>
         </nav>
       ) : null}
+      {model.actions !== undefined ? (
+        <ActionAuditTable actions={model.actions} />
+      ) : null}
+    </section>
+  );
+}
+
+function ActionAuditTable({
+  actions,
+}: {
+  readonly actions: V1ActivityViewModel['actions'];
+}) {
+  const rows = [...(actions ?? [])].sort((left, right) => {
+    const leftTime = left.timestamp ? Date.parse(left.timestamp) : Number.NaN;
+    const rightTime = right.timestamp
+      ? Date.parse(right.timestamp)
+      : Number.NaN;
+    if (
+      Number.isFinite(leftTime) &&
+      Number.isFinite(rightTime) &&
+      leftTime !== rightTime
+    ) {
+      return rightTime - leftTime;
+    }
+    return 0;
+  });
+  return (
+    <section className="action-audit" aria-labelledby="action-audit-heading">
+      <h3 className="section-title" id="action-audit-heading">
+        Action audit
+      </h3>
+      {rows.length ? (
+        <div className="action-audit-scroll">
+          <table className="action-audit-table">
+            <thead>
+              <tr>
+                <th scope="col">Time</th>
+                <th scope="col">Actor</th>
+                <th scope="col">Action</th>
+                <th scope="col">Target</th>
+                <th scope="col">Result</th>
+                <th scope="col">Note or error</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, index) => (
+                <tr
+                  key={`${row.timestamp ?? 'none'}-${row.action}-${row.target}-${index}`}
+                  data-ok={row.ok}
+                >
+                  <td>
+                    <time dateTime={row.timestamp ?? undefined}>
+                      {formatDate(row.timestamp, 'No time')}
+                    </time>
+                  </td>
+                  <td>{row.actor}</td>
+                  <td>
+                    <code>{row.action}</code>
+                  </td>
+                  <td>{row.target || '—'}</td>
+                  <td className="action-audit-result" data-ok={row.ok}>
+                    {row.ok ? 'Succeeded' : 'Failed'}
+                  </td>
+                  <td>
+                    {row.ok
+                      ? row.note || '—'
+                      : [row.error_code, row.note]
+                          .filter(Boolean)
+                          .join(' · ') || '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="empty-state" role="status">
+          <StatusIconView name="circle-dashed" />
+          <span>No action audit entries yet.</span>
+        </p>
+      )}
     </section>
   );
 }

@@ -288,6 +288,7 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         self.mutation_rate_lock = threading.Lock()
         self.view_cache = {}
         self.view_cache_generation = None
+        self.view_cache_epoch = 0
         self.view_cache_lock = threading.Lock()
         super().__init__(server_address, handler_class)
         if self.server_address[0] != HOST:
@@ -304,6 +305,12 @@ class DashboardHTTPServer(ThreadingHTTPServer):
     def release_action_target(self, key):
         with self.action_locks_guard:
             self.action_locks.pop(key, None)
+
+    def invalidate_view_cache(self):
+        with self.view_cache_lock:
+            self.view_cache_epoch += 1
+            self.view_cache.clear()
+            self.view_cache_generation = None
 
     def allow_mutation(self, client_key="local"):
         now = time.monotonic()
@@ -593,8 +600,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         normalized_query = dashboard._safe_json_response(
             _plain_view_value(query))
         # Source ages and fresh/stale states are computed at read time, so a
-        # cached view is reused only within one time bucket.
-        generation = (snapshot_id, _view_cache_bucket())
+        # cached view is reused only within one time bucket. Mutations also
+        # bump the cache epoch so a post-action refresh cannot reuse stale rows.
+        generation = (
+            snapshot_id, _view_cache_bucket(), self.server.view_cache_epoch)
         cache_key = (generation, route, normalized_query)
 
         with self.server.view_cache_lock:
@@ -818,6 +827,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(503, {"status": "unavailable",
                                       "code": "snapshot_unavailable"})
             return
+        if route.startswith("v1:") or route == "view:shell":
+            snapshot = dashboard_v1.apply_live_queue(snapshot)
 
         if route == "view:today":
             try:
@@ -1182,6 +1193,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             try:
                 result = dashboard_actions.execute(action, params, config)
+                self.server.invalidate_view_cache()
             except dashboard_actions.ActionError as exc:
                 body = self._action_error_body(exc)
                 self._record_audit(

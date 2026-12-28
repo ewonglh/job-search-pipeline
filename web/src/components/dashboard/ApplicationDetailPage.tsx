@@ -1,6 +1,9 @@
 import { ArrowLeft, ArrowUpRight, FileText } from 'lucide-react';
 import { DisclosureSummary } from '@/components/DisclosureSummary';
 import { StatusIcon as StatusIconView } from '@/components/StatusIcon';
+import { ApplicationActions } from '@/components/dashboard/ApplicationActions';
+import { prNumberFromUrl, renderableActionIds } from '@/lib/actions';
+import { useActions } from '@/lib/actions-context';
 import { formatDate } from '@/lib/format';
 import { isExternalHref } from '@/lib/url';
 import type { V1ApplicationDetailViewModel, V1Action } from '@/types';
@@ -23,7 +26,10 @@ function policyNote(detail: V1ApplicationDetailViewModel): string | null {
   return null;
 }
 
-function actionLinks(detail: V1ApplicationDetailViewModel) {
+function actionLinks(
+  detail: V1ApplicationDetailViewModel,
+  renderedActionIds: ReadonlySet<string>,
+) {
   const links: { href: string; label: string; primary: boolean }[] = [];
   const seen = new Set<string>();
   const actions: readonly V1Action[] = detail.next_actions ?? [];
@@ -48,7 +54,7 @@ function actionLinks(detail: V1ApplicationDetailViewModel) {
     }
   }
   const suggested = actions
-    .filter((action) => !action.href)
+    .filter((action) => !action.href && !renderedActionIds.has(action.id))
     .map((action) => action.label)
     .filter(Boolean);
   return { links, suggested };
@@ -59,7 +65,36 @@ export function ApplicationDetailPage({
 }: {
   readonly detail: V1ApplicationDetailViewModel;
 }) {
-  const { links, suggested } = actionLinks(detail);
+  const { can } = useActions();
+  const prNumber = detail.pr_number ?? prNumberFromUrl(detail.links.pr);
+  const actionIds = new Set((detail.next_actions ?? []).map((a) => a.id));
+  const statuses = detail.advanced.queue_rows.map((row) =>
+    row.status.trim().toLowerCase(),
+  );
+  const outcomeUnknown =
+    statuses.includes('outcome_unknown') ||
+    (detail.advanced.attempt_state ?? '').trim().toLowerCase() ===
+      'outcome_unknown';
+  const flags = {
+    drop:
+      actionIds.has('drop') ||
+      statuses.some((status) =>
+        ['queued', 'retry_later', 'blocked', 'outcome_unknown'].includes(
+          status,
+        ),
+      ),
+    retry:
+      !outcomeUnknown &&
+      (actionIds.has('retry') ||
+        statuses.some((status) =>
+          ['blocked', 'failed', 'retry_later'].includes(status),
+        )),
+    reconcile: outcomeUnknown,
+    approveMerge: detail.merge_ready === true && prNumber !== null,
+  };
+  const renderedActionIds = renderableActionIds(flags, can, prNumber !== null);
+  const { links, suggested } = actionLinks(detail, renderedActionIds);
+  const hasControls = renderedActionIds.size > 0;
   const recordFields = [
     { label: 'Source', value: detail.identity.source },
     { label: 'Recorded stage code', value: detail.advanced.raw_stage_code },
@@ -121,9 +156,15 @@ export function ApplicationDetailPage({
               </a>
             ))}
           </div>
-        ) : (
+        ) : hasControls ? null : (
           <p className="empty-inline">No action is needed right now.</p>
         )}
+        <ApplicationActions
+          company={detail.identity.company}
+          role={detail.identity.role}
+          prNumber={prNumber}
+          flags={flags}
+        />
         {suggested.length ? (
           <p className="needs-suggested">
             Suggested next step: {suggested.join(', ')}

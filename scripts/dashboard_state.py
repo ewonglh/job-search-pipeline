@@ -17,6 +17,9 @@ from urllib.parse import urlsplit
 MAX_FILE_BYTES = 2 * 1024 * 1024
 BAN_FROM = "2099-01-01"
 DEFAULT_TIMEZONE = "Asia/Singapore"
+QUEUE_STATUSES = (
+    "queued", "in_progress", "submitted", "failed", "blocked",
+    "outcome_unknown", "skipped", "retry_later")
 
 _KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*$")
 _INT_RE = re.compile(r"[+-]?(?:0|[1-9][0-9]*)$")
@@ -91,6 +94,8 @@ def resolve_paths(config=None):
                  or _clean_path(os.path.join(
                      os.path.expanduser("~"), ".local", "state",
                      "orca-pipelines", "automerge-state.json")))
+    queue = (_env_path("JOBSEARCH_QUEUE")
+             or os.path.join(data_dir, "queue.yaml"))
     return {
         "config": config,
         "config_path": config_path,
@@ -99,6 +104,7 @@ def resolve_paths(config=None):
         "skipped": skipped,
         "deadlines": deadlines,
         "automerge": automerge,
+        "queue": queue,
     }
 
 
@@ -462,6 +468,26 @@ def load_skips(path=None):
     return {"status": "ok", "path": path, "items": items}
 
 
+def load_queue_state(path=None):
+    """Read the live queue flat file for read-model overlay; never raises."""
+    config = load_config() if path is None else None
+    path = path or resolve_paths(config)["queue"]
+    text, status = _read_text(path)
+    if status != "ok":
+        return {"status": status, "path": path, "items": []}
+    try:
+        rows = _parse_flat_rows(text, "queue.yaml")
+    except ValueError:
+        return {"status": "malformed", "path": path, "items": []}
+    for row in rows:
+        if not isinstance(row, dict):
+            return {"status": "malformed", "path": path, "items": []}
+        status_value = row.get("status", "queued")
+        if status_value not in QUEUE_STATUSES:
+            return {"status": "malformed", "path": path, "items": []}
+    return {"status": "ok", "path": path, "items": rows}
+
+
 def load_deadlines(path=None):
     config = load_config() if path is None else None
     path = path or resolve_paths(config)["deadlines"]
@@ -606,7 +632,7 @@ def fingerprint():
     paths = resolve_paths()
     parts = []
     for key in ("config_path", "data_dir", "gates", "skipped", "deadlines",
-                "automerge"):
+                "automerge", "queue"):
         path = paths.get(key)
         if not path:
             parts.append("%s:missing" % key)

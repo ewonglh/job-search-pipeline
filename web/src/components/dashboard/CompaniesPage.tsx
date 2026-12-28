@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import { DisclosureSummary } from '@/components/DisclosureSummary';
 import { StatusIcon as StatusIconView } from '@/components/StatusIcon';
+import {
+  HoldCompanyForm,
+  ReleaseHoldButton,
+} from '@/components/dashboard/ApplicationActions';
 import { formatDate } from '@/lib/format';
 import type { V1CompaniesViewModel } from '@/types';
 
@@ -90,6 +94,7 @@ export function CompaniesPage({
                       : `Covers ${hold.affected_count} applications`}
                   </p>
                 ) : null}
+                <ReleaseHoldButton company={hold.company} />
               </li>
             ))}
           </ul>
@@ -100,6 +105,8 @@ export function CompaniesPage({
           </p>
         )}
       </section>
+
+      <HoldCompanyForm />
 
       <section className="companies-section" aria-labelledby="skips-heading">
         <div className="section-heading-row">

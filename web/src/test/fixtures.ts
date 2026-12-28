@@ -8,11 +8,56 @@ import type {
   V1ApplicationsViewModel,
   V1CompaniesViewModel,
   V1HomeViewModel,
+  V1MetaViewModel,
   V1NeedsYouViewModel,
   V1SetupViewModel,
 } from '@/types';
 
 const applicationKey = 'a'.repeat(64);
+
+export function metaModel(
+  overrides: Partial<V1MetaViewModel> = {},
+): V1MetaViewModel {
+  return {
+    version: 1,
+    jobpipe_version: '0.0.0-test',
+    mode: 'flat',
+    approval: 'github',
+    actions_enabled: false,
+    capabilities: {
+      drop: false,
+      retry: false,
+      reconcile: false,
+      hold: false,
+      unhold: false,
+      run: false,
+      approve_merge: false,
+    },
+    config_path_label: 'config.yaml',
+    data_dir_label: 'state',
+    last_refresh: '2026-12-28T09:00:00Z',
+    timezone: 'UTC',
+    ...overrides,
+  };
+}
+
+export function enabledMetaModel(
+  capabilities: Partial<Record<string, boolean>> = {},
+): V1MetaViewModel {
+  return metaModel({
+    actions_enabled: true,
+    capabilities: {
+      drop: true,
+      retry: true,
+      reconcile: true,
+      hold: true,
+      unhold: true,
+      run: true,
+      approve_merge: true,
+      ...capabilities,
+    },
+  });
+}
 
 export function shellView(currentPath = '/jobs/'): ShellViewModel {
   const tabs = [
@@ -641,5 +686,33 @@ export function activityModel(): V1ActivityViewModel {
     next_cursor: null,
     total: 1,
     filters: { type: 'all', since: null },
+  };
+}
+
+export function activityActionsModel(): V1ActivityViewModel {
+  return {
+    ...activityModel(),
+    actions: [
+      {
+        timestamp: '2026-12-28T09:05:00Z',
+        actor: 'owner@example.com',
+        action: 'drop',
+        target: '11',
+        ok: true,
+        error_code: null,
+        note: 'not a fit',
+        idempotency_key: 'key-2',
+      },
+      {
+        timestamp: '2026-12-28T09:00:00Z',
+        actor: 'local',
+        action: 'hold',
+        target: 'TikTok',
+        ok: false,
+        error_code: 'validation_failed',
+        note: 'until date was malformed',
+        idempotency_key: 'key-1',
+      },
+    ],
   };
 }

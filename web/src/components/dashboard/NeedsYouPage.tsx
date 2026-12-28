@@ -1,5 +1,8 @@
 import { DisclosureSummary } from '@/components/DisclosureSummary';
 import { StatusIcon as StatusIconView } from '@/components/StatusIcon';
+import { ApplicationActions } from '@/components/dashboard/ApplicationActions';
+import { prNumberFromUrl, renderableActionIds } from '@/lib/actions';
+import { useActions } from '@/lib/actions-context';
 import { isExternalHref } from '@/lib/url';
 import type {
   StatusIcon,
@@ -85,6 +88,24 @@ export function NeedsYouPage({
 }
 
 function NeedsRow({ item }: { readonly item: V1NeedsYouItem }) {
+  const { can } = useActions();
+  const prNumber = prNumberFromUrl(item.links.pr);
+  const actionIds = new Set(
+    [item.primary_action, ...(item.secondary_actions ?? [])]
+      .filter((action): action is V1Action => Boolean(action))
+      .map((action) => action.id),
+  );
+  const flags = {
+    drop: actionIds.has('drop'),
+    retry: actionIds.has('retry'),
+    reconcile:
+      item.reason_code === 'outcome_unknown' &&
+      (actionIds.has('mark_sent') || actionIds.has('mark_not_sent')),
+    approveMerge:
+      item.kind === 'approve' &&
+      (item.reason_code === 'ready_to_approve' || actionIds.has('approve')),
+  };
+  const renderedActionIds = renderableActionIds(flags, can, prNumber !== null);
   const links: { href: string; label: string; primary?: boolean }[] = [];
   const seen = new Set<string>();
   const addLink = (href: string | null, label: string, primary = false) => {
@@ -105,7 +126,10 @@ function NeedsRow({ item }: { readonly item: V1NeedsYouItem }) {
   addLink(item.links.pr, 'Open review pull request');
 
   const suggested = [item.primary_action, ...(item.secondary_actions ?? [])]
-    .filter((action): action is V1Action => Boolean(action && !action.href))
+    .filter(
+      (action): action is V1Action =>
+        Boolean(action && !action.href) && !renderedActionIds.has(action.id),
+    )
     .map((action) => action.label)
     .filter(Boolean);
 
@@ -141,6 +165,12 @@ function NeedsRow({ item }: { readonly item: V1NeedsYouItem }) {
           ))}
         </div>
       ) : null}
+      <ApplicationActions
+        company={item.company}
+        role={item.role}
+        prNumber={prNumber}
+        flags={flags}
+      />
       {suggested.length ? (
         <p className="needs-suggested">
           Suggested next step: {suggested.join(', ')}

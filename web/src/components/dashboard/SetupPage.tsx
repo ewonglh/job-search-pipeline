@@ -1,5 +1,6 @@
 import { DisclosureSummary } from '@/components/DisclosureSummary';
 import { StatusIcon as StatusIconView } from '@/components/StatusIcon';
+import { RunLaneButtons } from '@/components/dashboard/ApplicationActions';
 import type { StatusIcon, V1SetupCheck, V1SetupViewModel } from '@/types';
 
 function statusIcon(status: V1SetupCheck['status']): StatusIcon {
@@ -99,6 +100,8 @@ export function SetupPage({ model }: { readonly model: V1SetupViewModel }) {
           </ul>
         </section>
       ) : null}
+
+      <RunLaneButtons />
 
       <p className="setup-diagnostics-link">
         <a href="/jobs/advanced/?tab=sources">
