@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,17 @@ _NOT_SENT_RE = re.compile(
 _CONFIRM_RE = re.compile(
     r"\b(submitted|submission received|application received|confirmation|receipt|"
     r"successfully applied|thank you for applying)\b", re.I)
+_NEGATED_SENT_RE = re.compile(
+    r"\b(?:not|never|no|did not|didn'?t|was not|wasn'?t|were not|weren'?t|"
+    r"has not|hasn'?t|have not|haven'?t|had not|hadn'?t|is not|isn'?t)\s+"
+    r"(?:yet\s+)?(?:been\s+)?(?:submit(?:ted)?|submission|send|sent|apply|applied|"
+    r"application)\b",
+    re.I)
+_NEGATED_CONFIRM_RE = re.compile(
+    r"\b(?:no|not|never|without)\s+(?:a\s+|any\s+|an\s+)?"
+    r"(?:submission|application)\b|\b"
+    r"(?:did not|didn'?t|never)\s+(?:submit|send|apply)\b",
+    re.I)
 
 
 def _run_queue(config, args):
@@ -62,15 +74,27 @@ def _queue_message(stderr):
 
 def _classify(message):
     lower = message.lower()
+    if "own this browser" in lower or "browser ownership" in lower or "browser owner" in lower:
+        return "browser_owner_active"
     if "outcome_unknown" in lower or "unresolved submission" in lower:
         return "outcome_unknown"
     if "must contain exactly one item" in lower or "no item for pr" in lower:
         return "not_found"
     if "credential" in lower or "must be" in lower:
         return "invalid_argument"
-    if "applies only" in lower or "browser owner" in lower or "requires" in lower:
+    if "applies only" in lower or "requires" in lower:
         return "invalid_transition"
     return "queue_error"
+
+
+def _queue_error(message):
+    code = _classify(message)
+    if code == "browser_owner_active":
+        return ControlError(
+            code, message,
+            hint="finish or release the browser owner (queue.py finish-attempt) before "
+                 "retrying or reconciling")
+    return ControlError(code, message)
 
 
 def _queue_rows(config):
@@ -133,15 +157,14 @@ def retry(config, pr, note=""):
             "invalid_transition",
             "retry applies only to blocked, failed or retry_later rows; PR #%s is %s"
             % (pr, current))
-    args = ["retry", "--pr", str(pr)]
+    args = ["retry", "--pr=%d" % int(pr)]
     text = " ".join(str(note or "").split())
     if text:
-        args += ["--note", text]
+        args.append("--note=%s" % text)
     args.append("--json")
     proc = _run_queue(config, args)
     if proc.returncode:
-        message = _queue_message(proc.stderr)
-        raise ControlError(_classify(message), message)
+        raise _queue_error(_queue_message(proc.stderr))
     try:
         return json.loads(proc.stdout)
     except ValueError:
@@ -203,19 +226,24 @@ def reconcile(config, pr, outcome, note=""):
         raise ControlError("invalid_argument",
                            "PR #%s has no attempt_id; it cannot be reconciled" % pr)
     text = " ".join(str(note or "").split())
-    args = ["reconcile", "--pr", str(pr), "--attempt-id", attempt_id,
-            "--result", "submitted" if outcome == "sent" else "retry",
-            "--evidence-source", "owner dashboard history",
-            "--evidence-observation", _observation(outcome, text)]
+    if outcome == "sent" and (_NEGATED_SENT_RE.search(text)
+                              or _NEGATED_CONFIRM_RE.search(text)):
+        raise ControlError(
+            "invalid_argument",
+            "--outcome sent conflicts with a note that says no submission was made",
+            hint="use --outcome not_sent when the posting was not submitted")
+    args = ["reconcile", "--pr=%d" % int(pr), "--attempt-id=%s" % attempt_id,
+            "--result=%s" % ("submitted" if outcome == "sent" else "retry"),
+            "--evidence-source=owner dashboard history",
+            "--evidence-observation=%s" % _observation(outcome, text)]
     if outcome == "sent":
         confirmation = text if len(text) >= 12 and _CONFIRM_RE.search(text) else (
             "Owner confirmation: the application was submitted via the dashboard.")
-        args += ["--date", _submission_date(row), "--sent", _sent_summary(row),
-                 "--confirmation-evidence", confirmation]
+        args += ["--date=%s" % _submission_date(row), "--sent=%s" % _sent_summary(row),
+                 "--confirmation-evidence=%s" % confirmation]
     proc = _run_queue(config, args)
     if proc.returncode not in (0, 1):
-        message = _queue_message(proc.stderr)
-        raise ControlError(_classify(message), message)
+        raise _queue_error(_queue_message(proc.stderr))
     updated = find_row(config, pr)
     expected = "submitted" if outcome == "sent" else "queued"
     if updated.get("status") != expected:
@@ -312,27 +340,61 @@ def _parse_inline_list(value, line_no):
     return [_unquote(part) for part in parts if part]
 
 
+def _read_block_scalar(lines, start):
+    """Return ``(content, raw_lines, next_index)`` for a reason block scalar."""
+    raw_lines, cursor = [], start + 1
+    while cursor < len(lines):
+        raw = lines[cursor]
+        if not raw.strip():
+            look = cursor
+            while look < len(lines) and not lines[look].strip():
+                look += 1
+            if look < len(lines):
+                following = lines[look]
+                indent = len(following) - len(following.lstrip(" "))
+                if indent > 2 and not following.lstrip().startswith("#"):
+                    raw_lines.append(raw)
+                    cursor += 1
+                    continue
+            break
+        indent = len(raw) - len(raw.lstrip(" "))
+        if indent <= 2:
+            break
+        raw_lines.append(raw)
+        cursor += 1
+    non_blank = [line for line in raw_lines if line.strip()]
+    base = min((len(line) - len(line.lstrip(" ")) for line in non_blank), default=4)
+    content = [(line[base:] if line.strip() else "").rstrip() for line in raw_lines]
+    while content and not content[-1]:
+        content.pop()
+    while content and not content[0]:
+        content.pop(0)
+    return content, raw_lines, cursor
+
+
 def parse_gates(text):
     """Return ``(marker_lines, entries)`` for the gates.yaml subset.
 
     Entries keep the raw line span in ``_start``/``_end`` so edits preserve
-    surrounding comments and unrelated entries.
+    surrounding comments and unrelated entries. Block-scalar reasons keep both
+    their parsed text (for the policy sync) and original lines (for re-rendering).
     """
     lines = text.splitlines()
     entries, markers = [], []
     current = None
-    in_reason = False
+    index = 0
 
-    def close_reason():
-        # The scripts' strict gate reader keeps a block-scalar reason empty
-        # while consuming its indented lines; match it so policy rows agree.
-        nonlocal in_reason
-        in_reason = False
+    def finish_current():
+        if current is not None:
+            current["_end"] = current["_last"] + 1
+            entries.append(current)
 
-    for index, raw in enumerate(lines):
+    while index < len(lines):
+        raw = lines[index]
         stripped = raw.strip()
         line_no = index + 1
         if not stripped or stripped.startswith("#"):
+            index += 1
             continue
         if stripped == "[]":
             if entries or current is not None or markers:
@@ -340,16 +402,10 @@ def parse_gates(text):
                                    "gates.yaml line %d: empty-list marker is not alone"
                                    % line_no)
             markers.append(index)
+            index += 1
             continue
-        if current is not None and in_reason and raw.startswith("    "):
-            current["_last"] = index
-            continue
-        if in_reason:
-            close_reason()
         if stripped.startswith("- "):
-            if current is not None:
-                current["_end"] = current["_last"] + 1
-                entries.append(current)
+            finish_current()
             current = {"_start": index, "_last": index, "_end": index + 1, "_order": []}
             value_line = stripped[2:].strip()
         elif current is not None and raw.startswith("  ") and not raw.startswith("   "):
@@ -367,9 +423,25 @@ def parse_gates(text):
                                "gates.yaml line %d: malformed field" % line_no)
         current["_last"] = index
         current["_order"].append(key)
-        if key == "reason" and value in (">-", ">", "|", "|-"):
-            in_reason = True
-            current[key] = ""
+        if key == "reason" and value in (">-", ">", "|", "|-", ">+", "|+"):
+            content, raw_lines, cursor = _read_block_scalar(lines, index)
+            if value.startswith(">"):
+                paragraphs, paragraph = [], []
+                for line in content:
+                    if line.strip():
+                        paragraph.append(line.strip())
+                    elif paragraph:
+                        paragraphs.append(" ".join(paragraph))
+                        paragraph = []
+                if paragraph:
+                    paragraphs.append(" ".join(paragraph))
+                current[key] = "\n".join(paragraphs)
+            else:
+                current[key] = "\n".join(content)
+            current["_reason_block"] = {"style": value, "lines": raw_lines}
+            if raw_lines:
+                current["_last"] = cursor - 1
+            index = cursor
             continue
         if key == "company_aliases":
             current[key] = _parse_inline_list(value, line_no)
@@ -377,10 +449,8 @@ def parse_gates(text):
             current[key] = _unquote(value) or None
         else:
             current[key] = _unquote(value)
-    if current is not None:
-        close_reason()
-        current["_end"] = current["_last"] + 1
-        entries.append(current)
+        index += 1
+    finish_current()
     return markers, entries
 
 
@@ -400,17 +470,27 @@ def _render_entry(entry):
              if key in entry and entry.get(key) not in (None, "", [])]
     extras = [key for key in entry.get("_order", ())
               if key not in GATE_FIELDS and key in entry and not key.startswith("_")]
-    lines = []
+    fields = []
     for key in order + extras:
         value = entry[key]
+        if key == "reason" and entry.get("_reason_block"):
+            block = entry["_reason_block"]
+            fields.append(("reason: " + block["style"], list(block["lines"])))
+            continue
         if key == "company_aliases":
             text = "[%s]" % ", ".join(_quote(alias) for alias in value)
         else:
             text = _quote(value)
-        lines.append("%s: %s" % (key, text))
-    if not lines:
+        fields.append(("%s: %s" % (key, text), None))
+    if not fields:
         return ["- {}"]
-    return ["- " + lines[0]] + ["  " + line for line in lines[1:]]
+    lines, first = [], True
+    for text, block in fields:
+        lines.append(("- " if first else "  ") + text)
+        first = False
+        if block:
+            lines.extend(block)
+    return lines
 
 
 def _validate_gates_text(text):
@@ -521,14 +601,56 @@ def shadow_database(config):
     return os.path.abspath(os.path.expanduser(value)) if value else None
 
 
-def sync_policy(config, entries):
-    """Import ``entries`` into the configured shadow database's policy table."""
+def _open_shadow(config):
+    """Validate and open the configured shadow DB before any gates write.
+
+    A missing database is never created here: policy sync is skipped with a
+    warning so a first-time setup cannot become a policy-only database. An
+    existing database that cannot be opened fails the command before gates.yaml
+    changes.
+    """
     target = shadow_database(config)
     if not target:
+        return None, None, []
+    if not os.path.exists(target):
+        return None, None, [
+            "shadow database %s does not exist; skipped policy sync" % target]
+    conn = None
+    try:
+        conn = db.connect(target)
+        conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone()
+    except (sqlite3.Error, db.DatabaseError, OSError) as exc:
+        if conn is not None:
+            conn.close()
+        raise ControlError(
+            "shadow_db_invalid",
+            "cannot open shadow database %s: %s" % (target, exc),
+            hint="fix or remove shadow_db in config.yaml, then retry") from None
+    return target, conn, []
+
+
+def _sync_policy(conn, target, entries):
+    """Import ``entries`` into the already validated shadow database."""
+    if conn is None:
         return []
-    with contextlib.closing(db.connect(target)) as conn:
+    try:
         counts = migrate.import_policy(conn, entries)
+    except (sqlite3.Error, db.DatabaseError, OSError) as exc:
+        raise ControlError(
+            "shadow_db_invalid",
+            "cannot sync policy into shadow database %s: %s" % (target, exc),
+            hint="the gates.yaml edit was rolled back; fix shadow_db and retry") from None
     return [{"database": target, "counts": counts}]
+
+
+def _restore_gates(path, old_text, existed):
+    if existed:
+        write_atomic(path, old_text)
+    else:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
 
 
 def hold(config, company, until=None, reason=None):
@@ -536,64 +658,88 @@ def hold(config, company, until=None, reason=None):
     until = _valid_until(until)
     reason = _valid_reason(reason)
     path = config["gates"]
-    with _file_lock(path):
-        text = _read_gates(path)
-        markers, entries = parse_gates(text) if text.strip() else ([], [])
-        matches = [entry for entry in entries if _entry_matches(entry, name)]
-        if len(matches) > 1:
-            raise ControlError(
-                "duplicate_hold",
-                "gates.yaml has %d entries matching %s; resolve the duplicate first"
-                % (len(matches), name))
-        lines = text.splitlines()
-        if matches:
-            entry = matches[0]
-            updated = True
-            if until is None:
-                entry.pop("gate_until", None)
+    target, conn, warnings = _open_shadow(config)
+    try:
+        with _file_lock(path):
+            old_exists = os.path.exists(path)
+            old_text = _read_gates(path) if old_exists else None
+            text = old_text or ""
+            markers, entries = parse_gates(text) if text.strip() else ([], [])
+            matches = [entry for entry in entries if _entry_matches(entry, name)]
+            if len(matches) > 1:
+                raise ControlError(
+                    "duplicate_hold",
+                    "gates.yaml has %d entries matching %s; resolve the duplicate first"
+                    % (len(matches), name))
+            lines = text.splitlines()
+            if matches:
+                entry = matches[0]
+                updated = True
+                if until is None:
+                    entry.pop("gate_until", None)
+                else:
+                    entry["gate_until"] = until
+                    if "gate_until" not in entry.get("_order", ()):
+                        entry.setdefault("_order", []).append("gate_until")
+                if reason is not None:
+                    entry["reason"] = reason
+                    entry.pop("_reason_block", None)
+                    if "reason" not in entry.get("_order", ()):
+                        entry.setdefault("_order", []).append("reason")
+                lines[entry["_start"]:entry["_end"]] = _render_entry(entry)
             else:
-                entry["gate_until"] = until
-                if "gate_until" not in entry.get("_order", ()):
-                    entry.setdefault("_order", []).append("gate_until")
-            if reason is not None:
-                entry["reason"] = reason
-                if "reason" not in entry.get("_order", ()):
-                    entry.setdefault("_order", []).append("reason")
-            lines[entry["_start"]:entry["_end"]] = _render_entry(entry)
-        else:
-            updated = False
-            entry = {"company_aliases": [name], "_order": ["company_aliases"]}
-            if until is not None:
-                entry["gate_until"] = until
-                entry["_order"].append("gate_until")
-            if reason is not None:
-                entry["reason"] = reason
-                entry["_order"].append("reason")
-            for index in reversed(markers):
-                del lines[index]
-            if lines and lines[-1].strip():
-                lines.append("")
-            lines.extend(_render_entry(entry))
-        final = _commit_gates(path, lines)
-        policy = sync_policy(config, final)
+                updated = False
+                entry = {"company_aliases": [name], "_order": ["company_aliases"]}
+                if until is not None:
+                    entry["gate_until"] = until
+                    entry["_order"].append("gate_until")
+                if reason is not None:
+                    entry["reason"] = reason
+                    entry["_order"].append("reason")
+                for index in reversed(markers):
+                    del lines[index]
+                if lines and lines[-1].strip():
+                    lines.append("")
+                lines.extend(_render_entry(entry))
+            final = _commit_gates(path, lines)
+            try:
+                policy = _sync_policy(conn, target, final)
+            except BaseException:
+                _restore_gates(path, old_text, old_exists)
+                raise
+    finally:
+        if conn is not None:
+            conn.close()
     chosen = next((item for item in final if _entry_matches(item, name)), None)
     return {"company": name, "until": chosen.get("gate_until") if chosen else until,
-            "entry": chosen, "updated": updated, "policy": policy}
+            "entry": chosen, "updated": updated, "policy": policy, "warnings": warnings}
 
 
 def unhold(config, company):
     name = _valid_company(company)
     path = config["gates"]
-    with _file_lock(path):
-        text = _read_gates(path)
-        _, entries = parse_gates(text) if text.strip() else ([], [])
-        matches = [entry for entry in entries if _entry_matches(entry, name)]
-        if not matches:
-            raise ControlError("not_found",
-                               "no gates.yaml entry matches company %s" % name)
-        lines = text.splitlines()
-        for entry in sorted(matches, key=lambda item: item["_start"], reverse=True):
-            del lines[entry["_start"]:entry["_end"]]
-        final = _commit_gates(path, lines)
-        policy = sync_policy(config, final)
-    return {"company": name, "removed": len(matches), "entries": final, "policy": policy}
+    target, conn, warnings = _open_shadow(config)
+    try:
+        with _file_lock(path):
+            old_exists = os.path.exists(path)
+            old_text = _read_gates(path) if old_exists else None
+            text = old_text or ""
+            _, entries = parse_gates(text) if text.strip() else ([], [])
+            matches = [entry for entry in entries if _entry_matches(entry, name)]
+            if not matches:
+                raise ControlError("not_found",
+                                   "no gates.yaml entry matches company %s" % name)
+            lines = text.splitlines()
+            for entry in sorted(matches, key=lambda item: item["_start"], reverse=True):
+                del lines[entry["_start"]:entry["_end"]]
+            final = _commit_gates(path, lines)
+            try:
+                policy = _sync_policy(conn, target, final)
+            except BaseException:
+                _restore_gates(path, old_text, old_exists)
+                raise
+    finally:
+        if conn is not None:
+            conn.close()
+    return {"company": name, "removed": len(matches), "entries": final,
+            "policy": policy, "warnings": warnings}

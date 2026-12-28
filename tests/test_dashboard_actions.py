@@ -19,7 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from jobpipe import cli  # noqa: E402
+from jobpipe import cli, config as cfg, control  # noqa: E402
 
 LINK = "https://jobs.example.com/"
 GATES = (
@@ -176,6 +176,40 @@ class RetryTests(ActionCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["counts"], {})
 
+    def test_retry_accepts_leading_dash_notes(self):
+        self.prepare_shadow()
+        code, payload, err = self.json_main(
+            "retry", "--pr", "1", "--note", " -dash note after trimming")
+        self.assertEqual(code, 0, err)
+        item = payload["item"]
+        self.assertEqual(item["status"], "queued")
+        self.assertEqual(item["retry_note"], "-dash note after trimming")
+        self.assertIn("retried from blocked: -dash note after trimming", item["notes"])
+
+    def test_retry_preserves_attempt_history(self):
+        self.prepare_shadow()
+        rows = [dict(row) for row in self.rows]
+        rows[0].update({
+            "claimed_at": "2027-01-02T00:00:00Z",
+            "attempt_history": json.dumps([{
+                "attempt_id": "attempt-1", "claimed_at": "2027-01-02T00:00:00Z",
+                "resolved_at": "2027-01-03T00:00:00Z",
+                "reconciliation": {"kind": "owner_skip"},
+            }]),
+        })
+        self.write_queue(rows)
+        code, payload, err = self.json_main(
+            "retry", "--pr", "1", "--note", "retry after history")
+        self.assertEqual(code, 0, err)
+        item = payload["item"]
+        history = json.loads(item["attempt_history"])
+        self.assertEqual(len(history), 2)
+        self.assertEqual(history[-1]["attempt_id"], "attempt-1")
+        self.assertEqual(history[-1]["claimed_at"], "2027-01-02T00:00:00Z")
+        self.assertEqual(history[-1]["reconciliation"]["kind"], "owner_retry")
+        self.assertEqual(history[-1]["reconciliation"]["note"], "retry after history")
+        self.assertNotIn("attempt_id", item)
+
     def test_retry_refuses_guarded_states_without_writing(self):
         self.prepare_shadow()
         before = self.queue.read_bytes()
@@ -245,6 +279,60 @@ class ReconcileTests(ActionCase):
         self.assertEqual(item["status"], "submitted")
         self.assertEqual(item["submitted_at"], "2027-01-06")
         self.assertIn("submitted", item["confirmation_evidence"].lower())
+
+    def test_reconcile_accepts_leading_dash_observations(self):
+        self.prepare_shadow()
+        code, payload, err = self.json_main(
+            "reconcile", "--pr", "4", "--outcome", "not_sent",
+            "--note", " -employer portal history shows no submission; still a draft")
+        self.assertEqual(code, 0, err)
+        item = payload["item"]
+        self.assertEqual(item["status"], "queued")
+        evidence = json.loads(item["reconciliation_evidence"])
+        self.assertTrue(evidence["observation"].startswith(
+            "-employer portal history shows no submission"))
+
+    def test_reconcile_rejects_negated_sent_observations(self):
+        self.prepare_shadow()
+        before = self.queue.read_bytes()
+        for note in (
+                "never submitted; the portal only shows a draft",
+                "didn't submit this application at all",
+                "not submitted despite the reminder email",
+                "no application was sent from this attempt"):
+            with self.subTest(note=note):
+                code, payload, err = self.json_main(
+                    "reconcile", "--pr", "8", "--outcome", "sent", "--note", note)
+                self.assertEqual(code, 2)
+                self.assertFalse(payload["ok"])
+                self.assertEqual(payload["error"]["code"], "invalid_argument")
+                self.assertIn("no submission", payload["error"]["message"])
+                self.assertIn("jobpipe: ", err)
+        self.assertEqual(self.queue.read_bytes(), before)
+        code, payload, err = self.json_main(
+            "reconcile", "--pr", "8", "--outcome", "not_sent",
+            "--note", "not submitted; employer portal history shows a draft")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(payload["item"]["status"], "queued")
+
+    def test_reconcile_browser_owner_refusal_is_classified(self):
+        self.prepare_shadow()
+        self.rows.append(self.row(
+            12, "outcome_unknown", attempt_id="attempt-12",
+            attempt_state="outcome_unknown", outcome_unknown_at="2027-01-07T00:00:00Z",
+            browser_owner_attempt_id="attempt-12", runner_id="runner-1",
+            session_ref="session-1", lease_expires_at="2099-01-01T00:00:00Z"))
+        self.write_queue(self.rows)
+        before = self.queue.read_bytes()
+        code, payload, err = self.json_main(
+            "reconcile", "--pr", "12", "--outcome", "not_sent",
+            "--note", "employer portal history shows no submission for this posting")
+        self.assertEqual(code, 2)
+        error = payload["error"]
+        self.assertEqual(error["code"], "browser_owner_active")
+        self.assertIn("own this browser", error["message"])
+        self.assertIn("finish", error["hint"])
+        self.assertEqual(self.queue.read_bytes(), before)
 
     def test_reconcile_refuses_non_outcome_unknown_rows(self):
         self.prepare_shadow()
@@ -358,6 +446,105 @@ class HoldTests(ActionCase):
         policy_after = {key: dict(row) for key, row in self.policy_rows().items()}
         self.assertEqual(policy_after, policy_before)
 
+    def test_hold_update_preserves_block_scalar_reasons(self):
+        self.prepare_shadow()
+        self.gates.write_text(
+            "- company_aliases: [Folded Co]\n"
+            "  host: folded.example\n"
+            "  gate_until: '2027-01-01'\n"
+            "  reason: >-\n"
+            "    waiting for the spring cycle to open\n"
+            "    after the referral\n"
+            "\n"
+            "- company_aliases: [Literal Co]\n"
+            "  gate_until: '2027-02-01'\n"
+            "  reason: |\n"
+            "    line one\n"
+            "    line two\n")
+        code, payload, err = self.json_main(
+            "hold", "--company", "Folded Co", "--until", "2027-04-01")
+        self.assertEqual(code, 0, err)
+        text = self.gates.read_text()
+        self.assertIn("reason: >-\n    waiting for the spring cycle to open\n"
+                      "    after the referral", text)
+        self.assertEqual(payload["entry"]["gate_until"], "2027-04-01")
+        self.assertEqual(payload["entry"]["reason"],
+                         "waiting for the spring cycle to open after the referral")
+        policy = self.policy_rows()
+        self.assertEqual(policy["company:folded co"]["reason"],
+                         "waiting for the spring cycle to open after the referral")
+        self.assertEqual(self.main("shadow-diff", "--json")[0], 0)
+
+        code, payload, err = self.json_main(
+            "hold", "--company", "Literal Co", "--until", "2027-05-01")
+        self.assertEqual(code, 0, err)
+        text = self.gates.read_text()
+        self.assertIn("reason: |\n    line one\n    line two", text)
+        self.assertEqual(payload["entry"]["reason"], "line one\nline two")
+        policy = self.policy_rows()
+        self.assertEqual(policy["company:literal co"]["reason"], "line one\nline two")
+        self.assertEqual(self.main("shadow-diff", "--json")[0], 0)
+
+    def test_hold_replaces_block_reason_when_reason_given(self):
+        self.prepare_shadow()
+        code, payload, err = self.json_main(
+            "hold", "--company", "Nested Technologies", "--until", "2027-06-01",
+            "--reason", "single line replacement")
+        self.assertEqual(code, 0, err)
+        text = self.gates.read_text()
+        self.assertIn("reason: 'single line replacement'", text)
+        self.assertNotIn("awaiting their update", text)
+        self.assertEqual(payload["entry"]["reason"], "single line replacement")
+        self.assertEqual(self.main("shadow-diff", "--json")[0], 0)
+
+    def test_hold_skips_missing_shadow_db_without_creating_it(self):
+        self.assertFalse(self.shadow_db.exists())
+        code, payload, err = self.json_main(
+            "hold", "--company", "Missing Db Co", "--until", "2027-07-01")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(self.shadow_db.exists())
+        self.assertEqual(payload["policy"], [])
+        self.assertIn("does not exist", payload["warnings"][0])
+        self.assertIn("skipped policy sync", payload["warnings"][0])
+        self.assertIn("jobpipe: warning:", err)
+        self.assertIn("Missing Db Co", self.gates.read_text())
+
+        code, payload, err = self.json_main("unhold", "--company", "Missing Db Co")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(self.shadow_db.exists())
+        self.assertEqual(payload["policy"], [])
+        self.assertIn("does not exist", payload["warnings"][0])
+
+    def test_hold_restores_gates_when_policy_sync_fails(self):
+        self.prepare_shadow()
+        before = self.gates.read_bytes()
+        with mock.patch.object(control.migrate, "import_policy",
+                               side_effect=sqlite3.OperationalError("disk full")):
+            with self.assertRaises(control.ControlError) as caught:
+                control.hold(cfg.load(str(self.config)), "Rollback Co",
+                             until="2027-07-01")
+        self.assertEqual(caught.exception.code, "shadow_db_invalid")
+        self.assertIn("rolled back", caught.exception.hint)
+        self.assertEqual(self.gates.read_bytes(), before)
+        self.assertNotIn("Rollback Co", self.gates.read_text())
+
+    def test_hold_corrupt_shadow_db_fails_before_writing_gates(self):
+        self.shadow_db.write_bytes(b"this is not a sqlite database")
+        before = self.gates.read_bytes()
+        code, payload, err = self.json_main(
+            "hold", "--company", "Corrupt Db Co", "--until", "2027-07-01")
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["error"]["code"], "shadow_db_invalid")
+        self.assertIn("shadow_db", payload["error"]["hint"])
+        self.assertEqual(self.gates.read_bytes(), before)
+        self.assertNotIn("Corrupt Db Co", self.gates.read_text())
+
+        code, payload, err = self.json_main(
+            "unhold", "--company", "Nested Technologies")
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["error"]["code"], "shadow_db_invalid")
+        self.assertEqual(self.gates.read_bytes(), before)
+
     def test_hold_refuses_duplicate_existing_entries(self):
         self.gates.write_text(
             "- company_aliases: [Dup Co]\n  gate_until: '2027-01-01'\n  reason: one\n"
@@ -436,6 +623,24 @@ class RunTests(ActionCase):
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["returncode"], 1)
         self.assertTrue(payload["stdout"])
+
+    def test_argparse_failure_with_json_is_structured(self):
+        code, out, err = self.main("retry", "--json")
+        self.assertEqual(code, 2)
+        payload = json.loads(out)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["code"], "invalid_arguments")
+        self.assertTrue(payload["message"])
+        self.assertIn("jobpipe: ", err)
+        self.assertNotIn("usage:", out)
+        self.assertNotIn("usage:", err)
+
+        code, out, err = self.main("retry", "--pr", "1", "--bogus", "--json")
+        self.assertEqual(code, 2)
+        payload = json.loads(out)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["code"], "invalid_arguments")
+        self.assertNotIn("usage:", err)
 
     def test_unknown_lane_fails_closed_without_running_anything(self):
         before = self.queue.read_bytes()

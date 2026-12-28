@@ -895,22 +895,39 @@ with tempfile.TemporaryDirectory() as _rtmp:
              "enqueued_at": "2027-01-01T00:00:00Z"}
     for _status, _extra in (
             ("blocked", {"blocked_notes": "captcha", "attempt_id": "a1",
-                         "attempt_state": "blocked"}),
+                         "attempt_state": "blocked",
+                         "claimed_at": "2027-01-01T01:00:00Z",
+                         "attempt_history": json.dumps([{
+                             "attempt_id": "a1",
+                             "claimed_at": "2027-01-01T01:00:00Z",
+                             "resolved_at": "2027-01-02T00:00:00Z",
+                             "reconciliation": {"kind": "seed"}}])}),
             ("failed", {"failure_evidence": "boom", "attempt_id": "a2",
                         "attempt_state": "failed"}),
             ("retry_later", {"retry_after": "2027-02-01T00:00:00Z",
                              "retry_later_count": "2"})):
         q.write_queue(_rqueue, [dict(_base, status=_status, **_extra)])
         _out = io.StringIO()
+        _note = " -dash owner retry" if _status == "blocked" else "owner retry"
         with contextlib.redirect_stdout(_out), contextlib.redirect_stderr(io.StringIO()):
             _rc = q.main(["retry", "--queue", _rqueue, "--pr", "1",
-                          "--note", "owner retry", "--json"])
+                          "--note=" + _note, "--json"])
         assert _rc == 0, (_status, _rc)
         _item = q.load_queue(_rqueue)[0]
         assert _item["status"] == "queued" and _item["retried_from"] == _status, _item
-        assert _item["retry_note"] == "owner retry", _item
+        _expected_note = "-dash owner retry" if _status == "blocked" else "owner retry"
+        assert _item["retry_note"] == _expected_note, _item
         assert not ({"attempt_id", "attempt_state", "retry_after", "retry_later_count",
                      "blocked_notes", "failure_evidence"} & set(_item)), _item
+        _history = json.loads(_item.get("attempt_history") or "[]")
+        if _status in ("blocked", "failed"):
+            assert len(_history) == (2 if _status == "blocked" else 1), _history
+            assert _history[-1]["attempt_id"] == _extra["attempt_id"], _history
+            assert _history[-1]["reconciliation"]["kind"] == "owner_retry", _history
+            if _status == "blocked":
+                assert _history[0]["reconciliation"]["kind"] == "seed", _history
+        else:
+            assert not _history, _history
         assert json.loads(_out.getvalue())["status"] == "queued"
     for _status, _extra in (
             ("outcome_unknown", {"attempt_id": "a3", "attempt_state": "outcome_unknown"}),

@@ -311,7 +311,7 @@ def cmd_drop(args):
     if config.local:
         raise AdapterError("'jobpipe drop' works on the pull-request queue; with "
                            "'approval: local' the SQLite record decides")
-    script_args = ["drop", "--pr", str(args.pr), "--note=%s" % args.note]
+    script_args = ["drop", "--pr=%d" % args.pr, "--note=%s" % args.note]
     if args.json:
         script_args.append("--json")
     return subprocess.run(_command("queue.py", script_args), env=_environ(config)).returncode
@@ -351,13 +351,20 @@ def _print_policy(policy):
             " ".join("%s=%d" % pair for pair in item["counts"].items())))
 
 
+def _print_warnings(warnings):
+    for warning in warnings:
+        print("jobpipe: warning: %s" % warning, file=sys.stderr)
+
+
 def cmd_hold(args):
     result = control.hold(cfg.load(args.config), args.company, until=args.until,
                           reason=args.reason)
+    _print_warnings(result["warnings"])
     if args.json:
         _print_json({"ok": True, "action": "hold", "company": result["company"],
                      "until": result["until"], "updated": result["updated"],
-                     "entry": result["entry"], "policy": result["policy"]})
+                     "entry": result["entry"], "policy": result["policy"],
+                     "warnings": result["warnings"]})
     else:
         print("%s: %s%s" % ("updated" if result["updated"] else "held", result["company"],
                             " until " + result["until"] if result["until"] else " (permanent)"))
@@ -367,9 +374,11 @@ def cmd_hold(args):
 
 def cmd_unhold(args):
     result = control.unhold(cfg.load(args.config), args.company)
+    _print_warnings(result["warnings"])
     if args.json:
         _print_json({"ok": True, "action": "unhold", "company": result["company"],
-                     "removed": result["removed"], "policy": result["policy"]})
+                     "removed": result["removed"], "policy": result["policy"],
+                     "warnings": result["warnings"]})
     else:
         print("unheld: %s (%d entr%s removed)" % (
             result["company"], result["removed"], "y" if result["removed"] == 1 else "ies"))
@@ -609,8 +618,21 @@ def run_lane(lane, script_args, explicit_config=None):
     os.execve(command[0], command, _environ(config))
 
 
-def build_parser():
-    parser = argparse.ArgumentParser(
+class _ArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that emits structured JSON errors when --json was given."""
+
+    json_errors = False
+
+    def error(self, message):
+        if self.json_errors:
+            _print_json({"ok": False, "code": "invalid_arguments", "message": message})
+            print("jobpipe: %s" % message, file=sys.stderr)
+            raise SystemExit(2)
+        super().error(message)
+
+
+def build_parser(json_errors=False):
+    parser = _ArgumentParser(
         prog="jobpipe", description=__doc__,
         epilog="Lane arguments go after '--', for example: jobpipe rank -- --top 10")
     parser.add_argument("--version", action="version", version="jobpipe " + __version__)
@@ -742,6 +764,17 @@ def build_parser():
         command.usage = "jobpipe %s [--config PATH] [-- script arguments]" % lane
         command.set_defaults(run=lambda args: run_lane(args.command, args.script_args,
                                                        args.config))
+    if json_errors:
+        pending, seen = [parser], set()
+        while pending:
+            current = pending.pop()
+            if id(current) in seen:
+                continue
+            seen.add(id(current))
+            current.json_errors = True
+            for action in current._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    pending.extend(action.choices.values())
     return parser
 
 
@@ -783,7 +816,7 @@ def main(argv=None):
     if "--" in argv:
         split = argv.index("--")
         argv, script_args = argv[:split], argv[split + 1:]
-    parser = build_parser()
+    parser = build_parser(json_errors="--json" in argv)
     args, extra = parser.parse_known_args(argv)
     if extra:
         hint = "; put script arguments after '--'" if args.command in LANES else ""

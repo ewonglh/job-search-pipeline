@@ -1914,11 +1914,14 @@ def _read_gate_entries(path, required=False):
         raise QueueStateError("cannot safely read owner application caps") from exc
     explicit_empty = any(line.strip() == "[]" for line in text.splitlines())
     entries, current = [], None
-    in_reason = False
     lines = text.splitlines()
-    for line_no, raw in enumerate(lines, 1):
+    index = 0
+    while index < len(lines):
+        raw = lines[index]
+        line_no = index + 1
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
+            index += 1
             continue
         if stripped == "[]":
             if entries or current is not None or any(
@@ -1926,9 +1929,6 @@ def _read_gate_entries(path, required=False):
                     for line in lines[line_no:]):
                 raise QueueStateError("malformed owner cap file at line %d" % line_no)
             return []
-        if raw.startswith("    ") and in_reason:
-            continue
-        in_reason = False
         if stripped.startswith("- "):
             current = {}
             entries.append(current)
@@ -1949,11 +1949,55 @@ def _read_gate_entries(path, required=False):
             content = value[1:-1].strip()
             current[key] = [part.strip().strip("\"'") for part in content.split(",")
                             if part.strip()]
-        elif value in (">-", ">", "|", "|-") and key == "reason":
-            current[key] = ""
-            in_reason = True
-        else:
-            current[key] = _scalar(value)
+            index += 1
+            continue
+        if key == "reason" and value in (">-", ">", "|", "|-", ">+", "|+"):
+            block, cursor = [], index + 1
+            while cursor < len(lines):
+                raw_line = lines[cursor]
+                if not raw_line.strip():
+                    look = cursor
+                    while look < len(lines) and not lines[look].strip():
+                        look += 1
+                    if look < len(lines):
+                        following = lines[look]
+                        indent = len(following) - len(following.lstrip(" "))
+                        if indent > 2 and not following.lstrip().startswith("#"):
+                            block.append(raw_line)
+                            cursor += 1
+                            continue
+                    break
+                indent = len(raw_line) - len(raw_line.lstrip(" "))
+                if indent <= 2:
+                    break
+                block.append(raw_line)
+                cursor += 1
+            non_blank = [line for line in block if line.strip()]
+            base = min((len(line) - len(line.lstrip(" ")) for line in non_blank),
+                       default=4)
+            content = [(line[base:] if line.strip() else "").rstrip()
+                       for line in block]
+            while content and not content[-1]:
+                content.pop()
+            while content and not content[0]:
+                content.pop(0)
+            if value.startswith(">"):
+                paragraphs, paragraph = [], []
+                for line in content:
+                    if line.strip():
+                        paragraph.append(line.strip())
+                    elif paragraph:
+                        paragraphs.append(" ".join(paragraph))
+                        paragraph = []
+                if paragraph:
+                    paragraphs.append(" ".join(paragraph))
+                current[key] = "\n".join(paragraphs)
+            else:
+                current[key] = "\n".join(content)
+            index = cursor
+            continue
+        current[key] = _scalar(value)
+        index += 1
     if required and not entries and not explicit_empty:
         raise QueueStateError("owner application caps have no explicit empty-list marker or entries")
     return entries
@@ -3729,6 +3773,8 @@ def cmd_retry(args, log):
             item["retried_from"] = current
             item["retry_evidence"] = json.dumps(
                 evidence, sort_keys=True, separators=(",", ":"))
+            if item.get("attempt_id") or item.get("claimed_at"):
+                _append_attempt_history(item, evidence)
             for key in ("attempt_id", "attempt_state", "submit_gate", "claimed_at",
                         "outcome_unknown_at", "next_action", "claim_application_id",
                         "claim_profile_path", "claim_profile_sha256", "claim_jd_sha256",
