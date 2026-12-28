@@ -12,6 +12,7 @@ import os
 import re
 import sys
 from datetime import date, datetime
+from urllib.parse import urlsplit
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 BAN_FROM = "2099-01-01"
@@ -346,6 +347,23 @@ def _text(value, limit=300):
     return cleaned if len(cleaned) <= limit else cleaned[:limit - 1] + "\u2026"
 
 
+def _safe_url(value):
+    """Return an absolute HTTP(S) URL, excluding credentials and controls."""
+    if not isinstance(value, str) or any(
+            ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return None
+    try:
+        parsed = urlsplit(value)
+        if (parsed.scheme.lower() not in ("http", "https")
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None):
+            return None
+        return value
+    except ValueError:
+        return None
+
+
 def _valid_day(value):
     if not isinstance(value, str):
         return False
@@ -418,7 +436,7 @@ def load_skips(path=None):
     for row in rows:
         company = _text(row.get("company"), 120)
         role = _text(row.get("role"), 120)
-        link = _text(row.get("link"), 500)
+        link = _safe_url(_text(row.get("link"), 500)) or ""
         pr_number = row.get("pr_number")
         if pr_number in ("", None):
             pr_number = None

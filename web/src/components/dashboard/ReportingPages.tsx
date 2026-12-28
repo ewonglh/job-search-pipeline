@@ -3,10 +3,7 @@ import { ChevronRight, CircleHelp } from 'lucide-react';
 import { InfoPopover } from '@/components/InfoPopover';
 import { DisclosureSummary } from '@/components/DisclosureSummary';
 import { StatusIcon as StatusIconView } from '@/components/StatusIcon';
-import {
-  formatIsoDateForDisplay,
-  parseDisplayDate,
-} from '@/lib/date-input';
+import { formatIsoDateForDisplay, parseDisplayDate } from '@/lib/date-input';
 import type {
   AnalyticsBar,
   AnalyticsPoint,
@@ -15,45 +12,51 @@ import type {
   TailoringViewModel,
 } from '@/types';
 
-export function AnalyticsPage({
+export function AnalyticsView({
   model,
 }: {
   readonly model: AnalyticsViewModel;
 }) {
   const { status, activity } = model;
-  const [startDate, setStartDate] = useState(() =>
-    formatIsoDateForDisplay(activity.start),
-  );
-  const [endDate, setEndDate] = useState(() =>
-    formatIsoDateForDisplay(activity.end),
-  );
-  const [dateError, setDateError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setStartDate(formatIsoDateForDisplay(activity.start));
-    setEndDate(formatIsoDateForDisplay(activity.end));
-    setDateError(null);
-  }, [activity.start, activity.end]);
+  const dateKey = `${activity.start}\u0000${activity.end}`;
+  const [dateDraft, setDateDraft] = useState({
+    key: dateKey,
+    start: formatIsoDateForDisplay(activity.start),
+    end: formatIsoDateForDisplay(activity.end),
+    error: null as string | null,
+  });
+  const draft =
+    dateDraft.key === dateKey
+      ? dateDraft
+      : {
+          key: dateKey,
+          start: formatIsoDateForDisplay(activity.start),
+          end: formatIsoDateForDisplay(activity.end),
+          error: null as string | null,
+        };
+  const { start: startDate, end: endDate, error: dateError } = draft;
 
   const handleDateSubmit = (event: FormEvent<HTMLFormElement>) => {
     const start = parseDisplayDate(startDate);
     const end = parseDisplayDate(endDate);
     if (!start || !end) {
       event.preventDefault();
-      setDateError('Enter both dates as DD/MM/YYYY.');
+      setDateDraft({ ...draft, error: 'Enter both dates as DD/MM/YYYY.' });
       return;
     }
     if (start > end) {
       event.preventDefault();
-      setDateError('Start date must be on or before end date.');
+      setDateDraft({
+        ...draft,
+        error: 'Start date must be on or before end date.',
+      });
       return;
     }
-    setDateError(null);
+    setDateDraft({ ...draft, error: null });
   };
 
   return (
-    <main className="page-content reporting-page analytics-page" id="main">
-      <h1 className="page-title">{model.title}</h1>
+    <section className="analytics-view" aria-label="Analytics">
       <section
         className="analytics-status"
         aria-labelledby="analytics-status-title"
@@ -172,8 +175,11 @@ export function AnalyticsPage({
                 value={startDate}
                 aria-invalid={dateError ? true : undefined}
                 onChange={(event) => {
-                  setStartDate(event.currentTarget.value);
-                  setDateError(null);
+                  setDateDraft({
+                    ...draft,
+                    start: event.currentTarget.value,
+                    error: null,
+                  });
                 }}
               />
             </label>
@@ -187,8 +193,11 @@ export function AnalyticsPage({
                 value={endDate}
                 aria-invalid={dateError ? true : undefined}
                 onChange={(event) => {
-                  setEndDate(event.currentTarget.value);
-                  setDateError(null);
+                  setDateDraft({
+                    ...draft,
+                    end: event.currentTarget.value,
+                    error: null,
+                  });
                 }}
               />
             </label>
@@ -220,7 +229,7 @@ export function AnalyticsPage({
         <DisclosureSummary>{model.why_counts_differ.label}</DisclosureSummary>
         <p>{model.why_counts_differ.text}</p>
       </details>
-    </main>
+    </section>
   );
 }
 
@@ -393,14 +402,14 @@ function TrendChart({
   );
 }
 
-export function TailoringPage({
+export function TailoringView({
   model,
 }: {
   readonly model: TailoringViewModel;
 }) {
   return (
-    <main className="page-content reporting-page tailoring-page" id="main">
-      <h1 className="page-title">{model.title}</h1>
+    <section className="tailoring-view" aria-label="Tailoring quality">
+      <h2 className="section-title">Tailoring quality</h2>
       <p className="tailoring-summary" role="status">
         {model.summary}
       </p>
@@ -409,9 +418,9 @@ export function TailoringPage({
         aria-labelledby="tailoring-comparison-title"
       >
         <div className="report-heading-row">
-          <h2 id="tailoring-comparison-title">
+          <h3 id="tailoring-comparison-title">
             Potential tailoring mismatches
-          </h2>
+          </h3>
           <InfoPopover
             title="Paired review comparison"
             ariaLabel="Information about the paired review comparison"
@@ -507,11 +516,11 @@ export function TailoringPage({
         ) : null}
         <p>{model.evidence.identifiers_label}</p>
       </details>
-    </main>
+    </section>
   );
 }
 
-export function SystemHealthPage({
+export function SourcesView({
   model,
 }: {
   readonly model: SystemHealthViewModel;
@@ -527,8 +536,8 @@ export function SystemHealthPage({
   }, []);
 
   return (
-    <main className="page-content reporting-page system-health-page" id="main">
-      <h1 className="page-title">{model.title}</h1>
+    <section className="sources-view" aria-label="Sources">
+      <h2 className="section-title">Sources</h2>
       {model.rows.length ? (
         <>
           <div className="health-ledger-heading" aria-hidden="true">
@@ -582,6 +591,6 @@ export function SystemHealthPage({
           {model.empty_label}
         </p>
       )}
-    </main>
+    </section>
   );
 }

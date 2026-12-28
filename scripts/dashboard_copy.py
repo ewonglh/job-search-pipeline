@@ -23,6 +23,16 @@ FUNNEL_STAGES = (
 )
 FUNNEL_STAGE_ORDER = tuple(key for key, _label in FUNNEL_STAGES)
 FUNNEL_STAGE_LABELS = dict(FUNNEL_STAGES)
+FUNNEL_STAGE_ICONS = {
+    "found": "search",
+    "tailored": "wand-sparkles",
+    "applying": "send",
+    "applied": "circle-check",
+    "interview": "users",
+    "offer": "handshake",
+    "rejected": "circle-x",
+    "dropped": "skip-forward",
+}
 
 
 def _normalise(value):
@@ -119,6 +129,11 @@ def funnel_stage_for_application(status, attempts=(), applied_date=None):
 
 def stage_label(key):
     return FUNNEL_STAGE_LABELS.get(key, FUNNEL_STAGE_LABELS["found"])
+
+
+def stage_icon(key):
+    """Return the icon name paired with one funnel stage label."""
+    return FUNNEL_STAGE_ICONS.get(key, "circle-dashed")
 
 
 _COMPANY_HOLD_COPY = (

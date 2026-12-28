@@ -23,79 +23,6 @@ export type StatusIcon =
   | 'users'
   | 'wand-sparkles';
 
-export interface TaskStatus {
-  readonly label: string;
-  readonly state: string;
-  readonly icon: StatusIcon;
-}
-
-export interface ApplicationTask {
-  readonly company: string;
-  readonly role: string;
-  readonly href: string;
-  readonly link_label: string;
-  readonly statuses: readonly TaskStatus[];
-}
-
-export interface UnmatchedTask {
-  readonly label: string;
-  readonly href: string;
-  readonly link_label: string;
-  readonly state: string;
-  readonly icon: StatusIcon;
-}
-
-export interface StatModel {
-  readonly label: string;
-  readonly display: string;
-  readonly value: number | null;
-  readonly state: string;
-  readonly value_state:
-    | 'known'
-    | 'partial'
-    | 'stale'
-    | 'unknown'
-    | 'unavailable';
-  readonly state_label: string | null;
-  readonly note: string | null;
-  readonly info: string;
-  readonly info_aria_label: string;
-}
-
-export interface TodayViewModel {
-  readonly title: string;
-  readonly tasks: {
-    readonly heading: string;
-    readonly empty_text: string;
-    readonly has_items: boolean;
-    readonly initial: readonly ApplicationTask[];
-    readonly more: readonly ApplicationTask[];
-    readonly more_label: string | null;
-    readonly less_label: string;
-    readonly unmatched: UnmatchedTask | null;
-  };
-  readonly stats: {
-    readonly submitted_today: StatModel;
-    readonly daily_goal: StatModel;
-    readonly queue: StatModel;
-  };
-  readonly recent: {
-    readonly heading: string;
-    readonly info: string;
-    readonly info_aria_label: string;
-    readonly has_rows: boolean;
-    readonly rows: readonly {
-      readonly company: string;
-      readonly role: string;
-      readonly href: string;
-      readonly react_href: string;
-      readonly link_label: string;
-      readonly recorded_date: string;
-      readonly display_date: string;
-    }[];
-  };
-}
-
 export interface ShellViewModel {
   readonly navigation: {
     readonly aria_label: string;
@@ -104,6 +31,7 @@ export interface ShellViewModel {
       readonly href: string;
       readonly phone_label: string;
       readonly current: boolean;
+      readonly badge: number | null;
     }[];
   };
   readonly sync: {
@@ -123,100 +51,287 @@ export interface ShellViewModel {
   };
 }
 
-export interface ApplicationListRow {
-  readonly company: string;
-  readonly role: string;
-  readonly status: string;
-  readonly status_icon: StatusIcon;
-  readonly source: string;
-  readonly applied_date: string | null;
-  readonly recorded_label: string;
-  readonly recorded_aria_label: string;
+export interface V1Action {
+  readonly id: string;
+  readonly label: string;
+  readonly href: string | null;
+}
+
+export interface V1ActivityItem {
+  readonly id: string;
+  readonly type: string;
+  readonly at: string | null;
+  readonly title: string;
+  readonly detail: string;
   readonly application_key: string | null;
   readonly href: string | null;
 }
 
-export interface ApplicationLane {
-  readonly stage: string;
-  readonly icon: StatusIcon;
-  readonly aria_label: string;
-  readonly rows: readonly ApplicationListRow[];
-  readonly count: number;
-  readonly load_more_href: string | null;
-  readonly remaining: number;
+export interface V1ActivityViewModel {
+  readonly items: readonly V1ActivityItem[];
+  readonly next_cursor: string | null;
+  readonly total: number;
+  readonly filters: {
+    readonly type: string;
+    readonly since: string | null;
+  };
 }
 
-export interface ApplicationStageFilterOption {
-  readonly value: string;
+export interface V1HomeViewModel {
+  readonly pipeline_status: {
+    readonly state: string;
+    readonly label: string;
+  };
+  readonly setup_summary: {
+    readonly state: string;
+    readonly label: string;
+    readonly passed: number;
+    readonly warnings: number;
+    readonly failed: number;
+  };
+  readonly funnel: readonly {
+    readonly stage: string;
+    readonly key: string;
+    readonly icon: StatusIcon;
+    readonly count: number;
+    readonly href: string;
+  }[];
+  readonly needs_you_count: number;
+  readonly recent_activity: readonly V1ActivityItem[];
+  readonly today: {
+    readonly recorded_sent: number | null;
+    readonly recorded_sent_display: string;
+    readonly recorded_sent_state: string;
+    readonly goal: number | null;
+    readonly goal_display: string;
+    readonly goal_state: string;
+    readonly ready: number | null;
+    readonly ready_display: string;
+    readonly ready_state: string;
+  };
+  readonly links: {
+    readonly needs_you: string;
+    readonly setup: string;
+    readonly advanced: string;
+  };
+}
+
+export interface V1NeedsYouItem {
+  readonly id: string;
+  readonly kind: string;
+  readonly severity: string;
+  readonly application_key: string | null;
+  readonly company: string;
+  readonly role: string;
+  readonly title: string;
+  readonly plain_reason: string;
+  readonly reason_code: string;
+  readonly since: string | null;
+  readonly age_label: string;
+  readonly primary_action: V1Action;
+  readonly secondary_actions: readonly V1Action[];
+  readonly links: {
+    readonly application: string | null;
+    readonly posting: string | null;
+    readonly pr: string | null;
+  };
+}
+
+export interface V1NeedsYouViewModel {
+  readonly items: readonly V1NeedsYouItem[];
+  readonly next_cursor: string | null;
+  readonly total: number;
+}
+
+export interface V1Hold {
+  readonly active: boolean;
+  readonly banned: boolean;
+  readonly until: string | null;
+  readonly reason: string | null;
+}
+
+export interface V1ApplicationRow {
+  readonly key: string | null;
+  readonly company: string;
+  readonly role: string;
+  readonly stage: string;
+  readonly stage_label: string;
+  readonly stage_icon: StatusIcon;
+  readonly needs_you: boolean;
+  readonly next_step: string;
+  readonly last_update: string | null;
+  readonly hold: V1Hold;
+  readonly source: string;
+  readonly href: string | null;
+}
+
+export interface V1BoardLane {
+  readonly key: string;
+  readonly stage: string;
   readonly label: string;
   readonly icon: StatusIcon;
-  readonly count: number | null;
+  readonly count: number;
+  readonly rows: readonly V1ApplicationRow[];
 }
 
-export interface ApplicationListViewModel {
-  readonly title: string;
-  readonly rows: readonly ApplicationListRow[];
+export interface V1ApplicationsViewModel {
+  readonly rows: readonly V1ApplicationRow[];
   readonly total: number;
-  readonly board_total: number;
-  readonly count_label: string;
-  readonly population_note: string | null;
-  readonly selection_note: string | null;
+  readonly page: number;
+  readonly pages: number;
   readonly view: 'table' | 'board';
-  readonly query: {
+  readonly filters: {
     readonly q: string;
     readonly stage: string;
+    readonly company: string | null;
     readonly sort: string;
     readonly dir: 'asc' | 'desc';
-    readonly page: number;
     readonly view: 'table' | 'board';
-  };
-  readonly filters: {
-    readonly action: string;
-    readonly search_label: string;
-    readonly search_value: string;
-    readonly stage_label: string;
-    readonly stage_value: string;
-    readonly all_stages: ApplicationStageFilterOption;
-    readonly stage_groups: readonly {
+    readonly stages: readonly {
+      readonly key: string;
       readonly label: string;
-      readonly options: readonly ApplicationStageFilterOption[];
-    }[];
-    readonly view_label: string;
-    readonly table_href: string;
-    readonly board_href: string;
-    readonly sort: string;
-    readonly direction: 'asc' | 'desc';
-    readonly company_sort_href: string;
-    readonly role_sort_href: string;
-    readonly company_sort_aria_label: string;
-    readonly role_sort_aria_label: string;
-    readonly company_sort_aria: 'ascending' | 'descending' | null;
-    readonly role_sort_aria: 'ascending' | 'descending' | null;
-    readonly company_sort_indicator: string | null;
-    readonly role_sort_indicator: string | null;
-    readonly hidden: readonly {
-      readonly name: string;
-      readonly value: string;
+      readonly count: number;
     }[];
   };
-  readonly pagination: {
-    readonly page: number;
-    readonly pages: number;
+  readonly board_lanes: readonly V1BoardLane[];
+}
+
+export interface V1ApplicationDetailViewModel {
+  readonly title: string;
+  readonly identity: {
+    readonly key: string;
+    readonly company: string;
+    readonly role: string;
+    readonly application_key: string;
+    readonly source: string;
+  };
+  readonly stage: string;
+  readonly stage_label: string;
+  readonly stage_icon: StatusIcon;
+  readonly stage_meaning: string | null;
+  readonly next_actions: readonly V1Action[];
+  readonly timeline: readonly {
+    readonly at: string | null;
     readonly label: string;
-    readonly previous_href: string | null;
-    readonly next_href: string | null;
+    readonly detail: string;
+  }[];
+  readonly resume: {
+    readonly files: readonly string[];
+    readonly packet_path_label: string | null;
+    readonly review_note: string | null;
   };
-  readonly board_lanes: readonly ApplicationLane[];
-  readonly board_stage_count_label: string;
-  readonly board_navigation_label: string;
-  readonly board_region_label: string;
-  readonly board_previous_label: string;
-  readonly board_next_label: string;
-  readonly recorded_date_column_label: string;
-  readonly recorded_date_column_info: string;
-  readonly recorded_date_column_info_aria_label: string;
-  readonly empty_label: string;
-  readonly empty_icon: StatusIcon;
+  readonly links: {
+    readonly application: string | null;
+    readonly posting: string | null;
+    readonly pr: string | null;
+  };
+  readonly policy: {
+    readonly hold: boolean;
+    readonly banned: boolean;
+    readonly active: boolean;
+    readonly until: string | null;
+    readonly reason: string | null;
+    readonly skipped: boolean;
+    readonly skip_reason: string | null;
+  };
+  readonly advanced: {
+    readonly raw_stage_code: string | null;
+    readonly queue_rows: readonly {
+      readonly status: string;
+      readonly attempt_state: string;
+      readonly blocker_code: string;
+      readonly enqueued_at: string | null;
+      readonly claimed_at: string | null;
+      readonly submitted_at: string | null;
+      readonly updated_at: string | null;
+    }[];
+    readonly attempt_state: string | null;
+    readonly blocker_code: string | null;
+    readonly event_codes: readonly string[];
+    readonly provenance: string | null;
+  };
+}
+
+export interface V1CompanyHold {
+  readonly id: string;
+  readonly company: string;
+  readonly aliases: readonly string[];
+  readonly host: string | null;
+  readonly action: string;
+  readonly until: string | null;
+  readonly permanent: boolean;
+  readonly reason: string;
+  readonly active: boolean;
+  readonly origin: string;
+  readonly affected_count: number;
+}
+
+export interface V1Skip {
+  readonly id: string;
+  readonly company: string;
+  readonly role: string;
+  readonly link: string | null;
+  readonly pr_number: number | null;
+  readonly skipped_at: string | null;
+  readonly skip_kind: string | null;
+  readonly reason: string;
+  readonly revisit_if: string | null;
+}
+
+export interface V1Deadline {
+  readonly id: string;
+  readonly due: string | null;
+  readonly what: string;
+  readonly where: string;
+}
+
+export interface V1CompaniesViewModel {
+  readonly view: string;
+  readonly holds: readonly V1CompanyHold[];
+  readonly skips: readonly V1Skip[];
+  readonly deadlines: readonly V1Deadline[];
+  readonly counts: {
+    readonly holds: number;
+    readonly skips: number;
+    readonly deadlines: number;
+  };
+  readonly source_status: {
+    readonly gates: string;
+    readonly skips: string;
+    readonly deadlines: string;
+    readonly automerge: string;
+  };
+}
+
+export interface V1SetupCheck {
+  readonly id: string;
+  readonly label: string;
+  readonly status: 'pass' | 'warn' | 'fail' | string;
+  readonly message: string | null;
+  readonly hint: string | null;
+  readonly technical: string | null;
+}
+
+export interface V1SetupViewModel {
+  readonly groups: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly checks: readonly V1SetupCheck[];
+  }[];
+  readonly summary: {
+    readonly passed: number;
+    readonly failed: number;
+    readonly warnings: number;
+  };
+  readonly pipeline: {
+    readonly lanes: readonly {
+      readonly id?: string;
+      readonly label?: string;
+      readonly last_result?: string | null;
+      readonly last_run?: string | null;
+      readonly next_run?: string | null;
+    }[];
+  };
 }
 
 export interface AnalyticsStatusRow {
@@ -366,37 +481,7 @@ export interface SystemHealthViewModel {
       readonly label: string;
       readonly value: string;
     }[];
+    readonly raw_id?: string | null;
   }[];
   readonly empty_label: string;
-}
-
-export interface ApplicationDetailViewModel {
-  readonly company: string;
-  readonly role: string;
-  readonly status: string;
-  readonly status_meaning: string;
-  readonly status_icon: StatusIcon;
-  readonly status_info_aria_label: string;
-  readonly stage_code: string | null;
-  readonly applied_date: string | null;
-  readonly stage_since: string | null;
-  readonly source: string;
-  readonly source_code: string;
-  readonly link: string | null;
-  readonly pr: string | null;
-  readonly timeline: readonly string[];
-  readonly next_check: string | null;
-  readonly next_check_info: string | null;
-  readonly next_check_info_aria_label: string;
-  readonly needs_outcome_check: boolean;
-  readonly needs_queue_evidence_link: boolean;
-  readonly attempt_details: readonly {
-    readonly status: string;
-    readonly attempt_state: string;
-    readonly blocker_code: string;
-  }[];
-  readonly event_details: readonly string[];
-  readonly provenance: string;
-  readonly title: string;
-  readonly back_href: string;
 }

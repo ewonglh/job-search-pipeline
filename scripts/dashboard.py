@@ -2005,22 +2005,24 @@ def _render_edition_status(generated_at, sources):
                 timestamp, _e(summary), _e(summary), _EDITION_CHEVRON)
 
 
-def build_shell_view_model(sources, current_path="/jobs/"):
-    """Build navigation and source freshness strings for the React shell."""
+def build_shell_view_model(sources, current_path="/jobs/", needs_you_count=None):
+    """Build navigation and setup freshness strings for the React shell."""
     source_rows = _as_dict(sources)
     counts = Counter(_state(_as_dict(value).get("status"))[0]
                      for value in source_rows.values())
-    summary = " · ".join(
-        "{} {}".format(counts[state], state)
-        for state in ("stale", "running", "unavailable", "unknown") if counts[state])
-    short_summary = " · ".join(
-        "{} {}".format(counts[state], label)
-        for state, label in (("stale", "stale"), ("running", "running"),
-                             ("unavailable", "down"), ("unknown", "unknown"))
-        if counts[state])
-    if not summary:
-        summary = "Sources up to date" if counts else "Source status unknown"
-        short_summary = summary
+    problem_count = sum(counts[state] for state in
+                        ("stale", "running", "unavailable", "unknown"))
+    if problem_count:
+        noun = "check" if problem_count == 1 else "checks"
+        verb = "needs" if problem_count == 1 else "need"
+        summary = "{} {} {} attention".format(problem_count, noun, verb)
+        short_summary = "{} {} attention".format(problem_count, verb)
+    elif counts:
+        summary = "Everything up to date"
+        short_summary = "All up to date"
+    else:
+        summary = "Setup status unknown"
+        short_summary = "Unknown status"
     priorities = {"unavailable": 0, "stale": 1, "running": 2, "unknown": 3, "fresh": 4}
     icons = {"fresh": "check", "stale": "clock", "running": "loader-circle",
              "unavailable": "circle-alert", "unknown": "circle-help"}
@@ -2033,43 +2035,48 @@ def build_shell_view_model(sources, current_path="/jobs/"):
             "name": SOURCE_LABELS.get(name, _display(name, "Unknown source", 80)),
             "state": state, "state_label": label, "icon": icons[state],
             "age": _age_seconds(_as_dict(value).get("age_seconds")),
-            "href": ("/jobs/system-health/#source-{}".format(anchor)
-                     if anchor else "/jobs/system-health/"),
+            "href": ("/jobs/advanced/?tab=sources#source-{}".format(anchor)
+                     if anchor else "/jobs/advanced/?tab=sources"),
         })
+    badge = needs_you_count if isinstance(needs_you_count, int) and needs_you_count > 0 else None
     tabs = (
-        ("Today", "/jobs/"),
-        ("Applications", "/jobs/applications/"),
-        ("Analytics", "/jobs/analytics/"),
-        ("Tailoring", "/jobs/tailoring/"),
-        ("System health", "/jobs/system-health/"),
+        ("Home", "/jobs/", "Home"),
+        ("Needs You", "/jobs/needs-you/", "Needs"),
+        ("Applications", "/jobs/applications/", "Apps"),
+        ("Companies", "/jobs/companies/", "Companies"),
+        ("Setup & Health", "/jobs/setup/", "Setup"),
+        ("Advanced", "/jobs/advanced/", "Advanced"),
     )
-    phone_labels = {
-        "Today": "Today", "Applications": "Apps", "Analytics": "Analytics",
-        "Tailoring": "Tailoring", "System health": "Health",
-    }
     current_path = current_path if isinstance(current_path, str) else "/jobs/"
+    legacy_advanced = ("/jobs/analytics", "/jobs/analytics/",
+                       "/jobs/tailoring", "/jobs/tailoring/",
+                       "/jobs/system-health", "/jobs/system-health/")
 
     def is_current(href):
         if href == "/jobs/":
             return current_path in ("/jobs", "/jobs/")
         if href == "/jobs/applications/":
             return current_path.startswith("/jobs/applications")
+        if href == "/jobs/advanced/":
+            return (current_path in legacy_advanced
+                    or current_path in (href, href[:-1]))
         return current_path in (href, href[:-1])
 
     return {
         "navigation": {
             "aria_label": "Dashboard pages",
             "items": [{"label": label, "href": href,
-                       "phone_label": phone_labels[label],
-                       "current": is_current(href)}
-                      for label, href in tabs],
+                       "phone_label": phone_label,
+                       "current": is_current(href),
+                       "badge": badge if href == "/jobs/needs-you/" else None}
+                      for label, href, phone_label in tabs],
         },
         "sync": {
             "summary": summary,
             "short_summary": short_summary,
-            "aria_label": "Source status: {}".format(summary),
-            "health_href": "/jobs/system-health/",
-            "health_label": "System health",
+            "aria_label": "Setup status: {}".format(summary),
+            "health_href": "/jobs/setup/",
+            "health_label": "Setup & Health",
             "sources": rows,
             "counts": {state: counts[state] for state in
                        ("fresh", "stale", "running", "unavailable", "unknown")},
@@ -3092,7 +3099,7 @@ def _analytics_population_note(counts):
     def count(value):
         return str(value) if type(value) is int and value >= 0 else "unavailable"
 
-    note = ("Applications table: {} rows ({} tracker records and {} unmatched queue attempts). "
+    note = ("Source data: {} rows ({} tracker records and {} unmatched queue attempts). "
             "Current-status groups: {} unique tracked application records across all dates.".format(
                 count(counts.get("application_rows")), count(counts.get("tracker_records")),
                 count(counts.get("unmatched_queue_attempts")),
@@ -3694,7 +3701,8 @@ def build_analytics_view_model(snapshot, state):
     else:
         activity_count_label = str(activity_count)
     status_info = (
-        "Applications contains {} rows, including {} unmatched queue attempts. "
+        "Applications lists tracked applications only; the source snapshot contains "
+        "{} rows, including {} unmatched queue attempts. "
         "All-date status groups count {} unique tracked records and share a zero-based scale to {}. "
         "Positive bars have a 6 px minimum visible fill. "
         "The tracker is {}; selected activity includes {} tracked applications with dated evidence."

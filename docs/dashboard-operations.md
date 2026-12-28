@@ -25,19 +25,25 @@ check was performed as part of the code change.
 
 ## Owner acceptance gate
 
-- On desktop (1280 × 800), open Applications and System health and confirm
-  filters, application detail evidence, and source provenance render without
-  raw arguments or unsafe links.
-- On phone (390 × 844), navigate Home, Applications, Tailoring, and System
-  health; confirm no horizontal page overflow, readable status text, and usable
-  detail/back links ([responsive shell](../scripts/dashboard.py#L695),
-  [navigation](../scripts/dashboard_shell.py#L5)).
+- On desktop (1280 × 800), open Home, Needs You, Applications, Companies,
+  Setup & Health and Advanced -> Diagnostics and confirm filters, application
+  detail evidence, and source provenance render without raw arguments or unsafe
+  links.
+- On phone (390 × 844), navigate all six pages; confirm no horizontal page
+  overflow, readable status text, and usable detail/back links
+  ([responsive shell](../scripts/dashboard.py#L695),
+  [navigation](../scripts/dashboard.py#L2008)).
 - Use an unavailable/stale/partial source snapshot.
-  Confirm empty states, plain-language impact and next step, with error codes
-  and timestamps inside expandable provenance ([source health](../scripts/dashboard.py#L1072)).
-- On Tailoring, confirm model and owner review counts remain separate, recorded
-  rework codes are visible, potential mistailor cues say “heuristic,” and
-  missing owner evidence remains unknown ([review view](../scripts/dashboard.py#L1451)).
+  Confirm empty states and plain-language impact, with error codes and
+  timestamps inside expandable provenance under Advanced -> Sources
+  ([source health](../scripts/dashboard.py#L1072)).
+- Under Advanced -> Tailoring quality, confirm model and owner review counts
+  remain separate, recorded rework codes are visible, potential mistailor cues
+  say “heuristic,” and missing owner evidence remains unknown
+  ([review view](../scripts/dashboard.py#L1451)).
+- Confirm old URLs `/jobs/analytics/`, `/jobs/tailoring/` and
+  `/jobs/system-health/` deep-link into Advanced without a 404, and that no
+  Runs or Pause controls appear.
 - Recheck Applications search submits as a self-targeted GET and that all pages
   remain read-only ([search form](../scripts/dashboard.py#L1207),
   [GET handler](../scripts/dashboard_server.py#L199)).

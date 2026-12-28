@@ -298,8 +298,9 @@ identity and malformed-evidence diagnostics.
 
 - Run `python3 dashboard_server.py` from `scripts/`; the default listener is
   `127.0.0.1:8765` ([server defaults](scripts/dashboard_server.py#L10)).
-- Open `/jobs/` for Home, Applications, Analytics, Tailoring and System
-  health ([page navigation](scripts/dashboard_shell.py#L5)).
+- Open `/jobs/` for Home, Needs You, Applications, Companies, Setup & Health
+  and Advanced ([navigation](scripts/dashboard.py#L2008)); the old Analytics,
+  Tailoring and System health URLs deep-link into Advanced.
 - `/` and `/index.html` remain Home aliases; `/api/snapshot.json` and `/healthz`
   remain read-only endpoints ([routes](scripts/dashboard_server.py#L15)).
 - Page requests read the cached projection without collecting source data

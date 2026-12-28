@@ -1,10 +1,11 @@
 import { useEffect, useRef } from 'react';
 import {
-  BarChart3,
   Briefcase,
-  FileText,
-  LayoutDashboard,
+  Building2,
+  House,
+  Inbox,
   Monitor,
+  Wrench,
   type LucideIcon,
 } from 'lucide-react';
 import { ThemeToggle } from '@/components/theme-toggle';
@@ -12,11 +13,12 @@ import { SyncStatus } from '@/components/dashboard/SyncStatus';
 import type { ShellViewModel } from '@/types';
 
 const navigationIcons: Readonly<Record<string, LucideIcon>> = {
-  '/jobs/': LayoutDashboard,
+  '/jobs/': House,
+  '/jobs/needs-you/': Inbox,
   '/jobs/applications/': Briefcase,
-  '/jobs/analytics/': BarChart3,
-  '/jobs/tailoring/': FileText,
-  '/jobs/system-health/': Monitor,
+  '/jobs/companies/': Building2,
+  '/jobs/setup/': Monitor,
+  '/jobs/advanced/': Wrench,
 };
 
 export function TopBar({ shell }: { readonly shell: ShellViewModel }) {
@@ -85,7 +87,8 @@ export function TopBar({ shell }: { readonly shell: ShellViewModel }) {
           >
             <div className="navigation-track">
               {shell.navigation.items.map((item) => {
-                const Icon = navigationIcons[item.href] ?? LayoutDashboard;
+                const Icon = navigationIcons[item.href] ?? House;
+                const advanced = item.href === '/jobs/advanced/';
                 return (
                   <a
                     key={item.label}
@@ -93,12 +96,19 @@ export function TopBar({ shell }: { readonly shell: ShellViewModel }) {
                     aria-label={item.label}
                     title={item.label}
                     aria-current={item.current ? 'page' : undefined}
+                    className={advanced ? 'navigation-advanced' : undefined}
                   >
                     <Icon className="navigation-item-icon" aria-hidden="true" />
                     <span className="navigation-label-full">{item.label}</span>
                     <span className="navigation-label-short">
                       {item.phone_label}
                     </span>
+                    {item.badge ? (
+                      <span className="navigation-badge">
+                        <span className="sr-only">{item.badge} open</span>
+                        <span aria-hidden="true">{item.badge}</span>
+                      </span>
+                    ) : null}
                   </a>
                 );
               })}

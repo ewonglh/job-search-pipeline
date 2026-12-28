@@ -84,7 +84,10 @@ SPA_CSP = (
 SPA_SECURITY_HEADERS = tuple(
     (name, SPA_CSP) if name == "Content-Security-Policy" else (name, value)
     for name, value in SECURITY_HEADERS)
-SPA_PAGES = {"applications", "analytics", "tailoring", "system-health"}
+SPA_PAGES = {
+    "applications", "analytics", "tailoring", "system-health",
+    "needs-you", "companies", "setup", "advanced",
+}
 REACT_JOBS_CUTOVER = True
 VIEW_CACHE_SECONDS = 60
 
@@ -159,21 +162,23 @@ def _parse_shell_view_query(query):
     path = pairs[0][1]
     known_paths = {
         "/jobs", "/jobs/",
+        "/jobs/needs-you", "/jobs/needs-you/",
         "/jobs/applications", "/jobs/applications/",
+        "/jobs/companies", "/jobs/companies/",
+        "/jobs/setup", "/jobs/setup/",
+        "/jobs/advanced", "/jobs/advanced/",
         "/jobs/analytics", "/jobs/analytics/",
-
         "/jobs/tailoring", "/jobs/tailoring/",
         "/jobs/system-health", "/jobs/system-health/",
         "/jobs/next", "/jobs/next/",
+        "/jobs/next/needs-you", "/jobs/next/needs-you/",
         "/jobs/next/applications", "/jobs/next/applications/",
+        "/jobs/next/companies", "/jobs/next/companies/",
+        "/jobs/next/setup", "/jobs/next/setup/",
+        "/jobs/next/advanced", "/jobs/next/advanced/",
         "/jobs/next/analytics", "/jobs/next/analytics/",
-
         "/jobs/next/tailoring", "/jobs/next/tailoring/",
         "/jobs/next/system-health", "/jobs/next/system-health/",
-        "/jobs/analytics", "/jobs/analytics/",
-
-        "/jobs/tailoring", "/jobs/tailoring/",
-        "/jobs/system-health", "/jobs/system-health/",
     }
     if (path not in known_paths and not re.fullmatch(
             r"/jobs/applications/[0-9a-f]{64}/?", path)
@@ -538,6 +543,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         web_request = _classify_web_request(path) if web_path else None
         spa_applications_path = path in ("/jobs/applications", "/jobs/applications/")
         spa_analytics_path = path in ("/jobs/analytics", "/jobs/analytics/")
+        spa_needs_you_path = path in ("/jobs/needs-you", "/jobs/needs-you/")
+        spa_companies_path = path in ("/jobs/companies", "/jobs/companies/")
+        spa_setup_path = path in ("/jobs/setup", "/jobs/setup/")
+        spa_advanced_path = path in ("/jobs/advanced", "/jobs/advanced/")
 
         spa_application_detail_match = re.fullmatch(
             r"/jobs/applications/([0-9a-f]{64})/?", path)
@@ -554,6 +563,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if (web_path and (web_request is None or
                           (separator and not (spa_applications_path
                                               or spa_analytics_path
+                                              or spa_needs_you_path
+                                              or spa_companies_path
+                                              or spa_setup_path
+                                              or spa_advanced_path
                                               or spa_application_detail_match)))
                 or "%" in path
                 or (not web_path and path not in ROUTES
@@ -562,6 +575,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         query_path_allowed = (app_path or analytics_path
                               or spa_applications_path or spa_analytics_path
+                              or spa_needs_you_path or spa_companies_path
+                              or spa_setup_path or spa_advanced_path
                               or spa_application_detail_match
                               or applications_view_path or application_detail_view_path
                               or shell_view_path or analytics_view_path
@@ -645,10 +660,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "status": "unavailable", "code": "today_view_unavailable"})
             return
         if route == "view:shell":
+            def shell_view():
+                try:
+                    needs_you = dashboard_v1.needs_you_count(snapshot)
+                except (ValueError, KeyError, TypeError, ZeroDivisionError):
+                    needs_you = None
+                return dashboard.build_shell_view_model(
+                    snapshot.get("sources", {}),
+                    current_path=shell_current_path,
+                    needs_you_count=needs_you)
+
             self._send_cached_view_json(
-                snapshot, route, {"path": shell_current_path},
-                lambda: dashboard.build_shell_view_model(
-                    snapshot.get("sources", {}), current_path=shell_current_path))
+                snapshot, route,
+                {"path": shell_current_path,
+                 "fp": dashboard_state.fingerprint()},
+                shell_view)
             return
         if route == "view:applications":
             try:
