@@ -17,7 +17,7 @@ Claude Opus 5.5 and GPT-6.1 Sol independently inspected the same twelve screensh
 | Goal and last-recorded values need interpretation | Use explicit labels such as “Daily submission goal” and “Last recorded queue count”. Place freshness beside the relevant value. |
 | Repeated freshness text adds noise | Keep a concise global source summary and one contextual explanation per affected metric. Technical detail belongs in disclosures. |
 | Source names and age-unknown text offer little practical meaning | Pair sources with friendly names and affected information. Group collection metadata inside details. Preserve the literal internal name in provenance. |
-| Tailoring and Runs introduce technical jargon before useful results | Start with one plain-language outcome. Move counting methods and diagnostic language into clearly named disclosures. |
+| Tailoring introduces technical jargon before useful results | Start with one plain-language outcome. Move counting methods and diagnostic language into clearly named disclosures. |
 | Tailoring model and owner panels are redundant and misaligned | Use one comparison table with Model and Your review columns. Represent missing decisions explicitly. |
 | Tailoring provenance count is repeated | Show each count once, with its meaning. Move records that cannot be matched to a CV into evidence details. |
 | Unknown review outcomes appear as a zero rate or an ambiguous fraction | Show “No recorded decision” counts. Calculate a displayed rate using existing documented population semantics only when enough evidence supports it. State the denominator in counting details. |
@@ -31,10 +31,9 @@ Claude Opus 5.5 and GPT-6.1 Sol independently inspected the same twelve screensh
 | Analytics opens with no visible chart and all useful sections closed | Open the first useful data section by default. Present a concise empty state with an existing source-health destination when chart evidence is unavailable. |
 | Editorial personality appears mainly on Today | Apply a modest Fraunces heading treatment, shared colors, spacing, control styles and status conventions across all pages. |
 | System health severity ordering and status text work well | Preserve unavailable-first ordering, status words with visual cues and expandable evidence. |
-| Runs correctly distinguishes absent evidence from no activity | Preserve this distinction while shortening the opening text. |
 | Reviewers proposed affected-application drilldowns | Use existing application keys and supported filters when attribution exists. Otherwise link explicitly to the relevant source evidence. |
 | Reviewers proposed due follow-ups | Defer until due-state evidence is available. Existing data cannot establish whether a follow-up is due. |
-| Earlier redesign proposed Today, Pipeline, Insight and Back office groups | Keep the six current routes for this iteration and make their names consistent. Compact navigation addresses the observed space issue while preserving direct entry points. |
+| Earlier redesign proposed Today, Pipeline, Insight and Back office groups | Keep the current routes for this iteration and make their names consistent. Compact navigation addresses the observed space issue while preserving direct entry points. |
 | Earlier redesign proposed replacing blank charts with hatched stale plots | Retain last-observed plots when dated values exist and visibly label them stale. Empty evidence gets a brief explanation with a relevant link. |
 | Earlier redesign proposed lightweight chart libraries | HTML, CSS and existing SVG are sufficient for these changes. The owner permits lightweight UI libraries if a concrete need emerges. |
 
@@ -90,12 +89,6 @@ If the main chart has no trustworthy plotted observations, explain the condition
 
 Never generate chart values or conversion rates from unknown outcomes. Preserve application drilldowns, period selection and company filtering.
 
-## Runs
-
-Lead an unavailable trace view with “Run history is unverified” or equivalent clear wording. State briefly that incomplete history cannot establish whether runs occurred. Place collection metadata, unsupported joins and sanitization details inside a disclosure.
-
-When records exist, retain failed/incomplete-first sorting, pagination and run details. Tool calls and logs remain sanitized by existing logic. Name the evidence destination clearly.
-
 ## Tailoring
 
 Lead with a concise result grounded in records, such as “Review decisions unknown for 87 CV versions”. Describe the count as a version count unless the data proves it represents distinct CVs or applications.
@@ -116,7 +109,7 @@ Rework reasons should be visible when supported data exists. Preserve the heuris
 
 ## System health
 
-Preserve the compact severity-sorted source ledger. Use friendly labels such as Application tracker, Submission records, Review decisions, Pre-submission checks and Run history where their meaning is supported by current source contracts.
+Preserve the compact severity-sorted source ledger. Use friendly labels such as Application tracker, Submission records, Review decisions and Pre-submission checks where their meaning is supported by current source contracts.
 
 Show a short consequence, such as “Application stages may be out of date”, only when that source is known to affect the field. Keep internal identifiers, collection timestamps, errors, thresholds and record counts inside expandable provenance.
 
@@ -144,7 +137,7 @@ The manager owns design decisions and spec interpretation. GPT-6 Luna with xhigh
 Implement these changes in the same preview worktree.
 
 1. Tailoring comparisons must be grounded in paired evidence. Count CV versions with an explicit accepted or not-accepted model decision and an explicit accepted or not-accepted owner decision. When there are no comparable versions, show “Mismatch comparison unavailable” and one short explanation that both decisions are needed. Do not foreground a zero mismatch cue. When comparisons exist, state the supported comparison population and retain the qualification that flags are review cues. Unknown decisions stay excluded from the comparison, with their existing counts preserved.
-2. Reveal the current navigation link on initial page load and history restoration, including direct links to Runs, Tailoring and System health. Scroll only the tab strip horizontally. Preserve document scroll, keyboard focus and the compact header. Hide the cosmetic scrollbar while retaining touch, mouse and keyboard scrolling. Avoid smooth motion that delays the active state. Handle resize if it would hide the active link.
+2. Reveal the current navigation link on initial page load and history restoration, including direct links to Tailoring and System health. Scroll only the tab strip horizontally. Preserve document scroll, keyboard focus and the compact header. Hide the cosmetic scrollbar while retaining touch, mouse and keyboard scrolling. Avoid smooth motion that delays the active state. Handle resize if it would hide the active link.
 3. Replace visible technical labels such as “canonical applications”, “heuristic cue” and “First-pass” with concise owner language. Keep precise methodology inside existing details. Explain the Applications and Analytics population difference using actual current data contracts and counts. Do not assume every difference is caused by unmatched queue attempts. Preserve numeric semantics, query filters and date ranges. Identify whether each total represents tracked applications, unmatched records or date-selected evidence and show only the explanation needed for the current selection.
 
 Verify unavailable, partial and known Tailoring comparisons with synthetic evidence. Check initial active-tab visibility on direct phone routes and history navigation. Preserve all existing safe HTML escaping and GET navigation.
@@ -186,7 +179,6 @@ Inspect the repository's authoritative stage definitions and source contracts be
 - When both Tailoring review columns contain only unknown decisions, lead with the version count and unavailable-comparison sentence. Put the full numeric decision table under Review counts. Keep known evidence visible when a column contains actual decisions. Preserve all existing pairing rules and denominator semantics.
 - Keep review-source freshness secondary and label it as collection freshness. Retain source evidence, methodology and mismatch qualifications in the existing disclosures.
 - Render unavailable or unchartable submission metrics as a compact notice and a source link. An empty metric must not occupy a large bordered chart panel before useful information.
-- Runs retains a single honest empty-state explanation and its evidence link. No unsupported run chart or synthetic zero.
 
 ### 4. Finish table affordances
 

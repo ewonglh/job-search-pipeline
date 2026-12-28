@@ -350,64 +350,6 @@ export interface TailoringViewModel {
   };
 }
 
-export interface RunsViewModel {
-  readonly title: string;
-  readonly empty_label: string | null;
-  readonly empty_icon: StatusIcon;
-  readonly empty_href: string;
-  readonly source_state: string;
-  readonly source_state_label: string;
-  readonly collection_status: string;
-  readonly source_error: string | null;
-  readonly rows: readonly {
-    readonly label: string;
-    readonly icon: StatusIcon;
-    readonly job: string;
-    readonly run_id: string;
-    readonly href: string | null;
-    readonly execution: string;
-    readonly completion: string;
-    readonly tool_trace: string;
-    readonly attention: string;
-    readonly business_result: string;
-    readonly application_join: string;
-    readonly artifact_join: string;
-    readonly delivery: string;
-    readonly started: string;
-    readonly finished: string;
-    readonly duration_ms: number | null;
-  }[];
-  readonly pagination: {
-    readonly page: number;
-    readonly pages: number;
-    readonly label: string;
-    readonly previous_href: string | null;
-    readonly next_href: string | null;
-    readonly total: number;
-  };
-  readonly methodology: string;
-}
-
-export interface RunDetailViewModel {
-  readonly title: string;
-  readonly state: 'available' | 'ambiguous' | 'unavailable';
-  readonly message: string | null;
-  readonly back_href: string;
-  readonly identity?: string;
-  readonly fields?: readonly { readonly label: string; readonly value: string }[];
-  readonly joins?: readonly { readonly label: string; readonly value: string }[];
-  readonly attention?: string;
-  readonly tools?: readonly {
-    readonly name: string;
-    readonly tool_call: string;
-    readonly started: string;
-    readonly finished: string;
-    readonly duration_ms: string;
-    readonly result: string;
-    readonly retry_context: string;
-  }[];
-}
-
 export interface SystemHealthViewModel {
   readonly title: string;
   readonly columns: readonly string[];

@@ -34,7 +34,7 @@ The last design used sentences to carry caveats. The overhaul moves them out of 
 
 ## Shell
 
-Slim top bar like the revision website: app mark "Jobs" (home), page tabs as a pill track (Today, Applications, Analytics, Runs, Tailoring, System health), sync status, theme toggle. On a phone the tabs scroll horizontally with an edge fade and the active tab kept in view. No sidebar.
+Slim top bar like the revision website: app mark "Jobs" (home), page tabs as a pill track (Today, Applications, Analytics, Tailoring, System health), sync status, theme toggle. On a phone the tabs scroll horizontally with an edge fade and the active tab kept in view. No sidebar.
 
 ## Pages (target content)
 
@@ -42,7 +42,7 @@ Slim top bar like the revision website: app mark "Jobs" (home), page tabs as a p
 - **Applications.** Toolbar with search, stage select and Table or Board toggle on one line. Desktop table with five columns and sortable Company and Role; phone rows with dividers. Pagination as Previous and Next pills with "Page 1 of 11".
 - **Application detail.** Company title, role line, status badge with an info popover holding the meaning. Next check as one line with links to existing destinations. Timeline as rows. Raw codes and provenance in Record details.
 - **Analytics.** Application status as grouped horizontal bars on one shared scale; the scale and populations sit in an info popover. Submission activity with the date-range toggle group and the existing charts. Why counts differ as a disclosure.
-- **Tailoring, Runs, System health.** Same row style. Empty states are one line plus an icon. Methodology and provenance behind disclosures or popovers.
+- **Tailoring, System health.** Same row style. Empty states are one line plus an icon. Methodology and provenance behind disclosures or popovers.
 
 ## Not changing
 

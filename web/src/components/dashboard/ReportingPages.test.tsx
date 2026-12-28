@@ -3,13 +3,11 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import {
   AnalyticsPage,
-  RunsPage,
   SystemHealthPage,
   TailoringPage,
 } from '@/components/dashboard/ReportingPages';
 import type {
   AnalyticsViewModel,
-  RunsViewModel,
   SystemHealthViewModel,
   TailoringViewModel,
 } from '@/types';
@@ -182,27 +180,6 @@ const tailoringModel: TailoringViewModel = {
     rework_reasons: [],
     identifiers_label: 'Artifact identifiers are omitted.',
   },
-};
-
-const runsModel: RunsViewModel = {
-  title: 'Runs',
-  empty_label: 'Run history is unverified.',
-  empty_icon: 'circle-help',
-  empty_href: '/jobs/system-health/#source-traces',
-  source_state: 'unavailable',
-  source_state_label: 'Unavailable',
-  collection_status: 'unknown',
-  source_error: null,
-  rows: [],
-  pagination: {
-    page: 1,
-    pages: 1,
-    label: 'Page 1 of 1',
-    previous_href: null,
-    next_href: null,
-    total: 0,
-  },
-  methodology: 'Run details are sanitized.',
 };
 
 const healthModel: SystemHealthViewModel = {
@@ -378,17 +355,6 @@ describe('reporting pages', () => {
     expect(
       screen.getByText(/model and owner decisions are unknown/i),
     ).toBeInTheDocument();
-  });
-
-  it('keeps missing run history as an evidence-linked empty state, not a zero', () => {
-    render(<RunsPage model={runsModel} />);
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'Run history is unverified',
-    );
-    expect(
-      screen.getByRole('link', { name: 'Source evidence' }),
-    ).toHaveAttribute('href', '/jobs/system-health/#source-traces');
-    expect(document.body.textContent).not.toMatch(/0 runs/i);
   });
 
   it('renders the source anchor used by queue evidence links', () => {

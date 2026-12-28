@@ -25,16 +25,14 @@ check was performed as part of the code change.
 
 ## Owner acceptance gate
 
-- On desktop (1280 × 800), open Runs and confirm failures and incomplete runs
-  sort above successful runs; open one detail and check that supported tool
-  name, timestamps, duration, result, and retry context render. Confirm joins
-  stay unknown when absent and no raw arguments or output appear
-  ([Runs rendering](../scripts/dashboard.py#L1335)).
-- On phone (390 × 844), navigate Home, Runs, Tailoring, and System health;
-  confirm no horizontal page overflow, readable status text, and usable
-  run-detail/back links ([responsive shell](../scripts/dashboard.py#L695),
+- On desktop (1280 × 800), open Applications and System health and confirm
+  filters, application detail evidence, and source provenance render without
+  raw arguments or unsafe links.
+- On phone (390 × 844), navigate Home, Applications, Tailoring, and System
+  health; confirm no horizontal page overflow, readable status text, and usable
+  detail/back links ([responsive shell](../scripts/dashboard.py#L695),
   [navigation](../scripts/dashboard_shell.py#L5)).
-- Use an empty trace cache and an unavailable/stale/partial source snapshot.
+- Use an unavailable/stale/partial source snapshot.
   Confirm empty states, plain-language impact and next step, with error codes
   and timestamps inside expandable provenance ([source health](../scripts/dashboard.py#L1072)).
 - On Tailoring, confirm model and owner review counts remain separate, recorded

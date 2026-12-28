@@ -1303,7 +1303,6 @@ a:hover {
 
 .analytics-status-list,
 .analytics-chart-bars,
-.run-list,
 .tailoring-freshness,
 .evidence-counts {
   padding: 0;
@@ -1432,7 +1431,6 @@ a:hover {
 .analytics-more-activity > summary,
 .analytics-chart-data > summary,
 .report-disclosure > summary,
-.run-row > details > summary,
 .health-source-row details summary {
   min-height: 44px;
   padding: 11px 0;
@@ -1607,8 +1605,7 @@ a:hover {
 }
 
 .report-disclosure > p,
-.tailoring-evidence > p,
-.run-methodology > p {
+.tailoring-evidence > p {
   max-width: 78ch;
   margin: 8px 0 14px;
   color: var(--muted);
@@ -1692,11 +1689,6 @@ a:hover {
   border-bottom: 1px solid var(--line);
 }
 
-.runs-page > .run-list-heading {
-  padding-bottom: 5px;
-  border-bottom: 1px solid var(--line-strong);
-}
-
 .state-word {
   display: inline-flex;
   align-items: center;
@@ -1712,103 +1704,6 @@ a:hover {
 
 .state-unavailable {
   color: var(--danger);
-}
-
-.run-list {
-  margin-top: 8px;
-  border-top: 1px solid var(--line-strong);
-}
-
-.run-row {
-  padding: 12px 0 4px;
-  border-bottom: 1px solid var(--line);
-}
-
-.run-row-heading {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-}
-
-.run-row-state {
-  flex: 0 0 auto;
-  font-size: 0.8125rem;
-  font-weight: 650;
-}
-
-.run-row-identity {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-weight: 600;
-}
-
-.run-row-identity a {
-  text-decoration: none;
-}
-
-.run-summary-grid,
-.run-detail-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px 16px;
-  margin: 10px 0;
-}
-
-.run-summary-grid > div,
-.run-detail-grid > div {
-  min-width: 0;
-}
-
-.run-summary-grid dt,
-.run-detail-grid dt {
-  color: var(--muted);
-  font-size: 0.75rem;
-}
-
-.run-summary-grid dd,
-.run-detail-grid dd {
-  margin: 1px 0 0;
-  overflow-wrap: anywhere;
-  font-size: 0.8125rem;
-}
-
-.run-row details > summary {
-  min-height: 38px;
-  padding-block: 9px;
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-
-.report-pagination {
-  display: flex;
-  min-height: 54px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 0.8125rem;
-}
-
-.report-pagination a {
-  display: inline-flex;
-  min-height: 40px;
-  align-items: center;
-  padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  text-decoration: none;
-}
-
-.report-pagination > span:first-child:last-child {
-  color: var(--muted);
-}
-
-.report-pagination > span:not(:nth-child(2)) {
-  color: var(--muted);
-}
-
-.run-methodology {
-  margin-top: 10px;
 }
 
 .health-ledger-heading,
@@ -2000,11 +1895,6 @@ a:hover {
     grid-column: 2 / -1;
     margin-top: -4px;
     text-align: left;
-  }
-
-  .run-summary-grid,
-  .run-detail-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .health-ledger-heading {
@@ -2700,8 +2590,6 @@ details[open] > summary .disclosure-chevron {
   .application-view-toggle a,
   .application-pagination a,
   .application-pagination > span:not(.application-page-label),
-  .report-pagination a,
-  .report-pagination > span,
   .info-trigger,
   .applications-board-controls button,
   .theme-toggle,

@@ -14,6 +14,8 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 import dashboard
+import dashboard_state
+import dashboard_v1
 import projection
 import application_explorer as explorer
 
@@ -46,7 +48,22 @@ ROUTES = {
     "/jobs/api/view/tailoring.json": "view:tailoring",
 
     "/jobs/api/view/system-health.json": "view:system-health",
+    "/jobs/api/v1/meta": "v1:meta",
+    "/jobs/api/v1/home": "v1:home",
+    "/jobs/api/v1/needs-you": "v1:needs-you",
+    "/jobs/api/v1/applications": "v1:applications",
+    "/jobs/api/v1/companies": "v1:companies",
+    "/jobs/api/v1/setup": "v1:setup",
+    "/jobs/api/v1/activity": "v1:activity",
+    "/jobs/api/v1/diagnostics/sources": "v1:diagnostics-sources",
+    "/jobs/api/v1/diagnostics/tailoring": "v1:diagnostics-tailoring",
 }
+V1_QUERY_PATHS = frozenset((
+    "/jobs/api/v1/needs-you", "/jobs/api/v1/applications",
+    "/jobs/api/v1/companies", "/jobs/api/v1/activity"))
+V1_STATE_PATHS = frozenset((
+    "/jobs/api/v1/meta", "/jobs/api/v1/home", "/jobs/api/v1/needs-you",
+    "/jobs/api/v1/companies", "/jobs/api/v1/setup", "/jobs/api/v1/activity"))
 SECURITY_HEADERS = (
     ("Cache-Control", "no-store, max-age=0"),
     ("Pragma", "no-cache"),
@@ -509,6 +526,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 headers=(("Location", "/jobs/"),))
             return
         detail_match = re.fullmatch(r"/jobs/applications/([0-9a-f]{64})", path)
+        v1_detail_match = re.fullmatch(
+            r"/jobs/api/v1/applications/([0-9a-f]{64})", path)
 
         web_path = REACT_JOBS_CUTOVER and (
             path in ("/jobs", "/jobs/", "/jobs/home", "/jobs/home/",
@@ -538,14 +557,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                               or spa_application_detail_match)))
                 or "%" in path
                 or (not web_path and path not in ROUTES
-                    and not detail_match)):
+                    and not detail_match and not v1_detail_match)):
             self._write_response(404, "text/plain; charset=utf-8", b"not found\n")
             return
         query_path_allowed = (app_path or analytics_path
                               or spa_applications_path or spa_analytics_path
                               or spa_application_detail_match
                               or applications_view_path or application_detail_view_path
-                              or shell_view_path or analytics_view_path)
+                              or shell_view_path or analytics_view_path
+                              or path in V1_QUERY_PATHS)
         allow_application_detail_query = (
             REACT_JOBS_CUTOVER and spa_application_detail_match is not None)
         if separator and (
@@ -555,6 +575,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         query_state = None
         application_detail_query = (None, None)
+        v1_query = None
 
         shell_current_path = "/jobs/"
         if (app_path or analytics_path or applications_view_path
@@ -579,13 +600,28 @@ class DashboardHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self._write_response(400, "text/plain; charset=utf-8", b"bad request\n")
                 return
+        elif path in V1_QUERY_PATHS:
+            try:
+                raw_query = query if separator else ""
+                if path == "/jobs/api/v1/needs-you":
+                    v1_query = dashboard_v1.parse_needs_you_query(raw_query)
+                elif path == "/jobs/api/v1/applications":
+                    v1_query = dashboard_v1.parse_applications_query(raw_query)
+                elif path == "/jobs/api/v1/companies":
+                    v1_query = dashboard_v1.parse_companies_query(raw_query)
+                else:
+                    v1_query = dashboard_v1.parse_activity_query(raw_query)
+            except ValueError:
+                self._write_response(400, "text/plain; charset=utf-8", b"bad request\n")
+                return
 
         if not self._safe_get_only():
             return
         if web_request is not None:
             self._serve_web_request(*web_request)
             return
-        route = ("page:application-detail" if detail_match else ROUTES[path])
+        route = ("page:application-detail" if detail_match else
+                 "v1:application-detail" if v1_detail_match else ROUTES[path])
         is_page = route.startswith("page:")
         try:
             snapshot = self._read_snapshot()
@@ -666,6 +702,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "status": "unavailable", "code": "system_health_view_unavailable"})
             return
 
+        if route.startswith("v1:"):
+            self._handle_v1_route(route, snapshot, path, v1_query,
+                                  v1_detail_match)
+            return
+
         if is_page:
             try:
                 page = route.split(":", 1)[1]
@@ -713,13 +754,99 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                   "snapshot_id": snapshot.get("snapshot_id"),
                                   "sources": states})
 
+    def _handle_v1_route(self, route, snapshot, path, v1_query,
+                         v1_detail_match):
+        error_codes = {
+            "v1:meta": "meta_view_unavailable",
+            "v1:home": "home_view_unavailable",
+            "v1:needs-you": "needs_you_view_unavailable",
+            "v1:applications": "applications_view_unavailable",
+            "v1:companies": "companies_view_unavailable",
+            "v1:setup": "setup_view_unavailable",
+            "v1:activity": "activity_view_unavailable",
+            "v1:diagnostics-sources": "diagnostics_view_unavailable",
+            "v1:diagnostics-tailoring": "diagnostics_view_unavailable",
+            "v1:application-detail": "application_view_unavailable",
+        }
+        cache_query = {}
+        if path in V1_STATE_PATHS or route == "v1:application-detail":
+            cache_query["fp"] = dashboard_state.fingerprint()
+        if v1_query is not None:
+            cache_query["q"] = v1_query
+        try:
+            if route == "v1:meta":
+                self._send_cached_view_json(
+                    snapshot, route, cache_query,
+                    lambda: dashboard_v1.build_meta_view(snapshot))
+            elif route == "v1:home":
+                self._send_cached_view_json(
+                    snapshot, route, cache_query,
+                    lambda: dashboard_v1.build_home_view(snapshot))
+            elif route == "v1:needs-you":
+                self._send_cached_view_json(
+                    snapshot, route, cache_query,
+                    lambda: dashboard_v1.build_needs_you_view(
+                        snapshot, v1_query))
+            elif route == "v1:applications":
+                self._send_cached_view_json(
+                    snapshot, route, cache_query,
+                    lambda: dashboard_v1.build_applications_view(
+                        snapshot, v1_query))
+            elif route == "v1:application-detail":
+                key = v1_detail_match.group(1)
+                cache_query["key"] = key
+
+                def detail_response():
+                    result = dashboard_v1.build_application_detail_view(
+                        snapshot, key)
+                    if result is None:
+                        return 404, {"status": "unavailable",
+                                     "code": "application_not_found"}
+                    if result == "ambiguous":
+                        return 409, {"status": "unavailable",
+                                     "code": "application_ambiguous"}
+                    return 200, result
+
+                self._send_cached_view_json(
+                    snapshot, route, cache_query, detail_response)
+            elif route == "v1:companies":
+                self._send_cached_view_json(
+                    snapshot, route, cache_query,
+                    lambda: dashboard_v1.build_companies_view(
+                        snapshot, v1_query))
+            elif route == "v1:setup":
+                self._send_cached_view_json(
+                    snapshot, route, cache_query,
+                    lambda: dashboard_v1.build_setup_view(snapshot))
+            elif route == "v1:activity":
+                self._send_cached_view_json(
+                    snapshot, route, cache_query,
+                    lambda: dashboard_v1.build_activity_view(
+                        snapshot, v1_query))
+            elif route == "v1:diagnostics-sources":
+                self._send_cached_view_json(
+                    snapshot, route, cache_query,
+                    lambda: dashboard_v1.build_diagnostics_sources_view(snapshot))
+            elif route == "v1:diagnostics-tailoring":
+                self._send_cached_view_json(
+                    snapshot, route, cache_query,
+                    lambda: dashboard_v1.build_diagnostics_tailoring_view(snapshot))
+            else:
+                self._write_response(
+                    404, "text/plain; charset=utf-8", b"not found\n")
+        except (ValueError, KeyError, TypeError, ZeroDivisionError):
+            self._send_json(503, {
+                "status": "unavailable",
+                "code": error_codes.get(route, "view_unavailable")})
+
     def do_HEAD(self):
         path = self.path.partition("?")[0]
         if (path in ("/jobs/next", "/jobs/next/")
                 or path.startswith("/jobs/next/")
                 or (REACT_JOBS_CUTOVER and
                     (path == "/jobs" or path.startswith("/jobs/")))
-                or path.startswith("/jobs/api/view/")):
+                or path.startswith("/jobs/api/view/")
+                or path.startswith("/jobs/api/v1/")):
             self.command = "HEAD"
             self.do_GET()
             return
