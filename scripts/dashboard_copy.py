@@ -396,6 +396,16 @@ _HOLD_RE = re.compile(
     r"policy hold until\s+(\d{4}-\d{2}-\d{2})(?:\s*:\s*(.*))?$", re.IGNORECASE)
 _BAN_RE = re.compile(r"policy ban(?:\s*:\s*(.*))?$", re.IGNORECASE)
 _SKIP_RE = re.compile(r"on the owner'?s skip list", re.IGNORECASE)
+_REVIEW_MISSING_RE = re.compile(r"\breview\s+(?:is\s+)?missing\b", re.IGNORECASE)
+_STALE_SOURCE_RE = re.compile(
+    r"\b(?:source|snapshot|queue|tracker|evidence|data)\b.{0,24}\bstale\b"
+    r"|\bstale\b.{0,24}\b(?:source|snapshot|queue|tracker|evidence|data)\b",
+    re.IGNORECASE)
+_UNAVAILABLE_SOURCE_RE = re.compile(
+    r"^(?:unavailable|source unavailable)$"
+    r"|\b(?:source|snapshot|check|queue|data|service)\b.{0,24}\bunavailable\b"
+    r"|\bunavailable\b.{0,24}\b(?:source|snapshot|check|queue|data|service)\b",
+    re.IGNORECASE)
 
 
 def _shorten(text, limit):
@@ -443,6 +453,8 @@ def _derive_code(raw_code, raw_detail, verdict):
     lowered = detail.casefold()
     if "review is not an approve verdict" in lowered:
         return "review_not_approve"
+    if _REVIEW_MISSING_RE.search(detail):
+        return "review_missing"
     if "approval is stale" in lowered or "profile differs from the reviewed" in lowered:
         return "profile_drift"
     if "review is for a different profile" in lowered:
@@ -513,16 +525,16 @@ def _derive_code(raw_code, raw_detail, verdict):
         return "source_invalid"
     if "retry_later" in lowered or "retry later" in lowered:
         return "retry_later"
-    if "blocked" in lowered:
+    if re.match(r"^blocked\b", lowered):
         return "blocked"
-    if "failed" in lowered or "failure" in lowered:
+    if (re.match(r"^(?:failed|failure)\b", lowered)
+            or re.search(r"\b(?:attempt|submission|application)\b.{0,24}"
+                         r"\b(?:failed|failure)\b", lowered)):
         return "failed"
-    if "unavailable" in lowered:
+    if _UNAVAILABLE_SOURCE_RE.search(detail):
         return "unavailable"
-    if "stale" in lowered:
+    if _STALE_SOURCE_RE.search(detail):
         return "stale"
-    if "review" in lowered and "missing" in lowered:
-        return "review_missing"
     return ""
 
 

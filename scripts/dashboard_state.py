@@ -542,23 +542,6 @@ def load_automerge_state(path=None):
     }
 
 
-def read_pause(data_dir):
-    path = os.path.join(data_dir, "pipeline.paused") if data_dir else None
-    text, status = _read_text(path)
-    if status != "ok":
-        return {"paused": False, "reason": None}
-    reason = None
-    try:
-        payload = json.loads(text)
-    except ValueError:
-        payload = None
-    if isinstance(payload, dict):
-        reason = _text(payload.get("reason"), 200)
-    else:
-        reason = _text(text, 200)
-    return {"paused": True, "reason": reason}
-
-
 def load_state(config=None, today=None):
     """Read every flat state file the v1 read models use."""
     if config is None:
@@ -572,7 +555,6 @@ def load_state(config=None, today=None):
         "skips": load_skips(paths["skipped"]),
         "deadlines": load_deadlines(paths["deadlines"]),
         "automerge": load_automerge_state(paths["automerge"]),
-        "pause": read_pause(paths["data_dir"]),
     }
 
 
@@ -604,7 +586,6 @@ def doctor_groups():
 def fingerprint():
     """Cheap cache key for endpoints that read flat state files."""
     paths = resolve_paths()
-    data_dir = paths.get("data_dir")
     parts = []
     for key in ("config_path", "data_dir", "gates", "skipped", "deadlines",
                 "automerge"):
@@ -620,11 +601,4 @@ def fingerprint():
             parts.append("%s:%d:%d" % (key, stat.st_size, stat.st_mtime_ns))
         except OSError:
             parts.append("%s:missing" % key)
-    pause_path = os.path.join(data_dir, "pipeline.paused") if data_dir else None
-    if pause_path:
-        try:
-            stat = os.stat(pause_path)
-            parts.append("pause:%d:%d" % (stat.st_size, stat.st_mtime_ns))
-        except OSError:
-            parts.append("pause:missing")
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]

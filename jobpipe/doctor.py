@@ -246,11 +246,22 @@ def _describe_check(status, name, detail, index):
             hint = None if status == PASS else (
                 "Add data/profile.yaml to the resume repository.")
             base_id = "profile"
+        elif "applications.yaml" in lower:
+            group, title = "files", "Application tracker"
+            summary = ("The application tracker file is valid." if status == PASS
+                       else "The application tracker file is missing or invalid.")
+            hint = None if status == PASS else "Run: jobpipe init."
+            base_id = "tracker"
         elif "not a git clone" in lower:
             group, title = "resume", "Resume repository"
             summary = "The resume folder is not a git clone."
             hint = "Use git clone or gh repo clone for the resume repository."
             base_id = "resume_repo_git"
+        elif "is missing; run: gh repo clone" in lower:
+            group, title = "resume", "Resume repository"
+            summary = "The resume repository folder is missing."
+            hint = "Clone the resume repository or run: jobpipe init."
+            base_id = "resume_repo"
         else:
             group, title = "resume", "Master resume"
             summary = ("The master resume exists." if status == PASS

@@ -298,7 +298,7 @@ identity and malformed-evidence diagnostics.
 
 - Run `python3 dashboard_server.py` from `scripts/`; the default listener is
   `127.0.0.1:8765` ([server defaults](scripts/dashboard_server.py#L10)).
-- Open `/jobs/` for Home, Applications, Analytics, Runs, Tailoring and System
+- Open `/jobs/` for Home, Applications, Analytics, Tailoring and System
   health ([page navigation](scripts/dashboard_shell.py#L5)).
 - `/` and `/index.html` remain Home aliases; `/api/snapshot.json` and `/healthz`
   remain read-only endpoints ([routes](scripts/dashboard_server.py#L15)).
@@ -311,10 +311,6 @@ identity and malformed-evidence diagnostics.
   ([query contract](scripts/application_explorer.py#L16),
   [opaque keys](scripts/application_explorer.py#L69),
   [application views](scripts/dashboard.py#L1099)).
-- Runs sorts failures and incomplete records first, pages at 20 items, and uses
-  opaque keys for sanitized tool timelines
-  ([run views](scripts/dashboard.py#L1325),
-  [GET routes](scripts/dashboard_server.py#L211)).
 - Tailoring keeps model and owner decisions separate; potential mistailor
   cues are explicitly heuristic and missing owner evidence stays unknown
   ([review views](scripts/dashboard.py#L1438),

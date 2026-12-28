@@ -822,10 +822,7 @@ def build_home_view(snapshot, now=None):
     } for key, label in copy.FUNNEL_STAGES]
     needs_items = _derive_needs_you(snapshot, state, now=now)
     setup_summary, _checks = _setup_summary()
-    pause = state["pause"]
-    if pause.get("paused"):
-        pipeline_status = {"state": "paused", "label": "Paused"}
-    elif setup_summary["failed"]:
+    if setup_summary["failed"]:
         pipeline_status = {"state": "needs_setup", "label": "Needs setup"}
     else:
         pipeline_status = {"state": "active", "label": "Active"}
@@ -877,15 +874,10 @@ def build_setup_view(snapshot=None, now=None):
         "failed": sum(1 for check in checks if check.get("status") == "fail"),
         "warnings": sum(1 for check in checks if check.get("status") == "warn"),
     }
-    pause = state["pause"]
     return {
         "groups": groups,
         "summary": summary,
-        "pipeline": {
-            "paused": bool(pause.get("paused")),
-            "paused_reason": pause.get("reason"),
-            "lanes": [],
-        },
+        "pipeline": {"lanes": []},
     }
 
 

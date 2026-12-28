@@ -794,6 +794,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         snapshot, v1_query))
             elif route == "v1:application-detail":
                 key = v1_detail_match.group(1)
+                cache_query["key"] = key
 
                 def detail_response():
                     result = dashboard_v1.build_application_detail_view(
@@ -807,7 +808,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     return 200, result
 
                 self._send_cached_view_json(
-                    snapshot, route, {"key": key}, detail_response)
+                    snapshot, route, cache_query, detail_response)
             elif route == "v1:companies":
                 self._send_cached_view_json(
                     snapshot, route, cache_query,

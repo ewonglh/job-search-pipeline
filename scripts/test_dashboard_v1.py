@@ -261,6 +261,24 @@ class CopyTests(unittest.TestCase):
         self.assertEqual(empty["reason_code"], "unclassified")
         self.assertEqual(empty["headline"], "Something needs attention")
 
+    def test_real_review_reasons_fall_back_instead_of_loose_substring_matches(self):
+        for detail in (
+                "review is for a stale PR head",
+                "review provenance is for a stale PR head",
+                "reviewer version is missing",
+                "current PR head is unavailable"):
+            with self.subTest(detail=detail):
+                result = copy_module.describe_reason(detail=detail)
+                self.assertFalse(result["known"])
+                self.assertEqual(result["headline"], detail)
+                self.assertNotIn("last scheduled run", result["headline"])
+                self.assertNotIn("Nobody has reviewed", result["headline"])
+                self.assertFalse(
+                    copy_module.describe_reason(detail)["known"], detail)
+        missing = copy_module.describe_reason(detail="review is missing")
+        self.assertTrue(missing["known"])
+        self.assertEqual(missing["reason_code"], "review_missing")
+
     def test_funnel_mapping_keeps_offer_separate_and_stages_stable(self):
         self.assertEqual(
             copy_module.FUNNEL_STAGE_ORDER,
@@ -382,7 +400,7 @@ class FlatStateTests(unittest.TestCase):
                 [item["number"] for item in loaded["blocked"]], [12, 13])
             self.assertEqual(loaded["blocked"][0]["verdict"], "escalated")
 
-    def test_fingerprint_changes_with_flat_state_and_pause_marker(self):
+    def test_fingerprint_changes_with_flat_state(self):
         with tempfile.TemporaryDirectory() as root:
             paths, env = _write_fixture(root)
             with mock.patch.dict(os.environ, env, clear=False):
@@ -394,11 +412,8 @@ class FlatStateTests(unittest.TestCase):
                         "  reason: new ban\n")
                 second = state_reader.fingerprint()
                 self.assertNotEqual(first, second)
-                with open(os.path.join(paths["data_dir"], "pipeline.paused"),
-                          "w", encoding="utf-8") as stream:
-                    stream.write('{"reason": "owner asked"}')
-                third = state_reader.fingerprint()
-                self.assertNotEqual(second, third)
+                state = state_reader.load_state(today=date(2026, 12, 28))
+                self.assertNotIn("pause", state)
 
 
 class BuilderTests(unittest.TestCase):
@@ -447,6 +462,24 @@ class BuilderTests(unittest.TestCase):
              "ready_state"})
         self.assertTrue(home["recent_activity"])
         self.assertGreater(home["needs_you_count"], 0)
+
+    def test_home_and_setup_do_not_expose_pause_state(self):
+        with open(os.path.join(self.paths["data_dir"], "pipeline.paused"),
+                  "w", encoding="utf-8") as stream:
+            stream.write('{"reason": "owner asked"}')
+        all_pass = [{
+            "id": "python", "title": "Python", "status": "pass",
+            "summary": "Python is installed.", "hint": None,
+            "technical": "Python", "group": "installation"}]
+        with mock.patch.object(state_reader, "collect_doctor",
+                               return_value=all_pass):
+            home = v1.build_home_view(synthetic_snapshot(), now=NOW)
+            setup = v1.build_setup_view(synthetic_snapshot(), now=NOW)
+        self.assertEqual(home["pipeline_status"],
+                         {"state": "active", "label": "Active"})
+        self.assertEqual(setup["pipeline"], {"lanes": []})
+        self.assertNotIn("paused", setup["pipeline"])
+        self.assertNotIn("paused_reason", setup["pipeline"])
 
     def test_applications_queries_filter_sort_and_paginate(self):
         snapshot = many_snapshot()
@@ -774,8 +807,8 @@ class ServerRouteTests(unittest.TestCase):
                          {"passed": 1, "failed": 1, "warnings": 1})
         self.assertEqual([group["id"] for group in setup["groups"]],
                          ["installation", "config", "resume"])
-        self.assertEqual(setup["pipeline"]["paused"], False)
-        self.assertEqual(setup["pipeline"]["lanes"], [])
+        self.assertEqual(setup["pipeline"], {"lanes": []})
+        self.assertNotIn("paused", setup["pipeline"])
 
         status, _headers, body = _request(
             base + "/jobs/api/v1/activity?type=event")
@@ -839,6 +872,24 @@ class ServerRouteTests(unittest.TestCase):
             self.assertNotIn(b"SECRET-WEBHOOK-CANARY", body)
             self.assertNotIn(b"SECRET-TELEGRAM-CANARY", body)
             self.assertNotIn(b"SYNTHETIC_POST_CANARY", body)
+
+    def test_v1_detail_cache_key_tracks_flat_state_fingerprint(self):
+        server = self._server()
+        base = "http://{}:{}".format(
+            server_module.HOST, server.server_address[1])
+        alpha_key = explorer.opaque_key("app-alpha")
+        status, _headers, body = _request(
+            base + "/jobs/api/v1/applications/" + alpha_key)
+        self.assertEqual(status, 200)
+        self.assertTrue(__import__("json").loads(body)["policy"]["hold"])
+        with open(self.paths["gates"], "w", encoding="utf-8") as stream:
+            stream.write(GATES_TEXT.replace("2098-01-01", "2020-01-01"))
+        status, _headers, body = _request(
+            base + "/jobs/api/v1/applications/" + alpha_key)
+        self.assertEqual(status, 200)
+        policy = __import__("json").loads(body)["policy"]
+        self.assertFalse(policy["hold"])
+        self.assertFalse(policy["active"])
 
     def test_v1_snapshot_failure_returns_generic_503(self):
         with mock.patch.object(
