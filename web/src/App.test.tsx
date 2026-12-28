@@ -17,6 +17,7 @@ import {
   applicationsModel,
   companiesModel,
   homeModel,
+  metaModel,
   needsYouModel,
   setupModel,
   shellView,
@@ -36,6 +37,7 @@ const tabPaths = [
 function viewFor(url: URL): unknown {
   if (url.pathname.endsWith('/shell.json'))
     return shellView(url.searchParams.get('path') ?? '/jobs/');
+  if (url.pathname === '/jobs/api/v1/meta') return metaModel();
   if (url.pathname === '/jobs/api/v1/home') return homeModel();
   if (url.pathname === '/jobs/api/v1/needs-you') return needsYouModel();
   if (url.pathname === '/jobs/api/v1/applications') return applicationsModel();

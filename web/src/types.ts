@@ -57,6 +57,20 @@ export interface V1Action {
   readonly href: string | null;
 }
 
+export interface V1MetaViewModel {
+  readonly version: number;
+  readonly jobpipe_version: string;
+  readonly mode: string;
+  readonly approval: string;
+  readonly actions_enabled: boolean;
+  readonly capabilities: Readonly<Record<string, boolean>>;
+  readonly csrf_token?: string;
+  readonly config_path_label?: string | null;
+  readonly data_dir_label?: string | null;
+  readonly last_refresh?: string | null;
+  readonly timezone?: string;
+}
+
 export interface V1ActivityItem {
   readonly id: string;
   readonly type: string;
@@ -67,6 +81,17 @@ export interface V1ActivityItem {
   readonly href: string | null;
 }
 
+export interface V1ActivityAction {
+  readonly timestamp: string | null;
+  readonly actor: string;
+  readonly action: string;
+  readonly target: string;
+  readonly ok: boolean;
+  readonly error_code: string | null;
+  readonly note: string | null;
+  readonly idempotency_key: string | null;
+}
+
 export interface V1ActivityViewModel {
   readonly items: readonly V1ActivityItem[];
   readonly next_cursor: string | null;
@@ -75,6 +100,7 @@ export interface V1ActivityViewModel {
     readonly type: string;
     readonly since: string | null;
   };
+  readonly actions?: readonly V1ActivityAction[];
 }
 
 export interface V1HomeViewModel {
@@ -198,6 +224,8 @@ export interface V1ApplicationsViewModel {
 
 export interface V1ApplicationDetailViewModel {
   readonly title: string;
+  readonly pr_number?: number | null;
+  readonly merge_ready?: boolean;
   readonly identity: {
     readonly key: string;
     readonly company: string;

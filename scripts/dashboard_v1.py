@@ -1162,6 +1162,10 @@ def build_application_detail_view(snapshot, key, now=None):
             actions.append(action)
     posting = _safe_url(row.get("link"))
     pr = _safe_pr_url(row)
+    pr_number = _pr_number(row)
+    automerge_ready = state["automerge"].get("ready") or []
+    merge_ready = bool(
+        pr_number is not None and pr_number in automerge_ready)
     if posting and ("open_posting", posting) not in seen_actions:
         actions.append(_action("open_posting", "Open posting", posting))
     if pr and ("open_pr", pr) not in seen_actions:
@@ -1254,6 +1258,8 @@ def build_application_detail_view(snapshot, key, now=None):
     } for attempt in attempts]
     return {
         "title": detail.get("company"),
+        "pr_number": pr_number,
+        "merge_ready": merge_ready,
         "identity": {
             "key": key,
             "company": detail.get("company"),

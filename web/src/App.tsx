@@ -18,6 +18,7 @@ import { CompaniesPage } from '@/components/dashboard/CompaniesPage';
 import { HomePage } from '@/components/dashboard/HomePage';
 import { NeedsYouPage } from '@/components/dashboard/NeedsYouPage';
 import { SetupPage } from '@/components/dashboard/SetupPage';
+import { ActionsProvider } from '@/components/dashboard/ActionsProvider';
 import { ThemeToggle } from '@/components/theme-toggle';
 import {
   inFlightViews,
@@ -35,6 +36,7 @@ import type {
   V1ApplicationsViewModel,
   V1CompaniesViewModel,
   V1HomeViewModel,
+  V1MetaViewModel,
   V1NeedsYouViewModel,
   V1SetupViewModel,
 } from '@/types';
@@ -429,6 +431,8 @@ export function App() {
   const [loadingKey, setLoadingKey] = useState<string | null>(null);
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
+  const [refreshCount, setRefreshCount] = useState(0);
+  const [meta, setMeta] = useState<V1MetaViewModel | null>(null);
   const [isTransitionPending, startTransition] = useTransition();
   const loadSequence = useRef(0);
   const didPrefetchTabs = useRef(false);
@@ -451,6 +455,27 @@ export function App() {
   useEffect(() => {
     document.title = `${pageLabel} | Jobs`;
   }, [pageLabel]);
+
+  useEffect(() => {
+    let active = true;
+    void requestJson<V1MetaViewModel>('/jobs/api/v1/meta')
+      .then((value) => {
+        if (active) setMeta(value);
+      })
+      .catch(() => {
+        if (active) setMeta(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const refreshCurrentView = useCallback(() => {
+    viewCache.delete(request.pageUrl);
+    viewCache.delete(request.shellUrl);
+    setErrorKey(null);
+    setRefreshCount((count) => count + 1);
+  }, [request]);
 
   const navigate = useCallback(
     (url: URL) => {
@@ -650,7 +675,7 @@ export function App() {
     return () => {
       if (loadSequence.current === loadId) loadSequence.current += 1;
     };
-  }, [request, currentKey, retryCount]);
+  }, [request, currentKey, retryCount, refreshCount]);
 
   useEffect(() => {
     if (!isCurrentReady || didPrefetchTabs.current) return;
@@ -715,76 +740,78 @@ export function App() {
   const needKind = new URLSearchParams(location.search).get('kind') ?? 'all';
 
   return (
-    <div className="app-shell">
-      {showProgress ? (
-        <div className="page-load-progress" aria-hidden="true">
-          <span />
-        </div>
-      ) : null}
-      {showRouteError ? (
-        <div className="page-load-error" role="alert">
-          <span>{pageLabel} data could not be loaded.</span>
-          <button
-            type="button"
-            onClick={() => {
-              setErrorKey(null);
-              setLoadingKey(currentKey);
-              setRetryCount((count) => count + 1);
-            }}
-          >
-            Retry
-          </button>
-        </div>
-      ) : null}
-      {state.status === 'ready' ? (
-        <TopBar shell={state.shell} />
-      ) : (
-        <header className="topbar">
-          <div className="topbar-inner fallback-topbar">
-            <a className="app-mark" href="/jobs/" aria-label="Jobs, home">
-              <span aria-hidden="true">J</span>
-              <span>Jobs</span>
-            </a>
-            <ThemeToggle />
+    <ActionsProvider meta={meta} onRefresh={refreshCurrentView}>
+      <div className="app-shell">
+        {showProgress ? (
+          <div className="page-load-progress" aria-hidden="true">
+            <span />
           </div>
-        </header>
-      )}
-      {state.status === 'loading' ? (
-        <main className="page-content" id="main">
-          <p role="status" className="load-message">
-            Loading {pageLabel}…
-          </p>
-        </main>
-      ) : state.status === 'error' ? (
-        <main className="page-content" id="main">
-          <p role="alert" className="error-message">
-            {pageLabel} data could not be loaded.
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              setLoadingKey(currentKey);
-              setRetryCount((count) => count + 1);
-            }}
-          >
-            Retry
-          </button>
-        </main>
-      ) : state.page === 'home' ? (
-        <HomePage home={state.home} />
-      ) : state.page === 'applications' ? (
-        <ApplicationsPage model={state.model} />
-      ) : state.page === 'needs-you' ? (
-        <NeedsYouPage model={state.model} kind={needKind} />
-      ) : state.page === 'companies' ? (
-        <CompaniesPage model={state.model} />
-      ) : state.page === 'setup' ? (
-        <SetupPage model={state.model} />
-      ) : state.page === 'advanced' ? (
-        <AdvancedPage payload={state.payload} />
-      ) : (
-        <ApplicationDetailPage detail={state.detail} />
-      )}
-    </div>
+        ) : null}
+        {showRouteError ? (
+          <div className="page-load-error" role="alert">
+            <span>{pageLabel} data could not be loaded.</span>
+            <button
+              type="button"
+              onClick={() => {
+                setErrorKey(null);
+                setLoadingKey(currentKey);
+                setRetryCount((count) => count + 1);
+              }}
+            >
+              Retry
+            </button>
+          </div>
+        ) : null}
+        {state.status === 'ready' ? (
+          <TopBar shell={state.shell} />
+        ) : (
+          <header className="topbar">
+            <div className="topbar-inner fallback-topbar">
+              <a className="app-mark" href="/jobs/" aria-label="Jobs, home">
+                <span aria-hidden="true">J</span>
+                <span>Jobs</span>
+              </a>
+              <ThemeToggle />
+            </div>
+          </header>
+        )}
+        {state.status === 'loading' ? (
+          <main className="page-content" id="main">
+            <p role="status" className="load-message">
+              Loading {pageLabel}…
+            </p>
+          </main>
+        ) : state.status === 'error' ? (
+          <main className="page-content" id="main">
+            <p role="alert" className="error-message">
+              {pageLabel} data could not be loaded.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setLoadingKey(currentKey);
+                setRetryCount((count) => count + 1);
+              }}
+            >
+              Retry
+            </button>
+          </main>
+        ) : state.page === 'home' ? (
+          <HomePage home={state.home} />
+        ) : state.page === 'applications' ? (
+          <ApplicationsPage model={state.model} />
+        ) : state.page === 'needs-you' ? (
+          <NeedsYouPage model={state.model} kind={needKind} />
+        ) : state.page === 'companies' ? (
+          <CompaniesPage model={state.model} />
+        ) : state.page === 'setup' ? (
+          <SetupPage model={state.model} />
+        ) : state.page === 'advanced' ? (
+          <AdvancedPage payload={state.payload} />
+        ) : (
+          <ApplicationDetailPage detail={state.detail} />
+        )}
+      </div>
+    </ActionsProvider>
   );
 }
