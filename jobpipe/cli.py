@@ -614,8 +614,11 @@ def run_lane(lane, script_args, explicit_config=None):
     config = cfg.load(explicit_config)
     _lane_guard(config, lane, script_args)
     command = _command(script, fixed + (list(script_args) or default))
+    env = _environ(config)
+    if lane == "serve":
+        env[cfg.CONFIG_ENV] = config.path
     sys.stdout.flush()
-    os.execve(command[0], command, _environ(config))
+    os.execve(command[0], command, env)
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -769,8 +772,19 @@ def build_parser(json_errors=False):
     for lane, (script, _, _, text) in LANES.items():
         command = add(lane, "%s (%s)" % (text, script))
         command.usage = "jobpipe %s [--config PATH] [-- script arguments]" % lane
-        command.set_defaults(run=lambda args: run_lane(args.command, args.script_args,
-                                                       args.config))
+        if lane == "serve":
+            command.add_argument(
+                "--enable-actions", action="store_true",
+                help="enable opt-in CSRF-protected dashboard POST actions")
+            command.set_defaults(
+                run=lambda args: run_lane(
+                    args.command,
+                    (["--enable-actions"] if args.enable_actions else [])
+                    + list(args.script_args),
+                    args.config))
+        else:
+            command.set_defaults(run=lambda args: run_lane(
+                args.command, args.script_args, args.config))
     if json_errors:
         pending, seen = [parser], set()
         while pending:

@@ -33,7 +33,9 @@ NEEDS_KINDS = ("all", "approve", "confirm", "blocked", "review")
 APPLICATION_SORTS = ("company", "role", "stage", "source", "last_update",
                      "applied_date")
 COMPANY_VIEWS = ("all", "holds", "skips", "deadlines")
-ACTIVITY_TYPES = ("all", "application", "queue", "event", "policy")
+ACTIVITY_TYPES = ("all", "application", "queue", "event", "policy", "action")
+ACTION_CAPABILITY_KEYS = (
+    "drop", "retry", "reconcile", "hold", "unhold", "run", "approve_merge")
 DEFAULT_DOCTOR_GROUPS = (
     ("installation", "Python and installation"),
     ("config", "Config file and state folder"),
@@ -177,7 +179,7 @@ def _parse_since(value):
 
 
 def parse_activity_query(query):
-    values = _query_pairs(query, 3, {"type", "since", "cursor"})
+    values = _query_pairs(query, 4, {"type", "since", "cursor", "limit"})
     kind = values.get("type", "all") or "all"
     if kind not in ACTIVITY_TYPES:
         raise ValueError("invalid activity type")
@@ -188,8 +190,10 @@ def parse_activity_query(query):
         if parsed_since is not None else None)
     cursor = values.get("cursor", "")
     offset = _bounded_int(cursor, 0, 1_000_000, "cursor") if cursor else 0
+    limit = _bounded_int(values.get("limit", str(ACTIVITY_PAGE_SIZE)),
+                         1, 200, "limit")
     return {"type": kind, "since": normalized_since,
-            "offset": offset, "cursor": cursor or None}
+            "offset": offset, "cursor": cursor or None, "limit": limit}
 
 
 # ---------------------------------------------------------------- helpers
@@ -740,8 +744,10 @@ def build_needs_you_view(snapshot, query, now=None):
 
 # ---------------------------------------------------------------- meta/home
 
-def build_meta_view(snapshot, now=None):
+def build_meta_view(snapshot, now=None, actions_enabled=False, capabilities=None,
+                    csrf_token=None, config=None):
     state = state_reader.load_state(
+        config=config,
         today=now.date() if isinstance(now, datetime) else now)
     config = state["config"]
     paths = state["paths"]
@@ -756,17 +762,17 @@ def build_meta_view(snapshot, now=None):
         config_path_label = None
         data_dir_label = paths["data_dir"]
         timezone_name = state_reader._default_timezone(None)
-    return {
+    caps = {key: False for key in ACTION_CAPABILITY_KEYS}
+    if isinstance(capabilities, dict):
+        for key in ACTION_CAPABILITY_KEYS:
+            caps[key] = bool(capabilities.get(key))
+    view = {
         "version": 1,
         "jobpipe_version": state_reader.jobpipe_version(),
         "mode": mode,
         "approval": approval,
-        # Phase 1 is strictly GET-only; no action endpoint is enabled yet.
-        "capabilities": {
-            "approve": False, "drop": False, "retry": False,
-            "mark_sent": False, "hold": False, "pause": False,
-            "run": False, "settings": False,
-        },
+        "actions_enabled": bool(actions_enabled),
+        "capabilities": caps,
         "config_path_label": _display(config_path_label, None, 240)
         if isinstance(config_path_label, str) else None,
         "data_dir_label": _display(data_dir_label, None, 240)
@@ -774,6 +780,9 @@ def build_meta_view(snapshot, now=None):
         "last_refresh": snapshot.get("generated_at") or snapshot.get("as_of"),
         "timezone": timezone_name,
     }
+    if csrf_token:
+        view["csrf_token"] = csrf_token
+    return view
 
 
 def _setup_summary():
@@ -1483,10 +1492,16 @@ def _derive_activity(snapshot, state, now=None):
     return items
 
 
-def build_activity_view(snapshot, query, now=None):
+def build_activity_view(snapshot, query, now=None, extra_items=None, config=None):
     today = now.date() if isinstance(now, datetime) else now
-    state = state_reader.load_state(today=today)
+    state = state_reader.load_state(config=config, today=today)
     items = _derive_activity(snapshot, state, now=now)
+    if extra_items:
+        items.extend(extra_items)
+        items.sort(key=lambda item: (
+            _parse_timestamp(item.get("at")) is None,
+            -(_parse_timestamp(item.get("at")).timestamp()
+              if _parse_timestamp(item.get("at")) else 0)))
     if query["type"] != "all":
         items = [item for item in items if item["type"] == query["type"]]
     since_dt = _parse_since(query.get("since")) if query.get("since") else None
@@ -1499,9 +1514,10 @@ def build_activity_view(snapshot, query, now=None):
         items = filtered
     total = len(items)
     offset = query.get("offset", 0)
-    page = items[offset:offset + ACTIVITY_PAGE_SIZE]
-    next_cursor = (str(offset + ACTIVITY_PAGE_SIZE)
-                   if offset + ACTIVITY_PAGE_SIZE < total else None)
+    page_size = query.get("limit", ACTIVITY_PAGE_SIZE)
+    page = items[offset:offset + page_size]
+    next_cursor = (str(offset + page_size)
+                   if offset + page_size < total else None)
     return {
         "items": page,
         "next_cursor": next_cursor,

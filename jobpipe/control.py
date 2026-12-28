@@ -32,6 +32,9 @@ class ControlError(ValueError):
 # ---------------------------------------------------------------- queue controls
 
 RETRYABLE = ("blocked", "failed", "retry_later")
+DROP_STATUSES = ("queued", "retry_later", "blocked", "outcome_unknown")
+DASHBOARD_RUN_LANES = ("discover", "rank", "tailor", "automerge", "enqueue",
+                       "shadow-diff")
 _SENT_RE = re.compile(
     r"\b(submitted|submission received|application received|confirmation number)\b", re.I)
 _NOT_SENT_RE = re.compile(
@@ -143,6 +146,29 @@ def _require_queue_mode(config, command):
             "approval_mode_local",
             "'jobpipe %s' works on the pull-request queue; with 'approval: local' the "
             "SQLite record decides" % command)
+
+
+def drop(config, pr, note=""):
+    """Drop one queued, retry_later, blocked or outcome_unknown row; never a live claim."""
+    _require_queue_mode(config, "drop")
+    text = " ".join(str(note or "").split())
+    if not text:
+        raise ControlError("invalid_argument", "note must be non-empty")
+    row = find_row(config, pr)
+    current = str(row.get("status") or "queued")
+    if current not in DROP_STATUSES:
+        raise ControlError(
+            "invalid_transition",
+            "drop applies only to queued, retry_later, blocked or outcome_unknown rows; "
+            "PR #%s is %s" % (pr, current))
+    proc = _run_queue(
+        config, ["drop", "--pr=%d" % int(pr), "--note=%s" % text, "--json"])
+    if proc.returncode:
+        raise _queue_error(_queue_message(proc.stderr))
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        raise ControlError("queue_error", "queue.py drop returned invalid JSON") from None
 
 
 def retry(config, pr, note=""):
@@ -259,6 +285,57 @@ def reconcile(config, pr, outcome, note=""):
     warnings = [line.strip() for line in (proc.stderr or "").splitlines() if line.strip()] \
         if proc.returncode else []
     return updated, warnings
+
+
+def run_lane_command(config, lane, apply=False, timeout=900):
+    """Run one allowlisted pipeline lane through ``jobpipe run --json``."""
+    if lane not in DASHBOARD_RUN_LANES:
+        raise ControlError(
+            "unknown_lane",
+            "unknown lane '%s'; allowed lanes: %s"
+            % (lane, ", ".join(DASHBOARD_RUN_LANES)))
+    if apply and lane != "automerge":
+        raise ControlError(
+            "invalid_argument", "apply only applies to the automerge lane")
+    if lane == "automerge" and apply and not config["auto_merge"]:
+        raise ControlError(
+            "auto_merge_disabled",
+            "automerge apply requires 'auto_merge: true' in config.yaml; "
+            "the default reports readiness only")
+    command = [sys.executable, "-m", "jobpipe", "run",
+               "--config", config.path, "--lane", lane, "--json"]
+    if apply:
+        command.append("--apply")
+    env = dict(os.environ, **config.env())
+    root = os.path.dirname(paths.PACKAGE)
+    existing = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = root + (os.pathsep + existing if existing else "")
+    try:
+        proc = subprocess.run(command, env=env, capture_output=True, text=True,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise ControlError(
+            "run_timeout", "lane %s timed out after %s seconds" % (lane, timeout))
+    try:
+        payload = json.loads(proc.stdout or "")
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict) and payload.get("ok") is False:
+        error = payload.get("error")
+        if isinstance(error, dict):
+            raise ControlError(
+                str(error.get("code") or "run_failed"),
+                str(error.get("message") or "lane failed"),
+                error.get("hint"))
+    if not isinstance(payload, dict) or proc.returncode not in (0, 1):
+        raise ControlError("run_failed", _queue_message(proc.stderr)
+                           or "jobpipe run failed")
+    return {
+        "ok": bool(payload.get("ok")),
+        "lane": payload.get("lane", lane),
+        "apply": bool(payload.get("apply", apply)),
+        "returncode": payload.get("returncode", proc.returncode),
+    }
 
 
 # ---------------------------------------------------------------- company holds
