@@ -1,5 +1,6 @@
 import { DisclosureSummary } from '@/components/DisclosureSummary';
 import { StatusIcon as StatusIconView } from '@/components/StatusIcon';
+import { isExternalHref } from '@/lib/url';
 import type {
   StatusIcon,
   V1Action,
@@ -130,6 +131,9 @@ function NeedsRow({ item }: { readonly item: V1NeedsYouItem }) {
               href={link.href}
               className={
                 link.primary ? 'action-link action-link-primary' : 'action-link'
+              }
+              rel={
+                isExternalHref(link.href) ? 'noopener noreferrer' : undefined
               }
             >
               {link.label}

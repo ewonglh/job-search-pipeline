@@ -138,7 +138,7 @@ export function CompaniesPage({
                 ) : null}
                 {skip.link ? (
                   <p>
-                    <a href={skip.link} rel="noreferrer">
+                    <a href={skip.link} rel="noopener noreferrer">
                       Open posting
                     </a>
                   </p>

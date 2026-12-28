@@ -74,9 +74,14 @@ describe('Needs You page', () => {
     expect(
       screen.getByText('Suggested next step: Check and confirm, Drop'),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole('link', { name: 'Open review pull request' }),
-    ).toHaveAttribute('href', 'https://github.com/example-user/resume/pull/11');
+    const reviewLink = screen.getByRole('link', {
+      name: 'Open review pull request',
+    });
+    expect(reviewLink).toHaveAttribute(
+      'href',
+      'https://github.com/example-user/resume/pull/11',
+    );
+    expect(reviewLink).toHaveAttribute('rel', 'noopener noreferrer');
     const details = screen
       .getAllByText('Technical details')[0]!
       .closest('details');
@@ -127,6 +132,10 @@ describe('Companies page', () => {
     expect(screen.getByText('Nested Technologies')).toBeInTheDocument();
     expect(screen.getByText('Do not apply')).toBeInTheDocument();
     expect(screen.getByText('Already applied')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open posting' })).toHaveAttribute(
+      'rel',
+      'noopener noreferrer',
+    );
     expect(screen.getByText('Submit transcript')).toBeInTheDocument();
     expect(screen.getByText('1 Nov 2026')).toBeInTheDocument();
     const search = screen.getByLabelText('Search skipped postings');
@@ -172,8 +181,8 @@ describe('Setup page', () => {
     expect(screen.getByText('Needs fixing')).toBeInTheDocument();
     expect(screen.getByText('Add master/resume.tex.')).toBeInTheDocument();
     expect(
-      screen.getByText('No scheduled runs are reported here yet.'),
-    ).toBeInTheDocument();
+      screen.queryByRole('heading', { name: 'Schedule and pipeline' }),
+    ).not.toBeInTheDocument();
     const details = screen
       .getAllByText('Technical detail')[1]!
       .closest('details');
@@ -185,5 +194,30 @@ describe('Setup page', () => {
     expect(
       screen.getByRole('link', { name: 'View source details in Advanced' }),
     ).toHaveAttribute('href', '/jobs/advanced/?tab=sources');
+  });
+
+  it('shows schedule lanes only when the model reports them', () => {
+    const base = setupModel();
+    render(
+      <SetupPage
+        model={{
+          ...base,
+          pipeline: {
+            lanes: [
+              {
+                id: 'nightly',
+                label: 'Nightly pipeline',
+                last_result: 'Succeeded',
+              },
+            ],
+          },
+        }}
+      />,
+    );
+    expect(
+      screen.getByRole('heading', { name: 'Schedule and pipeline' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Nightly pipeline')).toBeInTheDocument();
+    expect(screen.getByText('Succeeded')).toBeInTheDocument();
   });
 });

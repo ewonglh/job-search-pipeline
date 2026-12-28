@@ -153,6 +153,10 @@ describe('Application detail page', () => {
       screen.getByText('Tightened the project summary.'),
     ).toBeInTheDocument();
     expect(screen.getByText('resume.pdf')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open posting' })).toHaveAttribute(
+      'rel',
+      'noopener noreferrer',
+    );
     expect(screen.getByText('Recruiter message')).toBeInTheDocument();
     expect(screen.getByText('Suggested next step: Retry')).toBeInTheDocument();
   });

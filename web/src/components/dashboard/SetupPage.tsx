@@ -82,11 +82,11 @@ export function SetupPage({ model }: { readonly model: V1SetupViewModel }) {
         </p>
       )}
 
-      <section className="setup-group" aria-labelledby="schedule-heading">
-        <h2 className="section-title" id="schedule-heading">
-          Schedule and pipeline
-        </h2>
-        {model.pipeline.lanes.length ? (
+      {model.pipeline.lanes.length ? (
+        <section className="setup-group" aria-labelledby="schedule-heading">
+          <h2 className="section-title" id="schedule-heading">
+            Schedule and pipeline
+          </h2>
           <ul className="company-list">
             {model.pipeline.lanes.map((lane, index) => (
               <li key={lane.id ?? lane.label ?? index} className="company-row">
@@ -97,13 +97,8 @@ export function SetupPage({ model }: { readonly model: V1SetupViewModel }) {
               </li>
             ))}
           </ul>
-        ) : (
-          <p className="empty-state" role="status">
-            <StatusIconView name="circle-dashed" />
-            <span>No scheduled runs are reported here yet.</span>
-          </p>
-        )}
-      </section>
+        </section>
+      ) : null}
 
       <p className="setup-diagnostics-link">
         <a href="/jobs/advanced/?tab=sources">

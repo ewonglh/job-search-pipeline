@@ -2,6 +2,7 @@ import { ArrowLeft, ArrowUpRight, FileText } from 'lucide-react';
 import { DisclosureSummary } from '@/components/DisclosureSummary';
 import { StatusIcon as StatusIconView } from '@/components/StatusIcon';
 import { formatDate } from '@/lib/format';
+import { isExternalHref } from '@/lib/url';
 import type { V1ApplicationDetailViewModel, V1Action } from '@/types';
 
 function policyNote(detail: V1ApplicationDetailViewModel): string | null {
@@ -111,7 +112,9 @@ export function ApplicationDetailPage({
                     : 'action-link'
                 }
                 href={link.href}
-                rel="noreferrer"
+                rel={
+                  isExternalHref(link.href) ? 'noopener noreferrer' : undefined
+                }
               >
                 {link.label}
                 <ArrowUpRight aria-hidden="true" />

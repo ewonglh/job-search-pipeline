@@ -78,6 +78,24 @@ def _query_pairs(query, maximum_fields, allowed):
     return values
 
 
+_LEGACY_STAGE_FALLBACKS = {
+    "unknown": "all",
+    "unknown / unmatched": "all",
+    "unknown stage": "all",
+    "unmatched queue attempts": "all",
+    "callback": "interview",
+    "oa": "interview",
+    "accepted": "offer",
+    "queued": "applying",
+    "in progress": "applying",
+    "failed": "tailored",
+    "blocked": "tailored",
+    "skipped": "dropped",
+    "outcome unverified": "applied",
+    "outcome unknown": "applied",
+}
+
+
 def _stage_value(value):
     normalised = re.sub(r"[\s_-]+", " ", str(value or "").strip()).casefold()
     if normalised in ("", "all"):
@@ -85,6 +103,8 @@ def _stage_value(value):
     for key, label in copy.FUNNEL_STAGES:
         if normalised == key or normalised == label.casefold():
             return key
+    if normalised in _LEGACY_STAGE_FALLBACKS:
+        return _LEGACY_STAGE_FALLBACKS[normalised]
     raise ValueError("invalid stage")
 
 
@@ -1277,7 +1297,11 @@ def build_companies_view(snapshot, query, now=None):
         entry["affected_count"] = sum(
             1 for row in rows if _hold_matches_row(hold, row))
         holds.append(entry)
-    skips = list(state["skips"]["items"])
+    skips = []
+    for skip in state["skips"]["items"]:
+        entry = dict(skip)
+        entry["link"] = _safe_url(entry.get("link")) or ""
+        skips.append(entry)
     deadlines = list(state["deadlines"]["items"])
     view = query["view"]
     return {

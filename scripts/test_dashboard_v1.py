@@ -400,6 +400,21 @@ class FlatStateTests(unittest.TestCase):
                 [item["number"] for item in loaded["blocked"]], [12, 13])
             self.assertEqual(loaded["blocked"][0]["verdict"], "escalated")
 
+    def test_skip_links_only_accept_http_urls(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "skipped.yaml")
+            with open(path, "w", encoding="utf-8") as stream:
+                stream.write(
+                    "- company: Bad Link\n"
+                    "  link: javascript:alert(1)\n"
+                    "- company: Good Link\n"
+                    "  link: https://example.invalid/jobs/good\n")
+            loaded = state_reader.load_skips(path)
+            self.assertEqual(loaded["status"], "ok")
+            self.assertEqual(
+                [item["link"] for item in loaded["items"]],
+                ["", "https://example.invalid/jobs/good"])
+
     def test_fingerprint_changes_with_flat_state(self):
         with tempfile.TemporaryDirectory() as root:
             paths, env = _write_fixture(root)
@@ -619,6 +634,15 @@ class BuilderTests(unittest.TestCase):
             v1.parse_applications_query("stage=Offer&sort=company&dir=desc"),
             {"q": "", "stage": "offer", "company": None, "sort": "company",
              "dir": "desc", "page": 1, "view": "table"})
+        for legacy, expected in (
+                ("unmatched_queue_attempts", "all"),
+                ("Unknown+%2F+unmatched", "all"),
+                ("unknown_stage", "all"),
+                ("Callback", "interview"),
+                ("Skipped", "dropped")):
+            self.assertEqual(
+                v1.parse_applications_query("stage=" + legacy)["stage"],
+                expected, legacy)
         for bad in ("stage=nope", "sort=nope", "dir=sideways", "page=0",
                     "page=10001", "view=grid", "company=Acme%20Co",
                     "q=a&q=b", "unknown=1"):
@@ -751,6 +775,15 @@ class ServerRouteTests(unittest.TestCase):
         self.assertEqual(
             set(applications["filters"]),
             {"q", "stage", "company", "sort", "dir", "view", "stages"})
+        for legacy, expected in (
+                ("unmatched_queue_attempts", "all"),
+                ("Unknown+%2F+unmatched", "all"),
+                ("Callback", "interview")):
+            status, _headers, body = _request(
+                base + "/jobs/api/v1/applications?stage=" + legacy)
+            self.assertEqual(status, 200, legacy)
+            payload = __import__("json").loads(body)
+            self.assertEqual(payload["filters"]["stage"], expected, legacy)
 
         alpha_key = explorer.opaque_key("app-alpha")
         beta_key = explorer.opaque_key("app-beta")

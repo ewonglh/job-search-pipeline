@@ -660,18 +660,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "status": "unavailable", "code": "today_view_unavailable"})
             return
         if route == "view:shell":
-            try:
-                needs_you = dashboard_v1.needs_you_count(snapshot)
-            except (ValueError, KeyError, TypeError, ZeroDivisionError):
-                needs_you = None
+            def shell_view():
+                try:
+                    needs_you = dashboard_v1.needs_you_count(snapshot)
+                except (ValueError, KeyError, TypeError, ZeroDivisionError):
+                    needs_you = None
+                return dashboard.build_shell_view_model(
+                    snapshot.get("sources", {}),
+                    current_path=shell_current_path,
+                    needs_you_count=needs_you)
+
             self._send_cached_view_json(
                 snapshot, route,
                 {"path": shell_current_path,
                  "fp": dashboard_state.fingerprint()},
-                lambda: dashboard.build_shell_view_model(
-                    snapshot.get("sources", {}),
-                    current_path=shell_current_path,
-                    needs_you_count=needs_you))
+                shell_view)
             return
         if route == "view:applications":
             try:

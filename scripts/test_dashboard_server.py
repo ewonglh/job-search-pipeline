@@ -465,6 +465,23 @@ def test_view_etag_and_memo_cache_follow_snapshot_identity_and_normalized_query(
         finally:
             stop_server(server, thread)
 
+    with mock.patch.object(projection, "read_snapshot", return_value=first_snapshot), \
+            mock.patch.object(server_module, "_view_cache_bucket", return_value=1):
+        server, thread = start_server()
+        try:
+            base = "http://{}:{}".format(
+                server_module.HOST, server.server_address[1])
+            with mock.patch.object(
+                    server_module.dashboard_v1, "needs_you_count",
+                    wraps=server_module.dashboard_v1.needs_you_count) as count_needs_you:
+                for _ in range(2):
+                    status, _headers, _body = request(
+                        base + "/jobs/api/view/shell.json")
+                    assert status == 200
+                assert count_needs_you.call_count == 1
+        finally:
+            stop_server(server, thread)
+
 
 def test_missing_react_bundle_returns_503_and_switch_restores_classic_routes():
     snapshot = synthetic_snapshot()

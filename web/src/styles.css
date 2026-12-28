@@ -3322,6 +3322,11 @@ details[open] > summary .disclosure-chevron {
   font-weight: 550;
 }
 
+.navigation-track a.navigation-advanced[aria-current='page'] {
+  color: var(--ink);
+  font-weight: 700;
+}
+
 @media (max-width: 760px) {
   .home-stats {
     grid-template-columns: minmax(0, 1fr);

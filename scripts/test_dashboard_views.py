@@ -813,6 +813,9 @@ def test_react_reporting_models_keep_populations_unknowns_pairs_and_health_ancho
         row["count"] for group in analytics["status"]["groups"]
         for row in group["rows"])
     assert "zero-based scale" in analytics["status"]["info"]
+    assert "Applications lists tracked applications only" in (
+        analytics["status"]["info"])
+    assert analytics["why_counts_differ"]["text"].startswith("Source data:")
     assert analytics["why_counts_differ"]["label"] == "Why counts differ"
 
     quality = snapshot["facts"]["review_quality"]

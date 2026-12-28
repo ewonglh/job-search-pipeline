@@ -3099,7 +3099,7 @@ def _analytics_population_note(counts):
     def count(value):
         return str(value) if type(value) is int and value >= 0 else "unavailable"
 
-    note = ("Applications table: {} rows ({} tracker records and {} unmatched queue attempts). "
+    note = ("Source data: {} rows ({} tracker records and {} unmatched queue attempts). "
             "Current-status groups: {} unique tracked application records across all dates.".format(
                 count(counts.get("application_rows")), count(counts.get("tracker_records")),
                 count(counts.get("unmatched_queue_attempts")),
@@ -3701,7 +3701,8 @@ def build_analytics_view_model(snapshot, state):
     else:
         activity_count_label = str(activity_count)
     status_info = (
-        "Applications contains {} rows, including {} unmatched queue attempts. "
+        "Applications lists tracked applications only; the source snapshot contains "
+        "{} rows, including {} unmatched queue attempts. "
         "All-date status groups count {} unique tracked records and share a zero-based scale to {}. "
         "Positive bars have a 6 px minimum visible fill. "
         "The tracker is {}; selected activity includes {} tracked applications with dated evidence."
