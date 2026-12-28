@@ -262,6 +262,191 @@ def _iso_timestamp(value):
     return parsed.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+_LIVE_QUEUE_TEXT_FIELDS = {
+    "company": 120, "role": 120, "source": 120, "status": 48,
+    "attempt_state": 48, "blocker_code": 80, "attempt_id": 120,
+}
+_LIVE_QUEUE_TIME_FIELDS = (
+    "submitted_at", "claimed_at", "enqueued_at", "failed_at", "blocked_at",
+    "updated_at", "outcome_unknown_at", "skipped_at", "retried_at",
+    "retry_after", "approved_at", "browser_released_at", "tracker_synced_at",
+    "snapshot_prepared_at", "snapshot_finalized_at",
+)
+_LIVE_QUEUE_IDENTITY_FIELDS = (
+    "company", "role", "source", "link", "pr", "pr_number")
+
+
+def _live_queue_attempt(raw):
+    """Allowlist and sanitize one live queue row for read-model overlay."""
+    row = {}
+    for key, limit in _LIVE_QUEUE_TEXT_FIELDS.items():
+        value = raw.get(key)
+        if not isinstance(value, str):
+            continue
+        cleaned = "".join(
+            ch if ord(ch) >= 32 and ord(ch) != 127 else " " for ch in value)
+        cleaned = " ".join(cleaned.split())[:limit]
+        if cleaned:
+            row[key] = cleaned
+    if "status" not in row:
+        row["status"] = "queued"
+    for key in ("link", "pr"):
+        safe = _safe_url(raw.get(key))
+        if safe and len(safe) <= 1000:
+            row[key] = safe
+    pr_number = _pr_number(raw)
+    if pr_number is not None:
+        row["pr_number"] = pr_number
+    for key in _LIVE_QUEUE_TIME_FIELDS:
+        stamp = _iso_timestamp(raw.get(key))
+        if stamp:
+            row[key] = stamp
+    return row
+
+
+def _overlay_attempt(old, live):
+    updated = dict(live)
+    for key in _LIVE_QUEUE_IDENTITY_FIELDS:
+        if key not in updated and key in old:
+            updated[key] = old[key]
+    for key in ("application_id", "snapshot_manifest_status"):
+        if key in old and key not in updated:
+            updated[key] = old[key]
+    return updated
+
+
+def _overlay_app_row(row, live):
+    updated = dict(row)
+    for key in (
+            "company", "role", "link", "pr", "pr_number", "source",
+            "status", "submitted_at"):
+        if key in live:
+            updated[key] = live[key]
+    return updated
+
+
+def apply_live_queue(snapshot, path=None):
+    """Overlay live queue.yaml statuses onto a committed read snapshot.
+
+    Read-only and fail-open: a missing, unreadable or malformed queue file
+    leaves the snapshot untouched. Queue rows are matched by PR identity.
+    """
+    if not isinstance(snapshot, dict):
+        return snapshot
+    try:
+        queue_state = state_reader.load_queue_state(path)
+    except Exception:
+        return snapshot
+    if not isinstance(queue_state, dict) or queue_state.get("status") != "ok":
+        return snapshot
+    raw_rows = queue_state.get("items")
+    if not isinstance(raw_rows, list) or not raw_rows:
+        return snapshot
+    by_pr = {}
+    by_attempt = {}
+    for raw in raw_rows:
+        if not isinstance(raw, dict):
+            continue
+        live = _live_queue_attempt(raw)
+        pr_number = _pr_number(raw)
+        if pr_number is not None:
+            if pr_number in by_pr:
+                by_pr[pr_number] = None
+            else:
+                by_pr[pr_number] = live
+        attempt_id = live.get("attempt_id")
+        if attempt_id:
+            if attempt_id in by_attempt:
+                by_attempt[attempt_id] = None
+            else:
+                by_attempt[attempt_id] = live
+
+    def live_for(row):
+        pr_number = _pr_number(row)
+        if pr_number is not None:
+            match = by_pr.get(pr_number)
+            if isinstance(match, dict):
+                return match
+        attempt_id = row.get("attempt_id")
+        if isinstance(attempt_id, str):
+            match = by_attempt.get(attempt_id)
+            if isinstance(match, dict):
+                return match
+        return None
+
+    facts = snapshot.get("facts")
+    if not isinstance(facts, dict):
+        return snapshot
+    changed = False
+    new_apps = []
+    raw_apps = facts.get("applications")
+    for app in raw_apps if isinstance(raw_apps, list) else ():
+        if not isinstance(app, dict):
+            new_apps.append(app)
+            continue
+        app_changed = False
+        old_qrows = app.get("queue_rows")
+        new_qrows = old_qrows
+        if isinstance(old_qrows, list):
+            overlaid = []
+            for qrow in old_qrows:
+                if isinstance(qrow, dict):
+                    live = live_for(qrow)
+                    if live is not None:
+                        overlaid.append(_overlay_attempt(qrow, live))
+                        app_changed = True
+                        continue
+                overlaid.append(qrow)
+            if app_changed:
+                new_qrows = overlaid
+        new_row = None
+        if not app.get("tracker_rows"):
+            row = app.get("row")
+            if isinstance(row, dict):
+                live = live_for(row)
+                if live is not None:
+                    new_row = _overlay_app_row(row, live)
+                    app_changed = True
+        if app_changed:
+            app_copy = dict(app)
+            if new_qrows is not old_qrows:
+                app_copy["queue_rows"] = new_qrows
+            if new_row is not None:
+                app_copy["row"] = new_row
+            new_apps.append(app_copy)
+            changed = True
+        else:
+            new_apps.append(app)
+
+    raw_attempts = facts.get("attempts")
+    new_attempts = raw_attempts
+    if isinstance(raw_attempts, list):
+        overlaid = []
+        attempts_changed = False
+        for attempt in raw_attempts:
+            if isinstance(attempt, dict):
+                live = live_for(attempt)
+                if live is not None:
+                    overlaid.append(_overlay_attempt(attempt, live))
+                    attempts_changed = True
+                    continue
+            overlaid.append(attempt)
+        if attempts_changed:
+            new_attempts = overlaid
+            changed = True
+
+    if not changed:
+        return snapshot
+    result = dict(snapshot)
+    facts_copy = dict(facts)
+    if isinstance(raw_apps, list):
+        facts_copy["applications"] = new_apps
+    if new_attempts is not raw_attempts:
+        facts_copy["attempts"] = new_attempts
+    result["facts"] = facts_copy
+    return result
+
+
 def _as_utc(value):
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=timezone.utc)

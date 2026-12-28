@@ -610,6 +610,49 @@ class BuilderTests(unittest.TestCase):
             v1.build_application_detail_view(
                 ambiguous, ambiguous_key, now=NOW), "ambiguous")
 
+    def test_detail_view_reports_pr_number_and_merge_ready(self):
+        snapshot = synthetic_snapshot()
+        for app in snapshot["facts"]["applications"]:
+            if app["application_id"] == "app-alpha":
+                app["row"].update(
+                    pr_number=11,
+                    pr="https://github.com/example-user/resume/pull/11")
+            elif app["application_id"] == "app-beta":
+                app["row"].update(
+                    pr="https://github.com/example-user/resume/pull/12")
+        alpha = v1.build_application_detail_view(
+            snapshot, explorer.opaque_key("app-alpha"), now=NOW)
+        self.assertEqual(alpha["pr_number"], 11)
+        self.assertTrue(alpha["merge_ready"])
+        beta = v1.build_application_detail_view(
+            snapshot, explorer.opaque_key("app-beta"), now=NOW)
+        self.assertEqual(beta["pr_number"], 12)
+        self.assertFalse(beta["merge_ready"])
+        unknown = v1.build_application_detail_view(
+            snapshot, explorer.opaque_key("app-unknown"), now=NOW)
+        self.assertIsNone(unknown["pr_number"])
+        self.assertFalse(unknown["merge_ready"])
+
+    def test_live_queue_overlay_fails_open_without_valid_queue(self):
+        snapshot = synthetic_snapshot()
+        missing = os.path.join(self.paths["data_dir"], "missing-queue.yaml")
+        self.assertIs(v1.apply_live_queue(snapshot, path=missing), snapshot)
+        queue_path = os.path.join(self.paths["data_dir"], "queue.yaml")
+        with open(queue_path, "w", encoding="utf-8") as stream:
+            stream.write("- pr_number: 1\n  status: not-a-status\n")
+        self.assertIs(v1.apply_live_queue(snapshot, path=queue_path), snapshot)
+        with open(queue_path, "w", encoding="utf-8") as stream:
+            stream.write("- pr_number: 1\n  status: blocked\n")
+        snapshot["facts"]["attempts"].append(
+            {"application_id": "app-alpha", "pr_number": 1,
+             "status": "blocked", "attempt_state": "outcome_unknown"})
+        overlaid = v1.apply_live_queue(snapshot, path=queue_path)
+        self.assertIsNot(overlaid, snapshot)
+        attempt = overlaid["facts"]["attempts"][-1]
+        self.assertEqual(attempt["status"], "blocked")
+        self.assertNotIn("attempt_state", attempt)
+        self.assertEqual(attempt["application_id"], "app-alpha")
+
     def test_resume_packet_listing_is_bounded_and_skips_symlinks(self):
         data_dir = self.paths["data_dir"]
         packet = os.path.join(data_dir, "packets", "12-2026-11-20")

@@ -827,6 +827,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(503, {"status": "unavailable",
                                       "code": "snapshot_unavailable"})
             return
+        if route.startswith("v1:") or route == "view:shell":
+            snapshot = dashboard_v1.apply_live_queue(snapshot)
 
         if route == "view:today":
             try:

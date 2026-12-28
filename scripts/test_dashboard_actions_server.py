@@ -18,7 +18,6 @@ if str(ROOT) not in sys.path:
 
 import dashboard_server as server_module
 import projection
-from test_dashboard_views import synthetic_snapshot
 from jobpipe import config as jobpipe_config
 
 LINK = "https://jobs.example.com/"
@@ -119,11 +118,17 @@ class ActionServerCase(unittest.TestCase):
             cwd=str(self.root), capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(self.shadow_db.is_file())
-        snapshot = synthetic_snapshot()
-        proj_patch = mock.patch.object(
-            projection, "read_snapshot", return_value=snapshot)
-        proj_patch.start()
-        self.addCleanup(proj_patch.stop)
+        self.projection_db = self.root / "projection.sqlite3"
+        published = projection.collect_projection(
+            db_path=str(self.projection_db), repo=str(self.repo),
+            tracker=str(self.repo / "applications.yaml"), queue=str(self.queue),
+            ledger=str(self.data / "recruitment_events.json"),
+            ingestion=str(self.data / "email_ingest_state.json"),
+            snapshot_root=str(self.data / "submission-snapshots"),
+            review_state=str(self.data / "review_state.json"),
+            preflight_state=str(self.data / "preflight_records.json"),
+            intake_dir=str(self.data / "intake"))
+        self.assertTrue(published["published"])
 
     def row(self, pr, status, **extra):
         row = {
@@ -152,6 +157,7 @@ class ActionServerCase(unittest.TestCase):
     def start_server(self, actions_enabled=False):
         server = server_module.DashboardHTTPServer(
             (server_module.HOST, 0), server_module.DashboardHandler,
+            db_path=str(self.projection_db),
             actions_enabled=actions_enabled, config_path=str(self.config))
         thread = threading.Thread(
             target=server.serve_forever, kwargs={"poll_interval": 0.02})
@@ -613,58 +619,101 @@ class ActionServerCase(unittest.TestCase):
             1: "skipped", 2: "queued", 4: "queued", 8: "submitted"})
 
     def test_drop_and_retry_refresh_views_after_mutation(self):
-        def snapshot_with_queue(*_args, **_kwargs):
-            snapshot = synthetic_snapshot()
-            rows = self.queue_rows()
-            snapshot["facts"]["attempts"] = [
-                {
-                    "application_id": None,
-                    "attempt_id": row.get("attempt_id"),
-                    "status": row["status"],
-                    "company": row["company"],
-                    "role": row["role"],
-                    "link": row["link"],
-                    "pr": row["pr"],
-                    "blocker_code": "manual_review",
-                }
-                for pr in (1, 2)
-                for row in (rows[pr],)
-            ]
-            return snapshot
+        server = self.start_server(actions_enabled=True)
+        token, cookie = self.csrf()
+        status, _headers, first_body = self.raw_request(
+            "GET", "/jobs/api/v1/needs-you")
+        self.assertEqual(status, 200, first_body)
+        first = json.loads(first_body)
+        self.assertEqual(first["total"], 5)
+        by_company = {item["company"]: item for item in first["items"]}
+        self.assertTrue(
+            {"Example 1", "Example 2", "Example 4", "Example 8"}.issubset(by_company))
+        key1 = by_company["Example 1"]["application_key"]
+        key2 = by_company["Example 2"]["application_key"]
+        key4 = by_company["Example 4"]["application_key"]
 
-        with mock.patch.object(
-                projection, "read_snapshot", side_effect=snapshot_with_queue):
-            server = self.start_server(actions_enabled=True)
-            token, cookie = self.csrf()
-            status, _headers, first_body = self.raw_request(
-                "GET", "/jobs/api/v1/needs-you")
-            self.assertEqual(status, 200, first_body)
-            self.assertEqual(json.loads(first_body)["total"], 2)
-            self.assertTrue(server.view_cache)
+        status, _headers, body = self.raw_request(
+            "GET", "/jobs/api/v1/applications/%s" % key1)
+        self.assertEqual(status, 200, body)
+        detail1 = json.loads(body)
+        self.assertEqual(detail1["pr_number"], 1)
+        self.assertEqual(detail1["advanced"]["queue_rows"][0]["status"], "blocked")
+        self.assertTrue(server.view_cache)
 
-            status, _headers, drop_body = self.post(
-                "/jobs/api/v1/applications/1/drop",
-                {"note": "no longer interested"}, key="refresh-drop-1",
-                token=token, cookie=cookie)
-            self.assertEqual(status, 200, drop_body)
-            self.assertEqual(server.view_cache, {})
-            status, _headers, second_body = self.raw_request(
-                "GET", "/jobs/api/v1/needs-you")
-            self.assertEqual(status, 200, second_body)
-            second = json.loads(second_body)
-            self.assertEqual(second["total"], 1)
-            self.assertEqual(second["items"][0]["company"], "Example 2")
+        status, _headers, drop_body = self.post(
+            "/jobs/api/v1/applications/1/drop",
+            {"note": "no longer interested"}, key="refresh-drop-1",
+            token=token, cookie=cookie)
+        self.assertEqual(status, 200, drop_body)
+        self.assertEqual(self.queue_rows()[1]["status"], "skipped")
+        self.assertEqual(server.view_cache, {})
 
-            status, _headers, retry_body = self.post(
-                "/jobs/api/v1/applications/2/retry",
-                {"note": "fixed the form"}, key="refresh-retry-2",
-                token=token, cookie=cookie)
-            self.assertEqual(status, 200, retry_body)
-            self.assertEqual(server.view_cache, {})
-            status, _headers, third_body = self.raw_request(
-                "GET", "/jobs/api/v1/needs-you")
-            self.assertEqual(status, 200, third_body)
-            self.assertEqual(json.loads(third_body)["total"], 0)
+        status, _headers, second_body = self.raw_request(
+            "GET", "/jobs/api/v1/needs-you")
+        self.assertEqual(status, 200, second_body)
+        second = json.loads(second_body)
+        self.assertEqual(second["total"], 4)
+        self.assertNotIn(
+            "Example 1", {item["company"] for item in second["items"]})
+        status, _headers, body = self.raw_request(
+            "GET", "/jobs/api/v1/applications/%s" % key1)
+        self.assertEqual(status, 200, body)
+        detail1 = json.loads(body)
+        self.assertEqual(detail1["advanced"]["queue_rows"][0]["status"], "skipped")
+        self.assertEqual(detail1["advanced"]["queue_rows"][0]["attempt_state"], "skipped")
+
+        status, _headers, retry_body = self.post(
+            "/jobs/api/v1/applications/2/retry",
+            {"note": "fixed the form"}, key="refresh-retry-2",
+            token=token, cookie=cookie)
+        self.assertEqual(status, 200, retry_body)
+        self.assertEqual(self.queue_rows()[2]["status"], "queued")
+        self.assertEqual(server.view_cache, {})
+        status, _headers, third_body = self.raw_request(
+            "GET", "/jobs/api/v1/needs-you")
+        self.assertEqual(status, 200, third_body)
+        third = json.loads(third_body)
+        self.assertEqual(third["total"], 3)
+        self.assertNotIn(
+            "Example 2", {item["company"] for item in third["items"]})
+        status, _headers, body = self.raw_request(
+            "GET", "/jobs/api/v1/applications/%s" % key2)
+        self.assertEqual(status, 200, body)
+        detail2 = json.loads(body)
+        self.assertEqual(detail2["advanced"]["queue_rows"][0]["status"], "queued")
+
+        status, _headers, reconcile_body = self.post(
+            "/jobs/api/v1/applications/4/reconcile",
+            {"outcome": "not_sent",
+             "note": "not submitted; employer portal shows a draft"},
+            key="refresh-reconcile-4", token=token, cookie=cookie)
+        self.assertEqual(status, 200, reconcile_body)
+        self.assertEqual(self.queue_rows()[4]["status"], "queued")
+        status, _headers, fourth_body = self.raw_request(
+            "GET", "/jobs/api/v1/needs-you")
+        self.assertEqual(status, 200, fourth_body)
+        fourth = json.loads(fourth_body)
+        self.assertEqual(fourth["total"], 2)
+        self.assertNotIn(
+            "Example 4", {item["company"] for item in fourth["items"]})
+        status, _headers, body = self.raw_request(
+            "GET", "/jobs/api/v1/applications/%s" % key4)
+        self.assertEqual(status, 200, body)
+        detail4 = json.loads(body)
+        self.assertEqual(detail4["advanced"]["queue_rows"][0]["status"], "queued")
+        self.assertNotEqual(
+            detail4["advanced"]["queue_rows"][0]["attempt_state"], "outcome_unknown")
+
+        # The committed snapshot itself stays static; only the read overlay moves.
+        committed = projection.read_snapshot(str(self.projection_db))
+        statuses = {
+            attempt.get("pr_number"): attempt.get("status")
+            for attempt in committed["facts"]["attempts"]
+        }
+        self.assertEqual(statuses[1], "blocked")
+        self.assertEqual(statuses[2], "failed")
+        self.assertEqual(statuses[4], "outcome_unknown")
 
     def test_hold_unhold_end_to_end_and_policy_sync(self):
         self.start_server(actions_enabled=True)
@@ -811,7 +860,7 @@ class ActionServerCase(unittest.TestCase):
         self.assertEqual(status, 200, data)
 
         status, _headers, data = self.raw_request(
-            "GET", "/jobs/api/v1/activity?limit=5")
+            "GET", "/jobs/api/v1/activity?limit=25")
         self.assertEqual(status, 200)
         activity = json.loads(data)
         self.assertTrue(activity["actions"])
