@@ -886,4 +886,52 @@ finally:
         func(path)
     shutil.rmtree(_wtmp, onerror=_remove_readonly)
 
+# queue.py retry: blocked/failed/retry_later requeue; guarded states refuse.
+with tempfile.TemporaryDirectory() as _rtmp:
+    _rqueue = os.path.join(_rtmp, "queue.yaml")
+    _base = {"company": "Retry Co", "role": "Intern", "source": "board",
+             "link": "https://fixture.invalid/jobs/1",
+             "pr": "https://github.com/demo-user/resume/pull/1", "pr_number": 1,
+             "enqueued_at": "2027-01-01T00:00:00Z"}
+    for _status, _extra in (
+            ("blocked", {"blocked_notes": "captcha", "attempt_id": "a1",
+                         "attempt_state": "blocked"}),
+            ("failed", {"failure_evidence": "boom", "attempt_id": "a2",
+                        "attempt_state": "failed"}),
+            ("retry_later", {"retry_after": "2027-02-01T00:00:00Z",
+                             "retry_later_count": "2"})):
+        q.write_queue(_rqueue, [dict(_base, status=_status, **_extra)])
+        _out = io.StringIO()
+        with contextlib.redirect_stdout(_out), contextlib.redirect_stderr(io.StringIO()):
+            _rc = q.main(["retry", "--queue", _rqueue, "--pr", "1",
+                          "--note", "owner retry", "--json"])
+        assert _rc == 0, (_status, _rc)
+        _item = q.load_queue(_rqueue)[0]
+        assert _item["status"] == "queued" and _item["retried_from"] == _status, _item
+        assert _item["retry_note"] == "owner retry", _item
+        assert not ({"attempt_id", "attempt_state", "retry_after", "retry_later_count",
+                     "blocked_notes", "failure_evidence"} & set(_item)), _item
+        assert json.loads(_out.getvalue())["status"] == "queued"
+    for _status, _extra in (
+            ("outcome_unknown", {"attempt_id": "a3", "attempt_state": "outcome_unknown"}),
+            ("in_progress", {"attempt_id": "a4", "claim_owner": "runner",
+                             "claimed_at": q.now_utc()}),
+            ("submitted", {"attempt_id": "a5", "submitted_at": "2027-01-04"}),
+            ("queued", {}), ("skipped", {})):
+        q.write_queue(_rqueue, [dict(_base, status=_status, **_extra)])
+        with open(_rqueue, encoding="utf-8") as _fh:
+            _before = _fh.read()
+        _err = io.StringIO()
+        with contextlib.redirect_stderr(_err), contextlib.redirect_stdout(io.StringIO()):
+            _rc = q.main(["retry", "--queue", _rqueue, "--pr", "1"])
+        assert _rc == 2 and "retry failed" in _err.getvalue(), (_status, _err.getvalue())
+        with open(_rqueue, encoding="utf-8") as _fh:
+            assert _fh.read() == _before, _status
+    q.write_queue(_rqueue, [dict(_base, status="blocked", outcome_unknown_at="2027-01-01T00:00:00Z")])
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        assert q.main(["retry", "--queue", _rqueue, "--pr", "1"]) == 2
+    q.write_queue(_rqueue, [dict(_base, status="failed")])
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        assert q.main(["retry", "--queue", _rqueue, "--pr", "99"]) == 2
+
 print("test_queue: all assertions passed")
