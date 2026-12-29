@@ -29,6 +29,7 @@ import re
 import ssl
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
@@ -40,7 +41,7 @@ from application_identity import (
     enrich_posting, identity_evidence, normalize_posting_url, requisition_key, same_posting,
 )
 from config import (default_repo_dir, float_setting, github_repo_setting,
-                    int_setting, path_setting, value_setting)
+                    path_setting, value_setting)
 
 SGT_OFFSET_DAYS = 0  # dates are plain local dates; kept explicit for clarity
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -55,18 +56,24 @@ USER_AGENT = "job-search-discover/1.0 (+%s)" % CONTACT_URL
 # Built-in sources this run may use: "internsg", and "ats" for --boards. "none"
 # leaves only the career pages in companies.yaml.
 BOARDS = {name.strip() for name in value_setting("JOBSEARCH_BOARDS", "internsg,ats").split(",")}
-MAX_PAGES = int_setting("JOBSEARCH_PAGES", 2)
 PAGE_SLEEP = float_setting("JOBSEARCH_PAGE_SLEEP", 1.0)
 
-# InternSG sources: the home page plus the software/tech filtered listings.
+# InternSG sources: the home page, filtered listings and keyword searches.
 # f_p=107 -> profession "IT / Information Technology"
 # f_i=61  -> industry  "Computer and IT"
 # f_i=420 -> industry  "Artificial Intelligence / Smart Automation"
+#
+# The site ignores the `page` parameter on filtered listings (measured
+# 2026-12-29: page=1/2/3/5 all return the same 20 links), so coverage comes
+# from distinct filter and `filter_s` search URLs instead of page=2 fetches.
 INTERNSG_SOURCES = [
     ("InternSG", "https://www.internsg.com/"),
     ("InternSG", "https://www.internsg.com/jobs/?f_p=107"),
     ("InternSG", "https://www.internsg.com/jobs/?f_i=61"),
     ("InternSG", "https://www.internsg.com/jobs/?f_i=420"),
+    ("InternSG", "https://www.internsg.com/jobs/?filter_s=software"),
+    ("InternSG", "https://www.internsg.com/jobs/?filter_s=developer"),
+    ("InternSG", "https://www.internsg.com/jobs/?filter_s=data+engineer"),
 ]
 
 # ---------------------------------------------------------------- filters
@@ -396,16 +403,6 @@ def fetch(url, timeout=30):
         return r.read().decode("utf-8", "replace")
 
 
-def _page_urls(src):
-    urls = [src]
-    if "/jobs" in src:
-        base = src.split("#")[0]
-        for n in range(2, MAX_PAGES + 1):
-            sep = "&" if "?" in base else "?"
-            urls.append(f"{base}{sep}page={n}")
-    return urls
-
-
 def _coverage_row(kind, key):
     return {"kind": kind, "source_id": intake_reporting.source_id(kind, key),
             "fetch": "unknown", "parse": "not_attempted", "processed": 0, "accepted": 0}
@@ -458,16 +455,14 @@ def _collect_page(url, parser, kind, coverage, log):
 
 def collect_internsg(today, log=lambda *a: None, coverage=None):
     raw, errors = [], []
-    for name, src in INTERNSG_SOURCES:
-        for page, url in enumerate(_page_urls(src), 1):
-            if page > 1:
-                import time
-                time.sleep(PAGE_SLEEP)
-            rows, errs = _collect_page(url, parse_internsg, "internsg", coverage, log)
-            errors += errs
-            for p in rows:
-                p["source"] = name
-                raw.append(p)
+    for index, (name, url) in enumerate(INTERNSG_SOURCES):
+        if index:
+            time.sleep(PAGE_SLEEP)
+        rows, errs = _collect_page(url, parse_internsg, "internsg", coverage, log)
+        errors += errs
+        for p in rows:
+            p["source"] = name
+            raw.append(p)
     return raw, errors
 
 

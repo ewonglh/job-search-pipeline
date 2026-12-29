@@ -60,7 +60,6 @@ SETTINGS = (
     Setting("github.doctrine_repo", "slug", "JOBSEARCH_DOCTRINE_REPO", None),
     Setting("discover.boards", "boards", "JOBSEARCH_BOARDS", None),
     Setting("discover.location_regex", "regex", "JOBSEARCH_LOCATION_RE", None),
-    Setting("discover.pages", "count", "JOBSEARCH_PAGES", None),
     Setting("discover.page_sleep", "seconds", "JOBSEARCH_PAGE_SLEEP", None),
     Setting("tailor.fetch_sleep", "seconds", "JOBSEARCH_TAILOR_SLEEP", None),
     Setting("drain.browser_verifier", "text",

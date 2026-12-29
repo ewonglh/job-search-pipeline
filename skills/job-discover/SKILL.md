@@ -16,7 +16,10 @@ Dedup key is a normalised `company|role|url`. A posting whose normalised key is
 already in the store is skipped silently.
 
 This lane never drives a browser. The LinkedIn path feeds it through
-`--import-json`, either a file path or `-` for stdin.
+`--import-json`, either a file path or `-` for stdin. Run the import through the
+active release's `scripts/run.sh` (or `jobpipe discover -- --import-json ...`),
+never a mutable copy of the scripts kept elsewhere, so dedupe and intake
+reporting match the running release.
 
 ## Inputs
 

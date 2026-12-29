@@ -163,6 +163,39 @@ kept = d.filter_postings(norm, TODAY, days=30)
 roles = sorted(p["role"] for p in kept)
 assert roles == ["Backend Engineer Intern", "Software Engineer Intern"], roles
 
+# ---------------------------------------------------------------- InternSG sources
+# The site ignores `page` on filtered listings, so each source is fetched
+# once and coverage comes from filter and keyword-search URLs instead.
+srcs = [url for _, url in d.INTERNSG_SOURCES]
+assert len(srcs) == 7, srcs
+assert all("page=" not in url for url in srcs), srcs
+for term in ("software", "developer", "data+engineer"):
+    assert any("filter_s=" + term in url for url in srcs), (term, srcs)
+for filt in ("f_p=107", "f_i=61", "f_i=420"):
+    assert any(filt in url for url in srcs), (filt, srcs)
+
+# collect_internsg fetches every source once, paces between requests, and
+# keeps the same SWE role/location/date filter.
+fetched = []
+
+def fake_fetch(url):
+    fetched.append(url)
+    return LISTING_HTML
+
+coverage = []
+lines = []
+with mock.patch.object(d, "fetch", side_effect=fake_fetch), \
+        mock.patch.object(d.time, "sleep") as sleep:
+    got, errs = d.collect_internsg(TODAY, log=lines.append, coverage=coverage)
+assert errs == [], errs
+assert fetched == srcs, fetched
+assert sleep.call_count == len(srcs) - 1, sleep.call_count
+assert len(coverage) == len(srcs), coverage
+assert all(c["processed"] == 3 for c in coverage), coverage
+collected = [d.normalize(p, today=TODAY) for p in got]
+collected_kept = d.filter_postings(collected, TODAY, days=30)
+assert sorted({p["role"] for p in collected_kept}) == ["Software Engineer Intern"]
+
 # ---------------------------------------------------------------- companies.yaml
 CFG = """
 # comment
