@@ -525,13 +525,14 @@ _TERMINAL_REASON_PATTERNS = (
         r"availability[ _-]?conflict)\b", re.I)),
     ("bot_gate", re.compile(
         r"\b(?:hcaptcha|recaptcha|captcha)\b[^|]{0,100}?\b(?:challenge|"
-        r"blocks?|blocked|raised|required|prevented|stopped|wall)\b|"
+        r"blocks?|blocked|raised|required|prevented|stopped|wall|gate)\b|"
         r"\b(?:bot[ _-]?gate|bot check|site check (?:required|blocked)|"
         r"challenge page|verification page|verify you are human|anti-bot)\b",
         re.I)),
     ("auth_required", re.compile(
         r"\b(?:auth[ _-]?required|sign[- ]?in required|login required|"
-        r"log in required|(?:account|login|sign[- ]?in) wall|"
+        r"log in required|requires? (?:a |the )?(?:sign[- ]?in|log[- ]?in|login)|"
+        r"(?:account|login|sign[- ]?in) (?:wall|gate)|"
         r"account creation\b[^|]{0,100}?\b(?:failed|bounced|blocked|required)\b|"
         r"authentication (?:wall|required)|credentials? rejected)\b", re.I)),
 )
@@ -543,7 +544,7 @@ _OWNER_DECISION_RE = re.compile(
     r"needs? owner|manual apply)\b", re.I)
 _RECOVERABLE_CUE_RE = re.compile(
     r"\b(?:retry|try again|refresh|reload|timeout|timed out|network|"
-    r"failed to load|could not load|couldn't load|rate limit|widget|"
+    r"failed to load|could not load|couldn't load|rate limit|"
     r"temporary|transient|session token|upload failed)\b", re.I)
 _TEMP_GATE_DATE_RE = re.compile(
     r"\b(?:until|gate_until)\b[^\d]{0,12}(\d{4}-\d{2}-\d{2})", re.I)

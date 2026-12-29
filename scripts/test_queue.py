@@ -1075,7 +1075,12 @@ with tempfile.TemporaryDirectory() as _atmp:
             ("On hold per owner directive: non-summer window", "policy_hold"),
             ("permanent owner cap on this company", "policy_hold"),
             ("hCaptcha blocked the form before submit", "bot_gate"),
+            ("hCaptcha widget blocked the form before submit", "bot_gate"),
+            ("captcha gate on the employer form", "bot_gate"),
             ("Workday sign-in required before applying", "auth_required"),
+            ("Workday requires sign-in before applying", "auth_required"),
+            ("employer requires login", "auth_required"),
+            ("sign-in gate before applying", "auth_required"),
             ("Workday account/sign-in wall: stored credentials rejected",
              "auth_required")):
         q.write_queue(_aqueue, [dict(_abase, status="queued")])
