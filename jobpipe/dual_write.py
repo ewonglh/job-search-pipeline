@@ -237,8 +237,11 @@ def _save(conn, app, members, evidence, *, copy):
 
 def _transition(conn, app, values, evidence):
     # transition() accepts any evidence here, and ours is never empty.
-    if app["state"] == State.BLOCKED.value and app["reason"].startswith(states.OUTCOME_UNKNOWN) \
-            and evidence["source"] == "queue" and "reconciliation" not in evidence:
+    # Retiring an unknown outcome is terminal, not a resolution of what happened.
+    if (app["state"] == State.BLOCKED.value
+            and app["reason"].startswith(states.OUTCOME_UNKNOWN)
+            and evidence["source"] == "queue" and "reconciliation" not in evidence
+            and values["state"] != State.RETIRED.value):
         raise states.TransitionError("evidence is needed to resolve an unknown outcome")
     states.transition(conn, app["id"], values["state"], actor=ACTOR, reason=values["reason"],
                       evidence=evidence, retry_after=values.get("retry_after"),

@@ -34,6 +34,9 @@ This script is the mechanical half of that flow:
     skipped with an owner note, without requiring a live claim.
   * ``retry`` -- requeue a blocked, failed or retry_later item; outcome_unknown
     and live or submitted attempts are refused.
+  * ``retire`` -- terminally retire a queued, retry_later, failed, blocked or
+    unresolved item with an allowed reason code (and optional note); live
+    browser owners and terminal rows are refused.
   * ``finalize-snapshot`` -- repair provenance for an already submitted attempt;
     it never submits or reconstructs missing historical files.
   * ``browser-owner`` / ``finish-attempt`` -- retain browser ownership until an
@@ -102,6 +105,7 @@ Usage:
                    --confirmation-evidence TEXT [--route TEXT] [--queue FILE]
   queue.py drop --pr N --note TEXT [--queue FILE] [--json]
   queue.py retry --pr N [--note TEXT] [--queue FILE] [--json]
+  queue.py retire --pr N --reason CODE [--note TEXT] [--queue FILE] [--json]
   queue.py finalize-snapshot --pr N --attempt-id ID
   queue.py release-stale [--queue FILE]
   queue.py reconcile --pr N --attempt-id ID --result {retry,submitted}
@@ -148,7 +152,9 @@ VARIANT_RE = re.compile(r"^variants/(?:[^/]+/resume|[^/]+)\.tex$")
 TITLE_RE = re.compile(r"^app\((?P<slug>[^)]+)\)\s*:\s*(?P<rest>.*)$")
 
 STATUSES = ("queued", "in_progress", "submitted", "failed", "blocked",
-            "outcome_unknown", "skipped", "retry_later")
+            "outcome_unknown", "skipped", "retry_later", "retired")
+# Statuses after which no queue action will run again.
+TERMINAL_STATUSES = ("submitted", "skipped", "retired")
 # Statuses that still need work: the queue is drained "one item at a time" and
 # ``next`` always returns the oldest of these (never skips past an in-flight
 # item to a newer one).
@@ -157,6 +163,12 @@ APPLICATION_GUARD_STATUSES = ("queued", "in_progress", "submitted", "blocked",
                               "outcome_unknown", "retry_later")
 # Statuses an owner may drop to skipped without a live claim.
 DROP_STATUSES = ("queued", "retry_later", "blocked", "outcome_unknown")
+# Statuses an owner may retire without a live browser owner. ``in_progress``
+# and every terminal status are refused.
+RETIRE_STATUSES = ("queued", "retry_later", "failed", "blocked", "outcome_unknown")
+# Allowed reason codes for a retired row. Kept in sync with jobpipe.control.
+RETIRED_REASONS = ("posting_closed", "stale_age", "duplicate", "policy_hold",
+                   "ineligible", "owner_dropped", "bot_gate", "auth_required")
 
 # A claim older than this is abandoned, not live. The drain's own budget is
 # 3 hours (10800 s) and its worst observed run is 18 minutes, so 4 hours
@@ -227,6 +239,7 @@ TRANSITIONS = {
     "submitted": set(),
     "outcome_unknown": set(),
     "skipped": set(),
+    "retired": set(),
 }
 
 
@@ -274,7 +287,7 @@ QUEUE_HEADER = (
     "# Application queue -- merged app/* tailoring PRs awaiting submission.\n"
     "# Managed by queue.py (stdlib only); do not hand-edit.\n"
     "# One item per merged tailoring PR. Attempts are durable and never auto-retried.\n"
-    "# status: queued -> in_progress -> submitted | blocked | outcome_unknown | failed | skipped\n"
+    "# status: queued -> in_progress -> submitted | blocked | outcome_unknown | failed | skipped | retired\n"
     "# A queued item that claim refuses moves to retry_later (rechecked after 1 day,\n"
     "# then 3 days) and becomes blocked on its third refusal.\n"
     "# Merging the variant PR IS the per-CV approval: approved_at/approved_by\n"
@@ -1818,6 +1831,11 @@ def render_item_block(it):
         lines.append(f"submitted {it.get('submitted_at', '')}")
     if it.get("sent"):
         lines.append(f"sent     {it.get('sent', '')}")
+    if it.get("retired_reason"):
+        lines.append(f"retired  {it.get('retired_reason', '')}"
+                     + (f" at {it.get('retired_at', '')}" if it.get("retired_at") else ""))
+    if it.get("retired_note"):
+        lines.append(f"reason   {it.get('retired_note', '')}")
     if it.get("notes"):
         lines.append(f"notes    {it.get('notes', '')}")
     return "\n".join(lines)
@@ -3740,6 +3758,46 @@ def cmd_drop(args, log):
     return 0
 
 
+
+def cmd_retire(args, log):
+    """Terminally retire a non-terminal item under the queue lock."""
+    reason = norm_text(args.reason)
+    if reason not in RETIRED_REASONS:
+        log("queue: retire requires --reason one of: " + ", ".join(RETIRED_REASONS))
+        return 2
+    note = norm_text(getattr(args, "note", ""))
+    try:
+        with queue_lock(args.queue):
+            items = load_queue(args.queue)
+            idx = _unique_item_index(items, args.pr)
+            item = dict(items[idx])
+            current = str(item.get("status") or "queued")
+            if current not in RETIRE_STATUSES:
+                raise QueueStateError(
+                    "retire applies only to queued, retry_later, failed, blocked or "
+                    "outcome_unknown items; PR %s is %s" % (args.pr, current))
+            if _owner_for_item(item) is not None:
+                raise QueueStateError(
+                    "PR %s still has a browser owner; finish the attempt before retiring"
+                    % args.pr)
+            item["status"] = "retired"
+            item["retired_reason"] = reason
+            item["retired_at"] = now_utc()
+            if note:
+                item["retired_note"] = note
+            item.pop("next_action", None)
+            items[idx] = item
+            _write_queue_unlocked(args.queue, items)
+    except (OSError, QueueStateError, ValueError) as exc:
+        log("queue: retire failed: " + str(exc))
+        return 2
+    if args.json:
+        print(json.dumps(item, indent=2, ensure_ascii=False))
+    else:
+        print("retired: %s" % render_item_line(item))
+    return 0
+
+
 def cmd_retry(args, log):
     """Requeue a blocked, failed or retry_later item under the queue lock."""
     note = norm_text(args.note)
@@ -4696,6 +4754,14 @@ def build_parser():
     t.add_argument("--note", default="", help="owner note recorded with the retry")
     t.add_argument("--json", action="store_true")
 
+    rt = sub.add_parser("retire", help="terminally retire a non-terminal item")
+    add_common(rt)
+    rt.add_argument("--pr", type=int, required=True, help="PR number of the item")
+    rt.add_argument("--reason", required=True, choices=RETIRED_REASONS,
+                    help="why the item is retired")
+    rt.add_argument("--note", default="", help="optional note recorded with the retirement")
+    rt.add_argument("--json", action="store_true")
+
     prep = sub.add_parser("prepare-snapshot",
                           help="retain selected PDF and answers for the active attempt")
     add_common(prep)
@@ -4829,6 +4895,8 @@ def main(argv=None):
             return cmd_drop(args, log)
         if args.cmd == "retry":
             return cmd_retry(args, log)
+        if args.cmd == "retire":
+            return cmd_retire(args, log)
         if args.cmd == "prepare-snapshot":
             return cmd_prepare_snapshot(args, log)
         if args.cmd == "verify-snapshot":

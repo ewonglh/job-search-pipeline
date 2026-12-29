@@ -29,12 +29,13 @@ class State(str, enum.Enum):
     WITHDRAWN = "withdrawn"
     BLOCKED = "blocked"
     FAILED = "failed"
+    RETIRED = "retired"
 
 
 S = State
 PRE_QUEUE = frozenset((S.DISCOVERED, S.RANKED, S.SELECTED, S.TAILORING, S.IN_REVIEW, S.APPROVED))
 OUTCOMES = frozenset((S.INTERVIEW, S.REJECTED, S.OFFER, S.WITHDRAWN))
-_STOPS = {S.SKIPPED, S.BLOCKED, S.FAILED}
+_STOPS = {S.SKIPPED, S.BLOCKED, S.FAILED, S.RETIRED}
 
 TRANSITIONS = {
     S.DISCOVERED: {S.RANKED} | _STOPS,
@@ -53,8 +54,10 @@ TRANSITIONS = {
     S.SKIPPED: {S.RANKED},                               # owner reconsidered
     # Never straight to approved: a parked row goes back through review.
     S.BLOCKED: {S.RANKED, S.SELECTED, S.TAILORING, S.IN_REVIEW, S.QUEUED, S.SUBMITTED,
-                S.SKIPPED, S.FAILED},
-    S.FAILED: {S.RANKED, S.SELECTED, S.TAILORING, S.IN_REVIEW, S.QUEUED, S.SKIPPED, S.BLOCKED},
+                S.SKIPPED, S.FAILED, S.RETIRED},
+    S.FAILED: {S.RANKED, S.SELECTED, S.TAILORING, S.IN_REVIEW, S.QUEUED, S.SKIPPED, S.BLOCKED,
+               S.RETIRED},
+    S.RETIRED: set(),
 }
 
 HASHES = ("head_sha", "master_sha", "jd_sha", "profile_sha", "artifact_sha")

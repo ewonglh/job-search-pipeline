@@ -19,7 +19,7 @@ BAN_FROM = "2099-01-01"
 DEFAULT_TIMEZONE = "Asia/Singapore"
 QUEUE_STATUSES = (
     "queued", "in_progress", "submitted", "failed", "blocked",
-    "outcome_unknown", "skipped", "retry_later")
+    "outcome_unknown", "skipped", "retry_later", "retired")
 
 _KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*$")
 _INT_RE = re.compile(r"[+-]?(?:0|[1-9][0-9]*)$")

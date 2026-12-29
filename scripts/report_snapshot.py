@@ -30,6 +30,7 @@ _APP_FIELDS = ("company", "role", "link", "pr", "pr_number", "source",
 _QUEUE_FIELDS = ("company", "role", "link", "pr", "pr_number", "source",
                 "status", "submitted_at", "claimed_at", "enqueued_at", "approved_at",
                 "failed_at", "blocked_at", "updated_at", "outcome_unknown_at",
+                "retired_reason", "retired_at", "retired_note",
                 "browser_released_at", "browser_owner_released_at",
                 "tracker_sync_pending_at", "tracker_sync_started_at",
                 "tracker_sync_failed_at", "tracker_synced_at", "snapshot_prepared_at",
@@ -100,8 +101,11 @@ def _allow_fields(row, fields):
         value = row.get(key)
         if key in ("company", "role", "source", "status", "stage", "tracker_sync",
                    "snapshot_provenance", "attempt_state", "blocker_code", "attempt_id",
+                   "retired_reason", "retired_note",
                    "browser_ownership_status", "browser_ownership_legacy"):
-            value = _safe_text(value, 120 if key in ("role", "company") else 80)
+            value = _safe_text(
+                value, 120 if key in ("role", "company")
+                else 300 if key == "retired_note" else 80)
             if (value and key == "browser_ownership_status"
                     and value not in {"active", "released", "unknown", "none"}):
                 value = None
@@ -112,7 +116,7 @@ def _allow_fields(row, fields):
             value = _day(value)
         elif key in ("submitted_at", "claimed_at", "enqueued_at", "approved_at",
                      "failed_at", "blocked_at", "updated_at", "outcome_unknown_at",
-                     "browser_released_at", "browser_owner_released_at",
+                     "retired_at", "browser_released_at", "browser_owner_released_at",
                      "tracker_sync_pending_at", "tracker_sync_started_at",
                      "tracker_sync_failed_at", "tracker_synced_at",
                      "snapshot_prepared_at", "snapshot_finalized_at"):

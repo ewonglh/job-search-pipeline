@@ -55,7 +55,7 @@ AUTOMERGE_STATE = os.environ.get(
                  "automerge-state.json"))
 # Terminal queue rows are historical audit records: a skipped or failed row
 # may share an application identity with the row that was submitted instead.
-TERMINAL_QUEUE_STATUSES = frozenset({"failed", "skipped"})
+TERMINAL_QUEUE_STATUSES = frozenset({"failed", "skipped", "retired"})
 # Repo history uses merge commits ("Merge pull request #..."), and queue.py
 # reads mergeCommit.oid and mergedBy.login from both strategies equivalently.
 MERGE_STRATEGY = "--merge"

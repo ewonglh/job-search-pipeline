@@ -289,6 +289,7 @@ class CopyTests(unittest.TestCase):
         self.assertEqual(copy_module.funnel_stage("Interview"), "interview")
         self.assertEqual(copy_module.funnel_stage("Rejected"), "rejected")
         self.assertEqual(copy_module.funnel_stage("skipped"), "dropped")
+        self.assertEqual(copy_module.funnel_stage("retired"), "dropped")
         self.assertEqual(copy_module.funnel_stage("new_status"), "found")
         self.assertEqual(
             copy_module.funnel_stage("blocked", fallback="applied"), "applied")
@@ -314,6 +315,39 @@ class CopyTests(unittest.TestCase):
                 attempts=[{"attempt_state": "outcome_unknown"}]), "applied")
         self.assertEqual(
             copy_module.funnel_stage_for_application("failed"), "tailored")
+
+    def test_retired_copy_covers_every_reason_and_unknown_fallback(self):
+        expected = {
+            "posting_closed": "Closed by employer",
+            "stale_age": "Too old to apply",
+            "duplicate": "Duplicate posting",
+            "policy_hold": "Held by policy",
+            "ineligible": "Not eligible",
+            "owner_dropped": "You dropped this",
+            "bot_gate": "Stopped by a site check",
+            "auth_required": "Sign-in needed",
+        }
+        self.assertEqual(set(expected), set(copy_module.RETIRED_REASON_COPY))
+        for reason, headline in expected.items():
+            with self.subTest(reason=reason):
+                result = copy_module.describe_retired(reason, detail="owner note")
+                self.assertEqual(result["reason_code"], "retired_" + reason)
+                self.assertEqual(result["headline"], headline)
+                self.assertTrue(result["known"])
+                self.assertTrue(result["explanation"])
+                self.assertTrue(result["next_action"])
+        unknown = copy_module.describe_retired("mystery", detail="Stored note here.")
+        self.assertFalse(unknown["known"])
+        self.assertEqual(unknown["reason_code"], "mystery")
+        self.assertEqual(unknown["headline"], "Retired")
+        self.assertEqual(unknown["explanation"], "Stored note here.")
+        empty = copy_module.describe_retired(None, detail="")
+        self.assertFalse(empty["known"])
+        self.assertEqual(empty["reason_code"], "retired")
+        self.assertEqual(empty["headline"], "Retired")
+        self.assertIn("retired", empty["explanation"])
+        self.assertEqual(
+            copy_module.funnel_stage_for_application("retired"), "dropped")
 
 
 class FlatStateTests(unittest.TestCase):
@@ -632,6 +666,45 @@ class BuilderTests(unittest.TestCase):
             snapshot, explorer.opaque_key("app-unknown"), now=NOW)
         self.assertIsNone(unknown["pr_number"])
         self.assertFalse(unknown["merge_ready"])
+
+    def test_needs_you_excludes_terminal_rows_and_keeps_actionable_failed(self):
+        snapshot = synthetic_snapshot()
+        snapshot["facts"]["attempts"].extend([
+            {"application_id": "app-beta", "status": "retired",
+             "retired_reason": "posting_closed",
+             "retired_note": "employer closed it",
+             "retired_at": "2026-12-27T00:00:00Z",
+             "link": "https://example.invalid/jobs/beta"},
+            {"application_id": "app-beta", "status": "skipped",
+             "skip_note": "old skip", "link": "https://example.invalid/jobs/beta"},
+            {"application_id": "app-beta", "status": "submitted",
+             "link": "https://example.invalid/jobs/beta"},
+            {"application_id": "app-beta", "status": "withdrawn",
+             "link": "https://example.invalid/jobs/beta"},
+            {"application_id": "app-beta", "status": "rejected",
+             "link": "https://example.invalid/jobs/beta"},
+        ])
+        state = state_reader.load_state(today=date(2026, 12, 28))
+        items = v1._derive_needs_you(snapshot, state, now=NOW)
+        beta_key = explorer.opaque_key("app-beta")
+        self.assertNotIn(beta_key, {item["application_key"] for item in items})
+        self.assertNotIn("Closed by employer", [item["title"] for item in items])
+        failed_key = explorer.opaque_key("app-unknown")
+        failed = [item for item in items if item["application_key"] == failed_key]
+        self.assertEqual([item["kind"] for item in failed], ["blocked"])
+
+        view = v1.build_applications_view(
+            snapshot, v1.parse_applications_query("q=beta"), now=NOW)
+        self.assertEqual(view["rows"][0]["next_step"], "Closed by employer")
+        self.assertEqual(view["rows"][0]["retired_reason"]["headline"],
+                         "Closed by employer")
+        detail = v1.build_application_detail_view(snapshot, beta_key, now=NOW)
+        self.assertIn("Closed by employer",
+                      " ".join(entry["detail"] for entry in detail["timeline"]))
+        retired_rows = [row for row in detail["advanced"]["queue_rows"]
+                        if row["status"] == "retired"]
+        self.assertEqual([row["retired_reason"] for row in retired_rows],
+                         ["posting_closed"])
 
     def test_live_queue_overlay_fails_open_without_valid_queue(self):
         snapshot = synthetic_snapshot()
