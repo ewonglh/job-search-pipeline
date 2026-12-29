@@ -1073,8 +1073,11 @@ with tempfile.TemporaryDirectory() as _atmp:
             ("posting is on the owner's skip list", "owner_dropped"),
             ("owner directive: do not apply to Valsea", "owner_dropped"),
             ("On hold per owner directive: non-summer window", "policy_hold"),
+            ("permanent owner cap on this company", "policy_hold"),
             ("hCaptcha blocked the form before submit", "bot_gate"),
-            ("Workday sign-in required before applying", "auth_required")):
+            ("Workday sign-in required before applying", "auth_required"),
+            ("Workday account/sign-in wall: stored credentials rejected",
+             "auth_required")):
         q.write_queue(_aqueue, [dict(_abase, status="queued")])
         with contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
@@ -1090,7 +1093,13 @@ with tempfile.TemporaryDirectory() as _atmp:
                   "current eligibility requires owner review: credit_unknown",
                   "the job board did not respond",
                   "claim refused availability_conflict; manual apply or skip",
-                  "Owner approved; eligibility gate judged posting ineligible; owner decision"):
+                  "Owner approved; eligibility gate judged posting ineligible; owner decision",
+                  "the employer sign-in form failed to load due to a network timeout; retry later",
+                  "upload failed: rate limit reached while saving resume",
+                  "form session token too old; reload the page and retry",
+                  "the captcha widget failed to load; retry after page refresh",
+                  "policy hold until 2027-01-01",
+                  "a temporary owner application hold is active until 2030-01-01"):
         q.write_queue(_aqueue, [dict(_abase, status="queued")])
         with contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):

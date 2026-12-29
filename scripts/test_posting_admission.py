@@ -36,4 +36,16 @@ with mock.patch.object(admission, "int_setting",
     except ValueError as exc:
         assert "invalid age setting" in str(exc)
 
+GATED = {"company": "Example Co", "link": "https://example.invalid/jobs/1"}
+TODAY = date(2029, 1, 1)
+temporary = [{"company_aliases": ["Example Co"], "gate_until": "2030-01-01"}]
+assert admission.owner_control_exclusion(GATED, gates=temporary, today=TODAY) == (
+    "a temporary owner application hold is active until 2030-01-01")
+permanent = [{"company_aliases": ["Example Co"], "gate_until": "2099-01-01"}]
+assert admission.owner_control_exclusion(GATED, gates=permanent, today=TODAY) == (
+    "an owner application cap is active for this posting")
+assert admission.owner_control_exclusion(
+    GATED, gates=[{"company_aliases": ["Example Co"]}], today=TODAY) == (
+        "an owner application cap is active for this posting")
+
 print("test_posting_admission: explicit age, run date, and configuration passed")

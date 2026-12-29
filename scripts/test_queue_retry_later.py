@@ -220,6 +220,22 @@ for label, setup, expected in (
         assert row["status"] == "retired" and row["retired_reason"] == expected, (label, row)
 
 
+# A dated owner hold is temporary: the item stays retryable, not retired.
+with tempfile.TemporaryDirectory() as directory:
+    case = make_case(directory, prs=(12,))
+    with open(case["gates"], "w", encoding="utf-8") as fh:
+        fh.write('- company_aliases: [Fixture Co 12]\n'
+                 '  gate_until: "2098-12-31"\n  reason: "temporary hold"\n')
+    with mock.patch.object(tailor, "fetch_jd", return_value={"jd_text": JD_FIT}):
+        rc, payload, _ = run_claim(case, *DEFER)
+    assert rc == 0 and payload["claim"] is None, payload
+    deferred = payload["deferred"][0]
+    assert deferred["status"] == "retry_later", payload
+    assert "temporary owner application hold" in deferred["reason"], deferred
+    row = rows_by_pr(case)[12]
+    assert row["status"] == "retry_later" and "retired_reason" not in row, row
+
+
 # A duplicate tracker row is terminal too: a deferring claim retires it.
 with tempfile.TemporaryDirectory() as directory:
     case = make_case(directory, prs=(12,))

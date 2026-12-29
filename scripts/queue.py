@@ -170,6 +170,9 @@ RETIRE_STATUSES = ("queued", "retry_later", "failed", "blocked", "outcome_unknow
 # Allowed reason codes for a retired row. Kept in sync with jobpipe.control.
 RETIRED_REASONS = ("posting_closed", "stale_age", "duplicate", "policy_hold",
                    "ineligible", "owner_dropped", "bot_gate", "auth_required")
+# A gate date this far out means a permanent cap; kept in sync with
+# posting_admission and jobpipe.migrate.
+PERMANENT_GATE_FROM = "2099-01-01"
 
 # A claim older than this is abandoned, not live. The drain's own budget is
 # 3 hours (10800 s) and its worst observed run is 18 minutes, so 4 hours
@@ -492,17 +495,18 @@ def now_utc():
 # eligibility) return no reason code and stay actionable.
 _TERMINAL_REASON_PATTERNS = (
     ("stale_age", re.compile(
-        r"\b(?:older than \d+ days?|too old|expired posting|max(?:imum)?[- ]age|"
-        r"age (?:cap|limit)|freshness (?:cap|limit)|stale_age)\b", re.I)),
+        r"\b(?:older than \d+ days?|expired posting|max(?:imum)?[- ]age|"
+        r"age (?:cap|limit)|freshness (?:cap|limit)|stale_age|"
+        r"exceeds? (?:the )?(?:\d+[- ]day|age|freshness) (?:cap|limit))\b", re.I)),
     ("posting_closed", re.compile(
         r"\b(?:posting (?:is |was |has been )?(?:explicitly )?closed|"
         r"listing (?:is |was )?closed|explicitly closed|no longer accepting|"
         r"not (?:currently )?accepting applications|closed to applicants|"
         r"posting (?:is )?withdrawn|withdrawn posting|posting_closed)\b", re.I)),
     ("duplicate", re.compile(
-        r"\b(?:duplicate|already (?:applied|submitted|queued|recorded as submitted|"
-        r"active for this application)|same posting|another (?:queue|application) row)\b",
-        re.I)),
+        r"\b(?:duplicate (?:of|application|posting|queue|tracker|submission|entry|row)|"
+        r"already (?:applied|submitted|queued|recorded as submitted)|"
+        r"same posting|another (?:queue|application) row)\b", re.I)),
     ("owner_dropped", re.compile(
         r"\b(?:owner'?s skip list|owner[ _-]?skipped|owner[ _-]?dropped|"
         r"owner decided not to apply|do not apply)\b", re.I)),
@@ -512,34 +516,47 @@ _TERMINAL_REASON_PATTERNS = (
         r"application cap|"
         r"(?:banned|blocked) (?:company|employer)|"
         r"company (?:is |has been )?(?:on hold|banned|blocked)|"
-        r"held by .*?cap|blocked by .*?cap|permanent block|"
-        r"limit reached|slots? (?:spent|used|exhausted)|gate_until|owner said no)\b",
+        r"held by .*?cap|blocked by .*?cap|permanent (?:owner )?(?:hold|cap|block|ban)|"
+        r"slots? (?:spent|used|exhausted)|gate_until|owner said no)\b",
         re.I)),
     ("ineligible", re.compile(
         r"\b(?:ineligible|not eligible|eligibility (?:is )?ineligible|"
         r"claim requires eligible|eligibility (?:conflict|rejection)|"
         r"availability[ _-]?conflict)\b", re.I)),
     ("bot_gate", re.compile(
-        r"\b(?:captcha|hcaptcha|recaptcha|bot[ _-]?gate|bot check|site check|"
-        r"challenge page|verification page|verify you are human|anti-bot)\b", re.I)),
+        r"\b(?:hcaptcha|recaptcha|captcha)\b[^|]{0,100}?\b(?:challenge|"
+        r"blocks?|blocked|raised|required|prevented|stopped|wall)\b|"
+        r"\b(?:bot[ _-]?gate|bot check|site check (?:required|blocked)|"
+        r"challenge page|verification page|verify you are human|anti-bot)\b",
+        re.I)),
     ("auth_required", re.compile(
-        r"\b(?:auth[ _-]?required|sign[- ]?in|login required|log in required|"
-        r"account (?:wall|creation)|authentication (?:wall|required)|"
-        r"credentials? rejected)\b", re.I)),
+        r"\b(?:auth[ _-]?required|sign[- ]?in required|login required|"
+        r"log in required|(?:account|login|sign[- ]?in) wall|"
+        r"account creation\b[^|]{0,100}?\b(?:failed|bounced|blocked|required)\b|"
+        r"authentication (?:wall|required)|credentials? rejected)\b", re.I)),
 )
 
-# An owner decision still pending is not a terminal outcome, even when the
-# notes mention an ineligibility or a manual route.
+# Pending owner decisions and recoverable failure wording are not terminal,
+# even when the text mentions a cause that would otherwise be terminal.
 _OWNER_DECISION_RE = re.compile(
     r"\b(?:owner (?:decision|to confirm|to decide|review|confirm)|"
     r"needs? owner|manual apply)\b", re.I)
+_RECOVERABLE_CUE_RE = re.compile(
+    r"\b(?:retry|try again|refresh|reload|timeout|timed out|network|"
+    r"failed to load|could not load|couldn't load|rate limit|widget|"
+    r"temporary|transient|session token|upload failed)\b", re.I)
+_TEMP_GATE_DATE_RE = re.compile(
+    r"\b(?:until|gate_until)\b[^\d]{0,12}(\d{4}-\d{2}-\d{2})", re.I)
 
 
 def terminal_retired_reason(*texts):
     """Return the retired reason code for a clearly terminal outcome, or ''."""
     text = " | ".join(norm_text(part) for part in texts if norm_text(part))
-    if not text or _OWNER_DECISION_RE.search(text):
+    if not text or _OWNER_DECISION_RE.search(text) or _RECOVERABLE_CUE_RE.search(text):
         return ""
+    for match in _TEMP_GATE_DATE_RE.finditer(text):
+        if match.group(1) < PERMANENT_GATE_FROM:
+            return ""
     for code, pattern in _TERMINAL_REASON_PATTERNS:
         if pattern.search(text):
             return code
