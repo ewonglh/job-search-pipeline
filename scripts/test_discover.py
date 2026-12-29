@@ -495,6 +495,171 @@ assert "--boards" in d.build_parser().format_help(), (
     "--boards must be documented in the parser help")
 print("  ok: --boards present in parser help")
 
+# --- MyCareersFuture lane: mapping, overseas gate, identity, failure handling
+MCF_UUID = "41b4ff584f1a21be40501a6891c47743"
+MCF_LINK = ("https://www.mycareersfuture.gov.sg/job/information-technology/"
+            "software-engineer-intern-insphere-technology-" + MCF_UUID)
+mcf_job = {
+    "uuid": MCF_UUID,
+    "title": "Software Engineer Intern (Factory Automation)",
+    "postedCompany": {"name": "INSPHERE TECHNOLOGY PTE. LTD."},
+    "employmentTypes": [{"id": 14, "employmentType": "Internship/Attachment"}],
+    "address": {"isOverseas": False, "block": "111", "street": "NORTH BRIDGE ROAD"},
+    "metadata": {
+        "newPostingDate": "2026-10-05",
+        "createdAt": "2026-10-05T02:14:49.000Z",
+        "jobDetailsUrl": MCF_LINK,
+    },
+}
+row = d.parse_mcf_job(mcf_job)
+assert row["company"] == "INSPHERE TECHNOLOGY PTE. LTD.", row
+assert row["role"] == "Software Engineer Intern (Factory Automation)", row
+assert row["location"] == "Singapore", row
+assert row["posted"] == "2026-10-05", row
+assert row["link"] == MCF_LINK, row
+assert row["requisition_id"] == "mycareersfuture:" + MCF_UUID, row
+assert row["requisition_evidence"] == "MyCareersFuture job UUID", row
+assert d.is_intern_role(row["role"]), row
+norm = d.normalize(dict(row, source="MyCareersFuture"), today=TODAY)
+assert norm["posted"] == "2026-10-05", norm
+assert norm["requisition_id"] == "mycareersfuture:" + MCF_UUID, norm
+assert d.location_ok(norm["location"]), norm
+
+# an overseas posting must not pass the Singapore location gate as "Singapore"
+overseas = d.parse_mcf_job({**mcf_job, "address": {
+    "isOverseas": True, "overseasCountry": "Malaysia"}})
+assert overseas["location"] == "Malaysia", overseas
+assert not d.location_ok(overseas["location"]), overseas
+
+# collect_mcf: one failing term is one error line, the other terms still count
+_calls = []
+def _fake_mcf_fetch(url):
+    _calls.append(url)
+    if "search=devops" in url:
+        raise RuntimeError("PRIVATE-CANARY HTTP 503")
+    if "search=qa" in url:
+        return {"results": [], "total": 0}
+    return {"results": [mcf_job], "total": 1}
+_saved_fetch_json = d.fetch_json
+d.fetch_json = _fake_mcf_fetch
+lines, coverage = [], []
+try:
+    got, errs = d.collect_mcf(TODAY, log=lines.append, coverage=coverage)
+finally:
+    d.fetch_json = _saved_fetch_json
+assert len(_calls) == len(d.MCF_QUERIES), _calls
+assert errs == ["source_unavailable"], errs
+assert len(got) == len(d.MCF_QUERIES) - 2, got
+assert all(p["source"] == "MyCareersFuture" for p in got), got
+assert all(p["_coverage_id"].startswith("mcf:") for p in got), got
+assert len(coverage) == len(d.MCF_QUERIES), coverage
+assert sum(1 for s in coverage if s["parse"] == "ok") == len(d.MCF_QUERIES) - 2
+assert sum(1 for s in coverage if s["parse"] == "empty") == 1
+assert sum(1 for s in coverage if s["fetch"] == "failed") == 1
+assert any("source_unavailable" in line for line in lines), lines
+assert "PRIVATE-CANARY" not in " ".join(lines), lines
+assert intake_reporting.sanitize_summary({
+    "outcome": "partial_failure", "counts": {"processed": len(got)},
+    "reasons": {code: errs.count(code) for code in set(errs)},
+    "sources": coverage})["sources"], coverage
+print("  ok: mcf mapping, overseas gate, identity, per-term failure, intake")
+
+# malformed payloads are parse failures, and challenge bodies are classified
+for fake_fetch, expected_parse, expected_error in (
+        (lambda url: {"total": 5}, "failed", "parse_failed"),
+        (lambda url: ["not", "an", "object"], "failed", "parse_failed"),
+):
+    coverage, lines = [], []
+    _saved = d.fetch_json
+    d.fetch_json = fake_fetch
+    try:
+        got2, errs2 = d.collect_mcf(TODAY, log=lines.append, coverage=coverage)
+    finally:
+        d.fetch_json = _saved
+    assert got2 == [] and all(e == expected_error for e in errs2), (got2, errs2)
+    assert all(s["parse"] == expected_parse for s in coverage), coverage
+    assert any(expected_error in line for line in lines), lines
+
+def _challenge_fetch(url):
+    body = io.BytesIO(b"<title>Just a moment</title> challenge-platform")
+    raise d.urllib.error.HTTPError(d.MCF_API, 403, "Forbidden", {}, body)
+
+
+coverage, lines = [], []
+_saved = d.fetch_json
+d.fetch_json = _challenge_fetch
+try:
+    got3, errs3 = d.collect_mcf(TODAY, log=lines.append, coverage=coverage)
+finally:
+    d.fetch_json = _saved
+assert got3 == [] and errs3 == ["challenge_page"] * len(d.MCF_QUERIES), (got3, errs3)
+assert all(s["parse"] == "challenge" for s in coverage), coverage
+assert any("challenge_page" in line for line in lines), lines
+
+# mcf rows dedupe on posting link and on the UUID identity from the API
+stored_link_only = {key: value for key, value in norm.items()
+                    if key not in ("requisition_id", "requisition_evidence")}
+_merged, _new = d.merge_postings([stored_link_only], [norm], TODAY)
+assert _new == [] and len(_merged) == 1, (_merged, _new)
+
+stored_relinked = dict(norm, link="https://www.mycareersfuture.gov.sg/job/old-slug")
+_merged2, _new2 = d.merge_postings([stored_relinked], [norm], TODAY)
+assert _new2 == [] and len(_merged2) == 1, (_merged2, _new2)
+
+_co = d.coalesce([norm, dict(norm)])
+assert len(_co) == 1, _co
+print("  ok: mcf dedupe on link and UUID identity")
+
+# --- --mcf: end-to-end dry run, intake coverage, and import refusal -------
+with tempfile.TemporaryDirectory(prefix="discover-mcf-") as temp:
+    root = Path(temp)
+    companies = root / "companies.yaml"
+    companies.write_text("[]\n", encoding="utf-8")
+    fresh_job = {**mcf_job, "metadata": {
+        **mcf_job["metadata"], "newPostingDate": date.today().isoformat()}}
+    fake_results = {
+        "software": [fresh_job],
+    }
+
+    def _fake_fetch(url):
+        for term, results in fake_results.items():
+            if ("search=" + term.replace(" ", "+")) in url:
+                return {"results": results, "total": len(results)}
+        return {"results": [], "total": 0}
+
+    reports = []
+    _buf_out, _buf_err = io.StringIO(), io.StringIO()
+    _saved = d.fetch_json
+    d.fetch_json = _fake_fetch
+    try:
+        with mock.patch.object(d, "BOARDS", {"mcf"}), \
+                mock.patch.object(d, "_report_intake",
+                                  side_effect=lambda summary, *_args: reports.append(summary)), \
+                mock.patch.dict("os.environ", {"JOBSEARCH_INTAKE_DIR": str(root / "intake")}), \
+                mock.patch("sys.stdout", _buf_out), mock.patch("sys.stderr", _buf_err):
+            _rc = d.main(["--mcf", "--companies", str(companies),
+                          "--repo", str(root / "repo"), "--dry-run", "--json"])
+    finally:
+        d.fetch_json = _saved
+    assert _rc == 0, _buf_err.getvalue()
+    assert json.loads(_buf_out.getvalue())[0]["link"] == MCF_LINK, _buf_out.getvalue()
+    assert "PRIVATE-CANARY" not in _buf_err.getvalue()
+    assert reports[0]["counts"]["accepted"] == 1, reports[0]
+    assert reports[0]["counts"]["added"] == 1, reports[0]
+    mcf_sources = [s for s in reports[0]["sources"] if s["kind"] == "mcf"]
+    assert len(mcf_sources) == len(d.MCF_QUERIES), mcf_sources
+    assert sum(s["accepted"] for s in mcf_sources) == 1, mcf_sources
+    sanitized = intake_reporting.sanitize_summary(reports[0])
+    assert any(s["kind"] == "mcf" for s in sanitized["sources"]), sanitized
+
+_buf_out, _buf_err = io.StringIO(), io.StringIO()
+with mock.patch("sys.stdout", _buf_out), mock.patch("sys.stderr", _buf_err):
+    _rc = d.main(["--mcf", "--import-json", "/dev/null", "--dry-run"])
+assert _rc == 2, f"--mcf with --import-json must exit 2, got {_rc}"
+assert "cannot be combined" in _buf_err.getvalue(), _buf_err.getvalue()
+assert "--mcf" in d.build_parser().format_help(), "parser must advertise --mcf"
+print("  ok: --mcf dry run, intake coverage, --import-json refused")
+
 # Aggregate accepted counts use the same pre-deduplication definition as each
 # source row; added remains the unique count after coalescing.
 with tempfile.TemporaryDirectory(prefix="discover-source-counts-") as temp:

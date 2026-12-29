@@ -17,7 +17,8 @@ Postings whose job description cannot be fetched are marked ``needs_jd`` and
 skipped; the lane never guesses a description. LinkedIn pages are fetched over
 plain HTTP first (the public job page embeds the description); if that yields
 nothing usable the posting is marked ``needs_jd`` rather than driven through a
-browser here.
+browser here. MyCareersFuture pages are JS shells, so their description comes
+from the public jobs API detail endpoint instead.
 
 Stdlib only (urllib, re, json, subprocess, datetime...). No secrets, no model
 calls, no cron jobs created by this code.
@@ -485,12 +486,44 @@ def _workday_jd(url):
     return text, jd
 
 
+def _mcf_jd(url):
+    """Return (jd_text, raw_block) for a MyCareersFuture posting.
+
+    MyCareersFuture posting pages are JS single-page apps whose HTML carries no
+    description. The public jobs API holds the authoritative HTML description
+    keyed by the posting UUID, which is the suffix of the canonical job URL:
+    ``https://api.mycareersfuture.gov.sg/v2/jobs/<uuid>`` -> ``description``.
+    """
+    parts = urllib.parse.urlsplit(url or "")
+    host = parts.netloc.lower()
+    if host not in ("www.mycareersfuture.gov.sg", "mycareersfuture.gov.sg"):
+        return None
+    m = re.search(r"([0-9a-f]{32})(?:[/?#]|$)", parts.path, re.I)
+    if not m:
+        return None
+    uuid = m.group(1).lower()
+    api = "https://api.mycareersfuture.gov.sg/v2/jobs/" + uuid
+    try:
+        data = json.loads(fetch(api, timeout=25))
+    except Exception:  # noqa: BLE001 - a bad guess must fall through, not raise
+        return None
+    raw = data.get("description") if isinstance(data, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = html_to_text(raw)
+    if not text:
+        return None
+    return text, raw
+
+
 def _extract_jd(html_text, source, link=""):
     """Return (jd_text, scope_html) using the source-specific extractor first."""
     if source == "InternSG":
         got = _internsg_jd(html_text)
     elif source == "LinkedIn":
         got = _linkedin_jd(html_text)
+    elif source == "MyCareersFuture":
+        got = _mcf_jd(link)
     else:
         got = None
     if got and got[0] and (len(got[0]) >= MIN_JD_LEN or is_explicitly_closed(got[0])):
@@ -511,9 +544,14 @@ def fetch_jd(posting):
     """Return dict(jd_text, apply_url, apply_url_source) or None on failure."""
     link = posting.get("link", "")
     source = posting.get("source", "")
-    html_text = fetch_jd_html(link)
-    if html_text is None:
-        return None
+    if source == "MyCareersFuture":
+        # The page is a JS shell with no description; the API is the only
+        # useful source, so do not spend a request (or retries) on the shell.
+        html_text = ""
+    else:
+        html_text = fetch_jd_html(link)
+        if html_text is None:
+            return None
     got = _extract_jd(html_text, source, link=link)
     if not got:
         return None

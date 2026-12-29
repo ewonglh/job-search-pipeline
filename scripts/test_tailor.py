@@ -341,6 +341,88 @@ finally:
     t.fetch = _real_fetch
 assert _hit and _calls == [], _calls
 
+# --------------------------------------- MyCareersFuture API JD extraction
+MCF_UUID = "41b4ff584f1a21be40501a6891c47743"
+MCF_LINK = ("https://www.mycareersfuture.gov.sg/job/information-technology/"
+            "software-engineer-intern-insphere-technology-" + MCF_UUID)
+MCF_API = "https://api.mycareersfuture.gov.sg/v2/jobs/" + MCF_UUID
+MCF_HTML = ("<html><head><title>MyCareersFuture Singapore</title></head>"
+            "<body><div id=\"root\"></div></body></html>")
+MCF_JD = "<p>" + "Build factory automation software and test robot cells. " * 6 + "</p>"
+_mcf_calls = []
+
+
+def _fake_mcf_fetch(url, timeout=30):
+    _mcf_calls.append(url)
+    assert url == MCF_API, url
+    return _json.dumps({"uuid": MCF_UUID, "title": "Software Engineer Intern",
+                        "description": MCF_JD})
+
+
+_real_fetch3 = t.fetch
+try:
+    t.fetch = _fake_mcf_fetch
+    _got = t._mcf_jd(MCF_LINK)
+finally:
+    t.fetch = _real_fetch3
+assert _got and len(_got[0]) >= t.MIN_JD_LEN, _got
+assert "factory automation software" in _got[0]
+assert _mcf_calls == [MCF_API], _mcf_calls
+
+# a JS-shell MyCareersFuture page reaches the API extractor by source
+_mcf_calls.clear()
+_real_fetch3 = t.fetch
+try:
+    t.fetch = _fake_mcf_fetch
+    _got2 = t._extract_jd(MCF_HTML, "MyCareersFuture", link=MCF_LINK)
+finally:
+    t.fetch = _real_fetch3
+assert _got2 and len(_got2[0]) >= t.MIN_JD_LEN, _got2
+assert _mcf_calls == [MCF_API], _mcf_calls
+
+# fetch_jd skips the SPA shell request entirely for this source
+_mcf_calls.clear()
+_real_fetch3, _real_fetch_jd_html = t.fetch, t.fetch_jd_html
+try:
+    t.fetch = _fake_mcf_fetch
+    t.fetch_jd_html = lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("MyCareersFuture page HTML should not be fetched"))
+    _jd = t.fetch_jd({"company": "Acme", "role": "Software Engineer Intern",
+                      "link": MCF_LINK, "source": "MyCareersFuture"})
+finally:
+    t.fetch, t.fetch_jd_html = _real_fetch3, _real_fetch_jd_html
+assert _jd and len(_jd["jd_text"]) >= t.MIN_JD_LEN, _jd
+assert "factory automation" in _jd["jd_text"]
+assert _jd["apply_url"] is None
+assert _mcf_calls == [MCF_API], _mcf_calls
+
+# no link, non-MCF host, or malformed URL never calls out
+assert t._extract_jd(MCF_HTML, "MyCareersFuture") is None
+_real_fetch3 = t.fetch
+try:
+    t.fetch = _no_network
+    assert t._mcf_jd("https://www.mycareersfuture.gov.sg/job/no-uuid-here") is None
+    assert t._mcf_jd("https://jobs.example.com/job/x-" + MCF_UUID) is None
+    assert t._mcf_jd("https://api.mycareersfuture.gov.sg/v2/jobs/" + MCF_UUID) is None
+finally:
+    t.fetch = _real_fetch3
+
+# API failures and empty descriptions return None (the caller routes to needs_jd)
+for _response in ("{}", '{"description": ""}', '["not", "an", "object"]', "not json"):
+    _real_fetch3 = t.fetch
+    try:
+        t.fetch = lambda url, timeout=30, _r=_response: _r
+        assert t._mcf_jd(MCF_LINK) is None, _response
+        assert t.fetch_jd({"link": MCF_LINK, "source": "MyCareersFuture"}) is None
+    finally:
+        t.fetch = _real_fetch3
+_real_fetch3 = t.fetch
+try:
+    t.fetch = lambda url, timeout=30: (_ for _ in ()).throw(OSError("network down"))
+    assert t._mcf_jd(MCF_LINK) is None
+finally:
+    t.fetch = _real_fetch3
+
 # ---------------------------------------------------------------- url safety
 for _bad in ("file:///etc/passwd", "ftp://example.com/x", "http://127.0.0.1/",
              "http://10.0.0.5/", "http://169.254.169.254/", "http://[::1]/",

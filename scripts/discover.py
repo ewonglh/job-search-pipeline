@@ -15,11 +15,15 @@ Output is exactly one digest line per NEW posting on stdout:
 Everything else (diagnostics, git) goes to stderr.
 
 Usage:
-  discover.py [--dry-run] [--limit N] [--json] [--boards]
+  discover.py [--dry-run] [--limit N] [--json] [--boards] [--mcf]
               [--import-json <file|->] [--companies FILE] [--repo DIR]
 
 ``--boards`` adds the ATS board sweep (``probe_boards.py``) to the fetch lane;
 those rows share this lane's role filter, location filter and store dedupe.
+
+``--mcf`` adds the MyCareersFuture lane: the public jobs API
+(``api.mycareersfuture.gov.sg/v2/jobs``) queried once per tech search term,
+internship/attachment rows only. Those rows share the same filters and dedupe.
 """
 import argparse
 import html as html_mod
@@ -33,7 +37,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 
 import intake_reporting
 
@@ -41,7 +45,7 @@ from application_identity import (
     enrich_posting, identity_evidence, normalize_posting_url, requisition_key, same_posting,
 )
 from config import (default_repo_dir, float_setting, github_repo_setting,
-                    path_setting, value_setting)
+                    int_setting, path_setting, value_setting)
 
 SGT_OFFSET_DAYS = 0  # dates are plain local dates; kept explicit for clarity
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -74,6 +78,22 @@ INTERNSG_SOURCES = [
     ("InternSG", "https://www.internsg.com/jobs/?filter_s=software"),
     ("InternSG", "https://www.internsg.com/jobs/?filter_s=developer"),
     ("InternSG", "https://www.internsg.com/jobs/?filter_s=data+engineer"),
+]
+
+# MyCareersFuture lane: one public-API query per term, internship/attachment
+# employment type, newest posting date first. The API caps ``limit`` at 100 and
+# ignores unknown params, so paging depth is ours to keep cheap: one page per
+# term by default, and the shared --days window does the ageing. Terms overlap
+# by design (a "software engineer intern" matches several), and the lane's
+# normalise/coalesce/merge passes collapse the repeats.
+MCF_API = "https://api.mycareersfuture.gov.sg/v2/jobs"
+MCF_SOURCE = "MyCareersFuture"
+MCF_EMPLOYMENT = "Internship/Attachment"
+MCF_LIMIT = 100
+MCF_MAX_PAGES = int_setting("JOBSEARCH_MCF_PAGES", 1)
+MCF_QUERIES = [
+    "software", "developer", "engineer", "data",
+    "full stack", "machine learning", "devops", "qa",
 ]
 
 # ---------------------------------------------------------------- filters
@@ -403,6 +423,18 @@ def fetch(url, timeout=30):
         return r.read().decode("utf-8", "replace")
 
 
+def fetch_json(url, timeout=30):
+    """GET a JSON document with the headers the MyCareersFuture API expects."""
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=_ssl_context()))
+    req = urllib.request.Request(url, headers={
+        "User-Agent": USER_AGENT,
+        "Accept": "application/json",
+    })
+    with opener.open(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
 def _coverage_row(kind, key):
     return {"kind": kind, "source_id": intake_reporting.source_id(kind, key),
             "fetch": "unknown", "parse": "not_attempted", "processed": 0, "accepted": 0}
@@ -463,6 +495,98 @@ def collect_internsg(today, log=lambda *a: None, coverage=None):
         for p in rows:
             p["source"] = name
             raw.append(p)
+    return raw, errors
+
+
+def parse_mcf_job(job):
+    """Map one MyCareersFuture API job object to a raw posting row."""
+    address = job.get("address") or {}
+    if address.get("isOverseas"):
+        # Overseas rows must not slip through the Singapore location gate.
+        location = norm_text(address.get("overseasCountry") or "Overseas")
+    else:
+        location = "Singapore"
+    company = (job.get("postedCompany") or {}).get("name") or ""
+    meta = job.get("metadata") or {}
+    row = {
+        "company": norm_text(company),
+        "role": norm_text(job.get("title", "")),
+        "link": normalize_url(meta.get("jobDetailsUrl", "")),
+        "location": location,
+        "posted": meta.get("newPostingDate") or meta.get("createdAt"),
+    }
+    uuid = str(job.get("uuid") or "").strip()
+    if uuid:
+        row["requisition_id"] = "mycareersfuture:" + uuid
+        row["requisition_evidence"] = "MyCareersFuture job UUID"
+    return row
+
+
+def collect_mcf(today, log=lambda *a: None, coverage=None):
+    """Query the public MyCareersFuture jobs API per configured search term.
+
+    Each term/page is its own source row with its own failure line: one bad
+    term costs its rows, not the lane. Unknown query params are ignored by the
+    API, so the request shape is pinned here rather than upstream.
+    """
+    raw, errors = [], []
+    for term in MCF_QUERIES:
+        for page in range(MCF_MAX_PAGES):
+            params = [
+                ("search", term),
+                ("employmentTypes", MCF_EMPLOYMENT),
+                ("sortBy", "new_posting_date"),
+                ("limit", str(MCF_LIMIT)),
+                ("page", str(page)),
+            ]
+            url = MCF_API + "?" + urlencode(params)
+            status = _coverage_row("mcf", url)
+            if coverage is not None:
+                coverage.append(status)
+            try:
+                data = fetch_json(url)
+            except urllib.error.HTTPError as exc:
+                try:
+                    body = exc.read()
+                except Exception:
+                    body = b""
+                status["fetch"] = "failed"
+                if intake_reporting.is_challenge_response(body):
+                    status["parse"] = "challenge"
+                    log("discover: challenge_page " + status["source_id"])
+                    errors.append("challenge_page")
+                else:
+                    log("discover: source_unavailable " + status["source_id"])
+                    errors.append("source_unavailable")
+                break
+            except Exception:  # noqa: BLE001 - network/HTTP/JSON
+                status["fetch"] = "failed"
+                log("discover: source_unavailable " + status["source_id"])
+                errors.append("source_unavailable")
+                break
+            status["fetch"] = "ok"
+            results = data.get("results") if isinstance(data, dict) else None
+            if not isinstance(results, list):
+                status["parse"] = "failed"
+                log("discover: parse_failed " + status["source_id"])
+                errors.append("parse_failed")
+                break
+            try:
+                rows = []
+                for job in results:
+                    row = parse_mcf_job(job)
+                    row["source"] = MCF_SOURCE
+                    row["_coverage_id"] = status["source_id"]
+                    rows.append(row)
+            except Exception:  # noqa: BLE001 - malformed upstream payload
+                status["parse"] = "failed"
+                log("discover: parse_failed " + status["source_id"])
+                errors.append("parse_failed")
+                break
+            status.update(parse="ok" if rows else "empty", processed=len(rows))
+            raw += rows
+            if len(results) < MCF_LIMIT:
+                break
     return raw, errors
 
 
@@ -707,6 +831,10 @@ def build_parser():
                     help="also probe the ATS boards in probe_boards.py "
                          "(Workday/Greenhouse/SmartRecruiters/Google); a failing "
                          "board is logged and skipped")
+    ap.add_argument("--mcf", action="store_true",
+                    help="also query the public MyCareersFuture jobs API for "
+                         "internships per tech search term; a failing term is "
+                         "logged and skipped")
     ap.add_argument("--repo", default=REPO_DIR, help="resume clone path")
     ap.add_argument("--days", type=int, default=30, help="max posting age in days")
     return ap
@@ -733,12 +861,12 @@ def main(argv=None):
         log("discover: --boards is not available: the market has no 'ats' in boards")
         return 2
     if args.import_json is not None:
-        if args.boards:
-            # Refuse rather than warn: --boards adds a fetch source and
+        if args.boards or args.mcf:
+            # Refuse rather than warn: --boards/--mcf add fetch sources and
             # --import-json replaces fetching entirely, so combining them is
             # always a mistake. Silently continuing would leave a lane that
-            # looks wired for boards but never runs them.
-            log("discover: --boards cannot be combined with --import-json "
+            # looks wired for boards/MCF but never runs them.
+            log("discover: --boards/--mcf cannot be combined with --import-json "
                 "(the import lane replaces fetching); drop one of them")
             return 2
         if args.import_json == "-":
@@ -779,6 +907,12 @@ def main(argv=None):
             raw += board_raw
             log(f"discover: boards: {len(board_raw)} raw row(s) "
                 f"({len(errs)} board error(s))")
+        if args.mcf:
+            mcf_raw, errs = collect_mcf(today, log, coverage)
+            errors += errs
+            raw += mcf_raw
+            log(f"discover: mcf: {len(mcf_raw)} raw row(s) "
+                f"({len(errs)} term error(s))")
         if not coverage:
             log("discover: no source is enabled; add career pages to companies.yaml, "
                 "enable a board, or use --import-json")

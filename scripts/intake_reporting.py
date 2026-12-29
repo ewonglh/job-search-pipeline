@@ -21,7 +21,7 @@ REASONS = {"no_postings", "filtered_out", "already_stored", "limit_reached",
            "unknown"}
 FETCH = {"ok", "failed", "unknown"}
 PARSE = {"ok", "empty", "challenge", "failed", "unrecognized", "not_attempted"}
-KINDS = {"internsg", "company", "board", "import"}
+KINDS = {"internsg", "company", "board", "mcf", "import"}
 HISTORY_LIMIT = 40
 MAX_SOURCES_PER_RUN = 500
 MAX_HISTORY_BYTES = 5 * 1024 * 1024
