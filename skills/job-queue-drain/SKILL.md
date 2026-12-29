@@ -47,9 +47,12 @@ claim. Claim reads the unique matching posting from `data/postings.json`, the se
 profile from `data/profile.yaml` (or the exact path passed with `--profile`),
 the current `applications.yaml`, and owner skip/cap files. It fetches a fresh JD
 from that posting URL, guards it, and runs the shared eligibility evaluator.
-Only `eligible` can claim. Unknown requirements, conflicts, missing profile
-facts, a duplicate identity, an active owner cap, or an owner skip stop before
-an attempt is recorded. `--force` and review notes do not override these gates.
+Unknown requirements, conflicts, missing profile facts, a duplicate identity,
+an active owner cap, or an owner skip stop before an attempt is recorded.
+Terminal claim refusals (closed posting, stale age, duplicate application,
+owner skip, permanent owner cap, ineligible, captcha or sign-in gate) retire
+the row with `retired_reason`; recoverable refusals remain actionable.
+`--force` and review notes do not override these gates.
 The tracker, owner skip list, and cap file must be readable; an explicit `[]`
 records a verified empty list. Missing or empty-unmarked owner state blocks claim.
 
@@ -69,6 +72,14 @@ selected profile for known answers. Stop at an ambiguous required field,
 captcha, uncovered availability or salary question, work-authorisation
 judgement, or uncertain employer cap. The queue code does not open or operate
 forms.
+
+Terminal site outcomes (closed posting, duplicate application, ineligible
+posting, policy hold, owner skip, captcha gate or sign-in wall) record
+`status --status failed` or `--status skipped` with the concrete observation;
+the queue retires them directly with `retired_reason`. Recoverable failures
+and owner decisions stay `failed`, `skipped` or `blocked`. After a terminal
+outcome on a live claim, run `finish-attempt` to release the browser owner.
+Owner `drop` remains a non-terminal `skipped` row until retired explicitly.
 
 Record a concrete pre-submit blocker against the exact owner tuple:
 

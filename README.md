@@ -140,12 +140,19 @@ claim.
 A claim refusal about one posting (ineligible or owner review, too old,
 closed, owner-skipped or capped, no fetchable JD, posting-guard review, or a
 posting mismatch) normally blocks the FIFO head. With `claim --next
---defer-unclaimable`, that item moves to `retry_later` and the claim tries the
-next one; `--json` then prints `{"claim": ..., "deferred": [...]}`. A JD fetch
-failure stops the loop, since an outage would refuse every item. `claim --next
---lane retry-later` retries the oldest due `retry_later` item, 1 day and then
-3 days after the first refusal; an item is `blocked` on its third failed
-claim.
+--defer-unclaimable`, a terminal refusal (closed posting, stale age, duplicate
+application, owner skip, permanent owner cap, ineligible, or captcha/sign-in
+gate) retires that item with `retired_reason`; recoverable refusals move to
+`retry_later` and the claim tries the next one. `--json` then prints
+`{"claim": ..., "deferred": [...]}`. A JD fetch failure stops the loop, since
+an outage would refuse every item. `claim --next --lane retry-later` retries
+the oldest due `retry_later` item, 1 day and then 3 days after the first
+refusal; an item is `blocked` on its third failed claim.
+Recording a clearly terminal `status --status failed` or `--status skipped`
+outcome also retires the item directly; recoverable failures and owner
+decisions stay `failed`/`skipped`/`blocked`. Owner `drop` remains a
+non-terminal `skipped` row; use `retire --reason ...` to retire it explicitly
+or when the shadow projection of a skipped row must converge to `retired`.
 Missing, conflicting, or unknown eligibility cannot be overridden with
 `--force` or a generic review note.
 

@@ -44,6 +44,7 @@ school_approval: Yes
 """
 JD_FIT = "Internship period: 9 May 2027 to 1 August 2027."
 JD_CONFLICT = "Internship period: 1 January 2027 to 30 June 2027."
+UNKNOWN = {"status": "unknown", "reason_codes": ["credit_unknown"]}
 
 
 def link(pr):
@@ -152,8 +153,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert rows[13]["status"] == "queued" and not rows[13].get("attempt_id")
 
 
-# With --defer-unclaimable an ineligible head moves to retry_later with a 1-day
-# backoff and the next eligible item is claimed in the same call.
+# With --defer-unclaimable a terminal refusal (ineligible) is retired directly
+# with its reason code and the next eligible item is claimed in the same call.
 with tempfile.TemporaryDirectory() as directory:
     case = make_case(directory)
     with mock.patch.object(tailor, "fetch_jd", side_effect=jd_by_pr({12: JD_CONFLICT, 13: JD_FIT})):
@@ -164,23 +165,23 @@ with tempfile.TemporaryDirectory() as directory:
     assert payload["claim"]["status"] == "in_progress"
     assert len(payload["deferred"]) == 1
     deferred = payload["deferred"][0]
-    assert deferred["pr_number"] == 12 and deferred["status"] == "retry_later"
-    assert deferred["failed_claims"] == 1 and "claim requires eligible" in deferred["reason"]
+    assert deferred["pr_number"] == 12 and deferred["status"] == "retired"
+    assert deferred["retired_reason"] == "ineligible"
+    assert "claim requires eligible" in deferred["reason"]
     rows = rows_by_pr(case)
     first = rows[12]
-    assert first["status"] == "retry_later"
-    assert first["retry_later_count"] == 1
-    assert first["retry_later_since"] == first["retry_later_last_at"]
-    assert "claim requires eligible" in first["retry_later_reason"]
-    assert first["retry_after"] == deferred["retry_after"]
-    assert_backoff(first, 1)
+    assert first["status"] == "retired"
+    assert first["retired_reason"] == "ineligible"
+    assert "claim requires eligible" in first["retired_note"]
+    assert q._utc_stamp(first["retired_at"]) is not None
     assert not first.get("attempt_id") and not first.get("submit_gate")
+    assert "retry_after" not in first and "retry_later_count" not in first
     assert rows[13]["status"] == "in_progress" and rows[13]["attempt_id"]
     assert "claim_lane" not in rows[13]
 
 
-# Nothing claimable: every refused item is deferred and the claim is null.
-# Owner skips are item-specific too.
+# Terminal claim refusals retire with their reason codes: an ineligible item
+# and an owner-skipped posting leave nothing deferred behind.
 with tempfile.TemporaryDirectory() as directory:
     case = make_case(directory)
     with open(case["skipped"], "w", encoding="utf-8") as fh:
@@ -190,7 +191,51 @@ with tempfile.TemporaryDirectory() as directory:
     assert rc == 0, rc
     assert payload["claim"] is None
     assert [d["pr_number"] for d in payload["deferred"]] == [12, 13], payload
-    assert all(row["status"] == "retry_later" for row in rows_by_pr(case).values())
+    assert [(d["status"], d["retired_reason"]) for d in payload["deferred"]] == [
+        ("retired", "ineligible"), ("retired", "owner_dropped")], payload
+    rows = rows_by_pr(case)
+    assert rows[12]["status"] == "retired" and rows[12]["retired_reason"] == "ineligible"
+    assert rows[13]["status"] == "retired" and rows[13]["retired_reason"] == "owner_dropped"
+
+
+# Explicit closure and an owner gate also retire immediately with their codes.
+for label, setup, expected in (
+        ("closed", {"closed": True}, "posting_closed"),
+        ("owner gate", {"gates": '- company_aliases: [Fixture Co 12]\n'
+                                 '  gate_until: "2099-12-31"\n  reason: "no"\n'},
+         "policy_hold")):
+    with tempfile.TemporaryDirectory() as directory:
+        case = make_case(directory, prs=(12,))
+        if "gates" in setup:
+            with open(case["gates"], "w", encoding="utf-8") as fh:
+                fh.write(setup["gates"])
+        with mock.patch.object(tailor, "fetch_jd", return_value={"jd_text": JD_FIT}), \
+                mock.patch.object(tailor, "is_explicitly_closed",
+                                  return_value=bool(setup.get("closed"))):
+            rc, payload, _ = run_claim(case, *DEFER)
+        assert rc == 0 and payload["claim"] is None, (label, payload)
+        assert payload["deferred"][0]["status"] == "retired", (label, payload)
+        assert payload["deferred"][0]["retired_reason"] == expected, (label, payload)
+        row = rows_by_pr(case)[12]
+        assert row["status"] == "retired" and row["retired_reason"] == expected, (label, row)
+
+
+# A duplicate tracker row is terminal too: a deferring claim retires it.
+with tempfile.TemporaryDirectory() as directory:
+    case = make_case(directory, prs=(12,))
+    with open(os.path.join(case["repo"], "applications.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("- company: Fixture Co 12\n  role: Software Engineering Intern\n"
+                 "  link: %s\n  status: applied\n  pr_number: 12\n" % link(12))
+    git(case["repo"], "add", "applications.yaml")
+    git(case["repo"], "commit", "-q", "-m", "submitted tracker")
+    git(case["repo"], "push", "-q", "origin", "main")
+    with mock.patch.object(tailor, "fetch_jd", return_value={"jd_text": JD_FIT}):
+        rc, payload, _ = run_claim(case, *DEFER)
+    assert rc == 0 and payload["claim"] is None, payload
+    assert payload["deferred"][0]["status"] == "retired", payload
+    assert payload["deferred"][0]["retired_reason"] == "duplicate", payload
+    row = rows_by_pr(case)[12]
+    assert row["status"] == "retired" and row["retired_reason"] == "duplicate", row
 
 
 # A JD that cannot be fetched may be an outage that would refuse every item,
@@ -226,10 +271,12 @@ with tempfile.TemporaryDirectory() as directory:
     case = make_case(directory, prs=(12, 13, 14))
     with mock.patch.object(q, "MAX_DEFERRALS_PER_CLAIM", 2), \
             mock.patch.object(tailor, "fetch_jd",
-                              side_effect=jd_by_pr({12: JD_CONFLICT, 13: JD_CONFLICT, 14: JD_FIT})):
+                              side_effect=jd_by_pr({12: JD_FIT, 13: JD_FIT, 14: JD_FIT})), \
+            mock.patch("eligibility.evaluate", return_value=UNKNOWN):
         rc, payload, _ = run_claim(case, *DEFER)
     assert rc == 0 and payload["claim"] is None, payload
     assert [d["pr_number"] for d in payload["deferred"]] == [12, 13]
+    assert all(d["status"] == "retry_later" for d in payload["deferred"]), payload
     assert rows_by_pr(case)[14]["status"] == "queued"
 
 
@@ -237,7 +284,8 @@ with tempfile.TemporaryDirectory() as directory:
 # lane never selects queued items, and it waits for the backoff to elapse.
 with tempfile.TemporaryDirectory() as directory:
     case = make_case(directory)
-    with mock.patch.object(tailor, "fetch_jd", side_effect=jd_by_pr({12: JD_CONFLICT, 13: None})):
+    with mock.patch.object(tailor, "fetch_jd", side_effect=jd_by_pr({12: JD_FIT, 13: None})), \
+            mock.patch("eligibility.evaluate", return_value=UNKNOWN):
         run_claim(case, *DEFER)
         run_claim(case, *DEFER)
     assert all(row["status"] == "retry_later" for row in rows_by_pr(case).values())
@@ -266,8 +314,9 @@ with tempfile.TemporaryDirectory() as directory:
 # its third failed claim, with evidence of why.
 with tempfile.TemporaryDirectory() as directory:
     case = make_case(directory, prs=(12,))
-    fetch = jd_by_pr({12: JD_CONFLICT})
-    with mock.patch.object(tailor, "fetch_jd", side_effect=fetch):
+    fetch = jd_by_pr({12: JD_FIT})
+    with mock.patch.object(tailor, "fetch_jd", side_effect=fetch), \
+            mock.patch("eligibility.evaluate", return_value=UNKNOWN):
         run_claim(case, *DEFER)
         make_due(case, 12)
         rc, payload, _ = run_claim(case, *RETRY)
@@ -278,7 +327,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert row["status"] == "retry_later" and row["retry_later_count"] == 2
     assert_backoff(row, 3)
     make_due(case, 12)
-    with mock.patch.object(tailor, "fetch_jd", side_effect=fetch):
+    with mock.patch.object(tailor, "fetch_jd", side_effect=fetch), \
+            mock.patch("eligibility.evaluate", return_value=UNKNOWN):
         rc, payload, _ = run_claim(case, *RETRY)
     assert rc == 0 and payload["claim"] is None, payload
     assert payload["deferred"][0]["status"] == "blocked"
@@ -301,7 +351,8 @@ with tempfile.TemporaryDirectory() as directory:
 # item, marked with its lane, and loses its backoff.
 with tempfile.TemporaryDirectory() as directory:
     case = make_case(directory)
-    with mock.patch.object(tailor, "fetch_jd", side_effect=jd_by_pr({12: JD_CONFLICT, 13: None})):
+    with mock.patch.object(tailor, "fetch_jd", side_effect=jd_by_pr({12: JD_FIT, 13: None})), \
+            mock.patch("eligibility.evaluate", return_value=UNKNOWN):
         run_claim(case, *DEFER)
     make_due(case, 12)
     with mock.patch.object(tailor, "fetch_jd", side_effect=jd_by_pr({12: JD_FIT, 13: JD_FIT})):

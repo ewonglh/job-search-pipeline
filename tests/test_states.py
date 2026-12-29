@@ -28,7 +28,7 @@ LEGAL = {
     "interview": "offer rejected withdrawn",
     "offer": "withdrawn",
     "rejected": "", "withdrawn": "",
-    "skipped": "ranked",
+    "skipped": "ranked retired",
     "blocked": "ranked selected tailoring in_review queued submitted skipped failed retired",
     "failed": "ranked selected tailoring in_review queued skipped blocked retired",
     "retired": "",

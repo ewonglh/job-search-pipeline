@@ -165,7 +165,8 @@ APPLICATION_GUARD_STATUSES = ("queued", "in_progress", "submitted", "blocked",
 DROP_STATUSES = ("queued", "retry_later", "blocked", "outcome_unknown")
 # Statuses an owner may retire without a live browser owner. ``in_progress``
 # and every terminal status are refused.
-RETIRE_STATUSES = ("queued", "retry_later", "failed", "blocked", "outcome_unknown")
+RETIRE_STATUSES = ("queued", "retry_later", "failed", "blocked", "outcome_unknown",
+                   "skipped")
 # Allowed reason codes for a retired row. Kept in sync with jobpipe.control.
 RETIRED_REASONS = ("posting_closed", "stale_age", "duplicate", "policy_hold",
                    "ineligible", "owner_dropped", "bot_gate", "auth_required")
@@ -252,11 +253,17 @@ class ClaimDeferred(QueueStateError):
 
     ``transient`` marks a refusal (no fetchable JD) that an outage would also
     cause for every other item, so a deferring claim stops after it.
+    ``retired_reason`` marks a terminal refusal that should retire the row
+    instead of deferring it to the retry-later lane.
     """
 
-    def __init__(self, message, transient=False):
+    def __init__(self, message, transient=False, retired_reason=None):
         super().__init__(message)
         self.transient = transient
+        if retired_reason in RETIRED_REASONS:
+            self.retired_reason = retired_reason
+        else:
+            self.retired_reason = terminal_retired_reason(message)
 
 
 class QueueMissingError(QueueStateError):
@@ -478,6 +485,102 @@ def norm_ts(value):
 
 def now_utc():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# Ordered wording for terminal queue outcomes. Only clear terminal causes are
+# classified; recoverable failures (form errors, uploads, outages and unknown
+# eligibility) return no reason code and stay actionable.
+_TERMINAL_REASON_PATTERNS = (
+    ("stale_age", re.compile(
+        r"\b(?:older than \d+ days?|too old|expired posting|max(?:imum)?[- ]age|"
+        r"age (?:cap|limit)|freshness (?:cap|limit)|stale_age)\b", re.I)),
+    ("posting_closed", re.compile(
+        r"\b(?:posting (?:is |was |has been )?(?:explicitly )?closed|"
+        r"listing (?:is |was )?closed|explicitly closed|no longer accepting|"
+        r"not (?:currently )?accepting applications|closed to applicants|"
+        r"posting (?:is )?withdrawn|withdrawn posting|posting_closed)\b", re.I)),
+    ("duplicate", re.compile(
+        r"\b(?:duplicate|already (?:applied|submitted|queued|recorded as submitted|"
+        r"active for this application)|same posting|another (?:queue|application) row)\b",
+        re.I)),
+    ("owner_dropped", re.compile(
+        r"\b(?:owner'?s skip list|owner[ _-]?skipped|owner[ _-]?dropped|"
+        r"owner decided not to apply|do not apply)\b", re.I)),
+    ("policy_hold", re.compile(
+        r"\b(?:policy[ _-]?hold|policy[ _-]?ban|held by policy|on hold|"
+        r"(?:owner |employer |company |project |window |application )?"
+        r"application cap|"
+        r"(?:banned|blocked) (?:company|employer)|"
+        r"company (?:is |has been )?(?:on hold|banned|blocked)|"
+        r"held by .*?cap|blocked by .*?cap|permanent block|"
+        r"limit reached|slots? (?:spent|used|exhausted)|gate_until|owner said no)\b",
+        re.I)),
+    ("ineligible", re.compile(
+        r"\b(?:ineligible|not eligible|eligibility (?:is )?ineligible|"
+        r"claim requires eligible|eligibility (?:conflict|rejection)|"
+        r"availability[ _-]?conflict)\b", re.I)),
+    ("bot_gate", re.compile(
+        r"\b(?:captcha|hcaptcha|recaptcha|bot[ _-]?gate|bot check|site check|"
+        r"challenge page|verification page|verify you are human|anti-bot)\b", re.I)),
+    ("auth_required", re.compile(
+        r"\b(?:auth[ _-]?required|sign[- ]?in|login required|log in required|"
+        r"account (?:wall|creation)|authentication (?:wall|required)|"
+        r"credentials? rejected)\b", re.I)),
+)
+
+# An owner decision still pending is not a terminal outcome, even when the
+# notes mention an ineligibility or a manual route.
+_OWNER_DECISION_RE = re.compile(
+    r"\b(?:owner (?:decision|to confirm|to decide|review|confirm)|"
+    r"needs? owner|manual apply)\b", re.I)
+
+
+def terminal_retired_reason(*texts):
+    """Return the retired reason code for a clearly terminal outcome, or ''."""
+    text = " | ".join(norm_text(part) for part in texts if norm_text(part))
+    if not text or _OWNER_DECISION_RE.search(text):
+        return ""
+    for code, pattern in _TERMINAL_REASON_PATTERNS:
+        if pattern.search(text):
+            return code
+    return ""
+
+
+def _retire_item(item, reason, note="", *, kind="owner_retire", source="queue",
+                 from_status=None):
+    """Mark ``item`` terminally retired with a reason code and audit detail."""
+    if reason not in RETIRED_REASONS:
+        raise QueueStateError(
+            "retire requires --reason one of: " + ", ".join(RETIRED_REASONS))
+    current = str(item.get("status") or "queued")
+    stamp = now_utc()
+    note = norm_text(note)
+    reconciliation = {
+        "kind": kind,
+        "source": source,
+        "reason": reason,
+        "note": note,
+        "from_status": from_status or current,
+        "checked_at": stamp,
+    }
+    if item.get("attempt_id"):
+        _append_attempt_history(item, reconciliation)
+    item["status"] = "retired"
+    item["retired_reason"] = reason
+    item["retired_at"] = stamp
+    if note:
+        item["retired_note"] = note
+    else:
+        item.pop("retired_note", None)
+    for key in ("attempt_state", "outcome_unknown_at", "submit_started_at",
+                "submit_started_attempt_id", "next_action", "retry_after",
+                "retry_later_count", "retry_later_reason", "retry_later_last_at",
+                "retry_later_since", "blocked_at", "blocked_notes",
+                "blocked_evidence", "failed_at", "failure_evidence",
+                "skipped_at", "skip_note", "skip_evidence",
+                "reconciliation_evidence"):
+        item.pop(key, None)
+    return reconciliation
 
 
 def _lease_expiry(seconds=ATTEMPT_LEASE_SECONDS, now=None):
@@ -2035,7 +2138,8 @@ def _check_claim_identities(item, queue_items, tracker_rows, posting):
     target = dict(item, **identity.identity_evidence(posting))
     target["link"] = posting.get("link") or item.get("link")
     if sum(1 for row in queue_items if identity.same_posting(row, target)) != 1:
-        raise QueueStateError("queue posting link has a duplicate or conflicting alias")
+        raise ClaimDeferred("queue posting link has a duplicate or conflicting alias",
+                            retired_reason="duplicate")
     target_index = queue_items.index(item)
     effective = target
     for key in ("company", "role"):
@@ -2062,10 +2166,14 @@ def _check_claim_identities(item, queue_items, tracker_rows, posting):
                          norm_text(posting.get("company")).casefold(),
                          norm_text(posting.get("role")).casefold())
         both_verified = identity.requisition_key(tracker) and identity.requisition_key(effective)
-        if (same_id or (same_name and not both_verified)) and not same_pr:
-            raise QueueStateError("current tracker contains a conflicting application identity")
         if (same_id or same_pr) and canonical_submitted(tracker.get("status")):
-            raise QueueStateError("application is already recorded as submitted")
+            raise ClaimDeferred("application is already recorded as submitted",
+                                retired_reason="duplicate")
+        if same_id and not same_pr:
+            raise ClaimDeferred("current tracker already records this application",
+                                retired_reason="duplicate")
+        if same_name and not both_verified and not same_pr:
+            raise QueueStateError("current tracker contains a conflicting application identity")
 
 
 def _run_date():
@@ -2187,8 +2295,8 @@ def _read_claim_inputs(args, item, queue_items, max_age_days, run_date,
 
 
 def _defer_claim_item(queue_path, pr, lane, reason, expected_identity, log,
-                      now=None):
-    """Move the lane's head item to ``retry_later``, or ``blocked`` when spent.
+                      now=None, retired_reason=None):
+    """Retire a terminal refusal, or defer the lane's head to its retry lane.
 
     Runs under the queue lock and re-checks that the item is still the lane's
     selection and unchanged, exactly like the claim write does.
@@ -2218,9 +2326,20 @@ def _defer_claim_item(queue_path, pr, lane, reason, expected_identity, log,
                 previous = max(0, int(str(item.get("retry_later_count") or "0")))
             except ValueError:
                 previous = RETRY_LATER_MAX_FAILURES - 1
-        else:
-            item["retry_later_since"] = stamp
         failures = previous + 1
+        code = retired_reason if retired_reason in RETIRED_REASONS else (
+            terminal_retired_reason(reason))
+        if code:
+            _retire_item(item, code, reason, kind="auto_retire", source="queue",
+                         from_status=expected_status)
+            rows[idx] = item
+            _write_queue_unlocked(queue_path, rows)
+            log("queue: #%s retired (%s): %s" % (pr, code, reason))
+            return {"pr_number": pr, "reason": reason, "status": "retired",
+                    "retired_reason": code, "retry_after": None,
+                    "failed_claims": failures}
+        if lane != RETRY_LANE:
+            item["retry_later_since"] = stamp
         item["retry_later_count"] = str(failures)
         item["retry_later_reason"] = reason
         item["retry_later_last_at"] = stamp
@@ -2252,8 +2371,17 @@ def _emit_no_claim(args, log, defer, deferred):
         print(json.dumps({"claim": None, "deferred": deferred}, ensure_ascii=False)
               if defer else "null")
     else:
-        log("queue: no queued items" if not deferred else
-            "queue: no claimable items; %d moved to the retry-later lane" % len(deferred))
+        if not deferred:
+            log("queue: no queued items")
+        else:
+            retired = sum(1 for item in deferred if item.get("status") == "retired")
+            moved = len(deferred) - retired
+            details = []
+            if moved:
+                details.append("%d moved to the retry-later lane" % moved)
+            if retired:
+                details.append("%d retired" % retired)
+            log("queue: no claimable items; " + ", ".join(details))
     return 0
 
 
@@ -2337,7 +2465,8 @@ def cmd_claim(args, log):
             try:
                 deferred.append(_defer_claim_item(
                     args.queue, args.pr, lane, str(exc),
-                    _canonical_queue_identity(item), log))
+                    _canonical_queue_identity(item), log,
+                    retired_reason=exc.retired_reason))
             except (OSError, QueueStateError) as defer_exc:
                 log("queue: claim blocked: %s; could not defer #%s: %s"
                     % (exc, args.pr, defer_exc))
@@ -3390,10 +3519,11 @@ def cmd_finish_attempt(args, log):
             elif item.get("status") == "blocked" and not item.get("submit_started_at"):
                 outcome = "blocked"
                 item["attempt_state"] = "blocked"
-            elif item.get("status") in ("failed", "skipped") \
+            elif item.get("status") in ("failed", "skipped", "retired") \
                     and not item.get("submit_started_at"):
                 outcome = item["status"]
-                item["attempt_state"] = outcome
+                if outcome != "retired":
+                    item["attempt_state"] = outcome
             else:
                 _set_unknown_outcome(item)
                 outcome = "outcome_unknown"
@@ -3534,7 +3664,8 @@ def _record_submission_confirmation(item, attempt_id, date, sent,
         "snapshot_error_code": "",
     })
     for key in ("tracker_sync_id", "tracker_sync_started_at",
-                "tracker_sync_failed_at", "tracker_synced_at", "tracker_commit"):
+                "tracker_sync_failed_at", "tracker_synced_at", "tracker_commit",
+                "retired_reason", "retired_note", "retired_at"):
         item.pop(key, None)
     item.pop("next_action", None)
 
@@ -3602,6 +3733,12 @@ def cmd_status(args, log):
         except (ImportError, ValueError) as exc:
             log("queue: confirmation evidence cannot be safely recorded: " + str(exc))
             return 2
+    terminal_reason = ""
+    if new in ("failed", "skipped"):
+        terminal_reason = terminal_retired_reason(
+            getattr(args, "notes", ""),
+            (evidence or {}).get("source", ""),
+            (evidence or {}).get("observation", ""))
 
     try:
         with queue_lock(args.queue):
@@ -3611,8 +3748,13 @@ def cmd_status(args, log):
             cur = it.get("status", "queued")
             if new == "failed":
                 if cur == "queued" and not it.get("attempt_id"):
-                    it["status"] = "failed"
-                    append_note(it, args.notes)
+                    if terminal_reason:
+                        _retire_item(it, terminal_reason, args.notes,
+                                     kind="terminal_outcome", source="queue",
+                                     from_status=cur)
+                    else:
+                        it["status"] = "failed"
+                        append_note(it, args.notes)
                 elif cur == "in_progress":
                     if (it.get("attempt_state") != "authorized"
                             or it.get("submit_gate") != "durable"
@@ -3626,14 +3768,21 @@ def cmd_status(args, log):
                     if it.get("submit_started_at"):
                         raise QueueStateError("a started submission with no receipt is outcome_unknown")
                     _materialize_legacy_owner(it)
-                    it.update({"status": "failed", "attempt_state": "failed",
-                               "failed_at": now_utc(), "failure_evidence": norm_text(args.notes)})
+                    if terminal_reason:
+                        _retire_item(it, terminal_reason, args.notes,
+                                     kind="terminal_outcome", source="queue",
+                                     from_status=cur)
+                    else:
+                        it.update({"status": "failed", "attempt_state": "failed",
+                                   "failed_at": now_utc(),
+                                   "failure_evidence": norm_text(args.notes)})
                 else:
                     raise QueueStateError("failed applies only before claim or to the current attempt")
             elif manual_override:
                 if new != "submitted":
                     raise QueueStateError("--manual-override applies only to submitted")
-                if cur not in ("queued", "retry_later", "failed", "blocked", "skipped"):
+                if cur not in ("queued", "retry_later", "failed", "blocked", "skipped",
+                               "retired"):
                     raise QueueStateError("--manual-override applies only to an unclaimed or terminally failed item")
                 if it.get("attempt_id"):
                     raise QueueStateError("a claimed attempt requires the normal claim flow; use reconcile")
@@ -3677,12 +3826,23 @@ def cmd_status(args, log):
                                    evidence, sort_keys=True, separators=(",", ":")),
                                "next_action": "resume-after-blocker-clear"})
                 elif new == "skipped":
-                    it.update({"status": "skipped", "attempt_state": "skipped",
-                               "skipped_at": now_utc(), "skip_evidence": json.dumps(
-                                   evidence, sort_keys=True, separators=(",", ":"))})
+                    if terminal_reason:
+                        _retire_item(it, terminal_reason, args.notes,
+                                     kind="terminal_outcome", source="queue",
+                                     from_status=cur)
+                    else:
+                        it.update({"status": "skipped", "attempt_state": "skipped",
+                                   "skipped_at": now_utc(), "skip_evidence": json.dumps(
+                                       evidence, sort_keys=True, separators=(",", ":"))})
                 else:
-                    it.update({"status": "failed", "attempt_state": "failed",
-                               "failed_at": now_utc(), "failure_evidence": norm_text(args.notes)})
+                    if terminal_reason:
+                        _retire_item(it, terminal_reason, args.notes,
+                                     kind="terminal_outcome", source="queue",
+                                     from_status=cur)
+                    else:
+                        it.update({"status": "failed", "attempt_state": "failed",
+                                   "failed_at": now_utc(),
+                                   "failure_evidence": norm_text(args.notes)})
             items[idx] = it
             _write_queue_unlocked(args.queue, items)
     except (QueueStateError, OSError) as exc:
@@ -3702,11 +3862,12 @@ def cmd_status(args, log):
         sync_rc = 0
     latest = load_queue(args.queue)
     it = latest[_unique_item_index(latest, args.pr)]
-    log("queue: #%s -> %s" % (args.pr, new))
+    recorded = it.get("status", new)
+    log("queue: #%s -> %s" % (args.pr, recorded))
     if args.json:
         print(json.dumps(it, indent=2, ensure_ascii=False))
     else:
-        print("%s: %s" % (new, render_item_line(it)))
+        print("%s: %s" % (recorded, render_item_line(it)))
     return 1 if sync_rc or snapshot_failure else 0
 
 
@@ -3774,31 +3935,14 @@ def cmd_retire(args, log):
             current = str(item.get("status") or "queued")
             if current not in RETIRE_STATUSES:
                 raise QueueStateError(
-                    "retire applies only to queued, retry_later, failed, blocked or "
-                    "outcome_unknown items; PR %s is %s" % (args.pr, current))
+                    "retire applies only to queued, retry_later, failed, blocked, "
+                    "outcome_unknown or skipped items; PR %s is %s" % (args.pr, current))
             if _owner_for_item(item) is not None:
                 raise QueueStateError(
                     "PR %s still has a browser owner; finish the attempt before retiring"
                     % args.pr)
-            retired_at = now_utc()
-            reconciliation = {
-                "kind": "owner_retire",
-                "source": "owner",
-                "reason": reason,
-                "note": note,
-                "from_status": current,
-                "checked_at": retired_at,
-            }
-            item["status"] = "retired"
-            item["retired_reason"] = reason
-            item["retired_at"] = retired_at
-            if note:
-                item["retired_note"] = note
-            if item.get("attempt_id"):
-                _append_attempt_history(item, reconciliation)
-            for key in ("attempt_state", "outcome_unknown_at", "submit_started_at",
-                        "submit_started_attempt_id", "next_action"):
-                item.pop(key, None)
+            _retire_item(item, reason, note, kind="owner_retire", source="owner",
+                         from_status=current)
             items[idx] = item
             _write_queue_unlocked(args.queue, items)
     except (OSError, QueueStateError, ValueError) as exc:

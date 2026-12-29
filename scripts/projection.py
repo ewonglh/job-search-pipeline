@@ -81,7 +81,8 @@ QUEUE_ENUMS = {
     "tracker_sync": {"pending", "syncing", "synced", "error"},
     "snapshot_provenance": {"pending", "prepared", "verified", "complete",
                              "incomplete", "unknown"},
-    "attempt_state": {"authorized", "submitted", "outcome_unknown", "failed"},
+    "attempt_state": {"authorized", "submitted", "outcome_unknown", "failed",
+                      "blocked", "skipped", "retired"},
     "browser_ownership_status": {"active", "released", "unknown", "none"},
     "browser_ownership_legacy": {"true", "false"},
 }

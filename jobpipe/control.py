@@ -33,7 +33,8 @@ class ControlError(ValueError):
 
 RETRYABLE = ("blocked", "failed", "retry_later")
 DROP_STATUSES = ("queued", "retry_later", "blocked", "outcome_unknown")
-RETIREABLE = ("queued", "retry_later", "failed", "blocked", "outcome_unknown")
+RETIREABLE = ("queued", "retry_later", "failed", "blocked", "outcome_unknown",
+              "skipped")
 # Kept in sync with scripts/queue.py RETIRED_REASONS.
 RETIRED_REASONS = ("posting_closed", "stale_age", "duplicate", "policy_hold",
                    "ineligible", "owner_dropped", "bot_gate", "auth_required")
@@ -207,7 +208,7 @@ def retry(config, pr, note=""):
 
 
 def retire(config, pr, reason, note=""):
-    """Terminally retire one queued, retry_later, failed, blocked or unresolved row."""
+    """Terminally retire one queued, retry_later, failed, blocked, unresolved or skipped row."""
     _require_queue_mode(config, "retire")
     code = " ".join(str(reason or "").split())
     if code not in RETIRED_REASONS:
@@ -219,8 +220,8 @@ def retire(config, pr, reason, note=""):
     if current not in RETIREABLE:
         raise ControlError(
             "invalid_transition",
-            "retire applies only to queued, retry_later, failed, blocked or "
-            "outcome_unknown rows; PR #%s is %s" % (pr, current))
+            "retire applies only to queued, retry_later, failed, blocked, "
+            "outcome_unknown or skipped rows; PR #%s is %s" % (pr, current))
     args = ["retire", "--pr=%d" % int(pr), "--reason=%s" % code]
     text = " ".join(str(note or "").split())
     if text:

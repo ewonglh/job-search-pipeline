@@ -48,11 +48,11 @@ SENT = states.OUTCOMES | {S.SUBMITTED}
 
 
 def _rank(state):
-    """Duplicate precedence: outcome, submitted, active, blocked, skipped, failed."""
+    """Duplicate precedence: outcome, submitted, active, retired, blocked, skipped, failed."""
     if state in states.OUTCOMES:
-        return 6
-    return {S.SUBMITTED: 5, S.QUEUED: 4, S.CLAIMED: 4, S.BLOCKED: 3,
-            S.SKIPPED: 2, S.RETIRED: 2, S.FAILED: 1}.get(state, 0)
+        return 7
+    return {S.SUBMITTED: 6, S.QUEUED: 5, S.CLAIMED: 5, S.RETIRED: 4,
+            S.BLOCKED: 3, S.SKIPPED: 2, S.FAILED: 1}.get(state, 0)
 
 
 class LegacyError(ValueError):
