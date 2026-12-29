@@ -74,6 +74,7 @@ notify:
 # discover:
 #   boards: [internsg, ats]
 #   location_regex: '\b(?:london|uk|remote)\b'
+#   mcf_pages: 1
 #   page_sleep: 1.0
 # tailor:
 #   fetch_sleep: 0.5

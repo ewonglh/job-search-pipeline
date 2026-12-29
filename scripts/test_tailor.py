@@ -407,7 +407,7 @@ try:
 finally:
     t.fetch = _real_fetch3
 
-# API failures and empty descriptions are misses, not crashes or needs_jd
+# API failures and empty descriptions return None (the caller routes to needs_jd)
 for _response in ("{}", '{"description": ""}', '["not", "an", "object"]', "not json"):
     _real_fetch3 = t.fetch
     try:
