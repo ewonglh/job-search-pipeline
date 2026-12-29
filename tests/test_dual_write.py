@@ -697,7 +697,13 @@ class RetireTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         done = self.jobpipe(box, "retire", "--pr", "3", "--reason", "bot_gate")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(box.rows()[3]["status"], "retired")
+        item3 = box.rows()[3]
+        self.assertEqual(item3["status"], "retired")
+        self.assertNotIn("attempt_state", item3)
+        history3 = json.loads(item3.get("attempt_history") or "[]")
+        self.assertEqual(history3[-1]["attempt_id"], claimed["attempt_id"])
+        self.assertEqual(history3[-1]["reconciliation"]["kind"], "owner_retire")
+        self.assertEqual(history3[-1]["reconciliation"]["reason"], "bot_gate")
 
         # 4: retry_later -> retired; 5 is claimed by the same deferring walk so
         # its live owner can refuse retirement until finish releases it.

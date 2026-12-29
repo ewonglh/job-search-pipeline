@@ -1165,9 +1165,19 @@ def _next_step(stage, needs_item, policy):
     }.get(stage, "No action")
 
 
+def _application_status(row, app):
+    raw = _row_for_app(app) if app is not None else {}
+    return raw.get("stage") or raw.get("status") or row.get("status")
+
+
+def _application_is_retired(row, app):
+    status = _application_status(row, app)
+    return isinstance(status, str) and status.strip().casefold() == "retired"
+
+
 def _application_view_row(row, app, attempts, state, needs_item):
     stage = copy.funnel_stage_for_application(
-        row.get("status"), attempts, row.get("applied_date"))
+        _application_status(row, app), attempts, row.get("applied_date"))
     policy = _policy_for_row(state, row)
     hold = {
         "active": bool(policy.get("active")),
@@ -1176,7 +1186,8 @@ def _application_view_row(row, app, attempts, state, needs_item):
         "reason": policy.get("reason"),
     }
     key = row.get("application_key")
-    retired = _retired_plain(attempts)
+    retired = (_retired_plain(attempts)
+               if _application_is_retired(row, app) else None)
     next_step = _next_step(stage, needs_item, policy)
     if retired is not None:
         next_step = retired["headline"]
@@ -1453,7 +1464,8 @@ def build_application_detail_view(snapshot, key, now=None):
         timeline.append({
             "at": _iso_timestamp(_attempt_time(
                 attempt, "updated_at", "submitted_at", "outcome_unknown_at",
-                "blocked_at", "failed_at", "claimed_at", "enqueued_at")),
+                "retired_at", "blocked_at", "failed_at", "claimed_at",
+                "enqueued_at")),
             "label": "Queue attempt: {}".format(label),
             "detail": " · ".join(detail_bits),
         })

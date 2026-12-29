@@ -958,15 +958,26 @@ with tempfile.TemporaryDirectory() as _ttmp:
              "link": "https://fixture.invalid/jobs/1",
              "pr": "https://github.com/demo-user/resume/pull/1", "pr_number": 1,
              "enqueued_at": "2027-01-01T00:00:00Z"}
-    for _status, _extra in (
-            ("queued", {}),
-            ("retry_later", {"retry_after": "2027-02-01T00:00:00Z"}),
+    _seed_history = json.dumps([{
+        "attempt_id": "seed-attempt", "claimed_at": "2027-01-01T01:00:00Z",
+        "resolved_at": "2027-01-02T00:00:00Z",
+        "reconciliation": {"kind": "seed"}}])
+    for _status, _extra, _history_len in (
+            ("queued", {}, 0),
+            ("retry_later", {"retry_after": "2027-02-01T00:00:00Z"}, 0),
             ("failed", {"failure_evidence": "boom", "attempt_id": "a2",
-                        "attempt_state": "failed"}),
+                        "attempt_state": "failed",
+                        "claimed_at": "2027-01-01T01:00:00Z",
+                        "attempt_history": _seed_history}, 2),
             ("blocked", {"blocked_notes": "captcha", "attempt_id": "a1",
-                         "attempt_state": "blocked"}),
+                         "attempt_state": "blocked",
+                         "claimed_at": "2027-01-01T01:00:00Z",
+                         "attempt_history": _seed_history}, 2),
             ("outcome_unknown", {"attempt_id": "a3", "attempt_state": "outcome_unknown",
-                                 "browser_owner_released_attempt_id": "a3"})):
+                                 "outcome_unknown_at": "2027-01-03T00:00:00Z",
+                                 "submit_started_at": "2027-01-03T00:00:00Z",
+                                 "submit_started_attempt_id": "a3",
+                                 "browser_owner_released_attempt_id": "a3"}, 1)):
         q.write_queue(_tqueue, [dict(_base, status=_status, **_extra)])
         _out = io.StringIO()
         with contextlib.redirect_stdout(_out), contextlib.redirect_stderr(io.StringIO()):
@@ -980,6 +991,23 @@ with tempfile.TemporaryDirectory() as _ttmp:
         assert _item["retired_note"] == "closed by employer", _item
         assert q._utc_stamp(_item["retired_at"]) is not None, _item
         assert json.loads(_out.getvalue())["status"] == "retired"
+        assert not ({"attempt_state", "outcome_unknown_at", "submit_started_at",
+                     "submit_started_attempt_id", "next_action"} & set(_item)), _item
+        _history = json.loads(_item.get("attempt_history") or "[]")
+        assert len(_history) == _history_len, (_status, _history)
+        if _history_len:
+            if _status in ("failed", "blocked"):
+                assert _history[0]["reconciliation"]["kind"] == "seed", _history
+            assert _history[-1]["attempt_id"] == _extra["attempt_id"], _history
+            assert _history[-1]["reconciliation"]["kind"] == "owner_retire", _history
+            assert _history[-1]["reconciliation"]["source"] == "owner", _history
+            assert _history[-1]["reconciliation"]["reason"] == "posting_closed", _history
+            assert _history[-1]["reconciliation"]["note"] == "closed by employer", _history
+            assert _history[-1]["reconciliation"]["from_status"] == _status, _history
+            assert _history[-1]["reconciliation"]["checked_at"] == _item["retired_at"], _history
+            assert q._utc_stamp(_history[-1]["resolved_at"]) is not None, _history
+        else:
+            assert "attempt_history" not in _item, _item
         # Retired is terminal: retry, drop and retire again refuse.
         for _argv in (["retry", "--queue", _tqueue, "--pr", "1"],
                       ["drop", "--queue", _tqueue, "--pr", "1", "--note", "again"],

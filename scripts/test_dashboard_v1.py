@@ -669,6 +669,9 @@ class BuilderTests(unittest.TestCase):
 
     def test_needs_you_excludes_terminal_rows_and_keeps_actionable_failed(self):
         snapshot = synthetic_snapshot()
+        for app in snapshot["facts"]["applications"]:
+            if app["application_id"] == "app-beta":
+                app["row"].update(stage="Applied", status="applied")
         snapshot["facts"]["attempts"].extend([
             {"application_id": "app-beta", "status": "retired",
              "retired_reason": "posting_closed",
@@ -683,24 +686,54 @@ class BuilderTests(unittest.TestCase):
              "link": "https://example.invalid/jobs/beta"},
             {"application_id": "app-beta", "status": "rejected",
              "link": "https://example.invalid/jobs/beta"},
+            {"application_id": "app-gamma", "status": "retired",
+             "retired_reason": "posting_closed",
+             "retired_note": "employer closed it",
+             "retired_at": "2026-12-27T05:06:07Z",
+             "link": "https://example.invalid/jobs/gamma"},
         ])
+        snapshot["facts"]["applications"].append({
+            "application_id": "app-gamma",
+            "row": {"company": "Gamma Co", "role": "Data Intern",
+                    "status": "retired",
+                    "link": "https://example.invalid/jobs/gamma"},
+            "submission_date_claims": [], "submission_moments": [],
+            "resume_hash": None, "queue_rows": [],
+        })
         state = state_reader.load_state(today=date(2026, 12, 28))
         items = v1._derive_needs_you(snapshot, state, now=NOW)
         beta_key = explorer.opaque_key("app-beta")
-        self.assertNotIn(beta_key, {item["application_key"] for item in items})
+        gamma_key = explorer.opaque_key("app-gamma")
+        keys = {item["application_key"] for item in items}
+        self.assertNotIn(beta_key, keys)
+        self.assertNotIn(gamma_key, keys)
         self.assertNotIn("Closed by employer", [item["title"] for item in items])
         failed_key = explorer.opaque_key("app-unknown")
         failed = [item for item in items if item["application_key"] == failed_key]
         self.assertEqual([item["kind"] for item in failed], ["blocked"])
 
-        view = v1.build_applications_view(
-            snapshot, v1.parse_applications_query("q=beta"), now=NOW)
-        self.assertEqual(view["rows"][0]["next_step"], "Closed by employer")
-        self.assertEqual(view["rows"][0]["retired_reason"]["headline"],
-                         "Closed by employer")
-        detail = v1.build_application_detail_view(snapshot, beta_key, now=NOW)
+        # An Applied app keeps its own next step despite a duplicate retired row.
+        applied = v1.build_applications_view(
+            snapshot, v1.parse_applications_query("q=beta"), now=NOW)["rows"][0]
+        self.assertEqual(applied["stage"], "applied")
+        self.assertEqual(applied["next_step"], "Waiting for reply")
+        self.assertIsNone(applied["retired_reason"])
+        beta_detail = v1.build_application_detail_view(snapshot, beta_key, now=NOW)
         self.assertIn("Closed by employer",
-                      " ".join(entry["detail"] for entry in detail["timeline"]))
+                      " ".join(entry["detail"] for entry in beta_detail["timeline"]))
+
+        # An application that is itself retired uses the reason copy.
+        retired_row = v1.build_applications_view(
+            snapshot, v1.parse_applications_query("q=gamma"), now=NOW)["rows"][0]
+        self.assertEqual(retired_row["stage"], "dropped")
+        self.assertEqual(retired_row["next_step"], "Closed by employer")
+        self.assertEqual(retired_row["retired_reason"]["headline"],
+                         "Closed by employer")
+        detail = v1.build_application_detail_view(snapshot, gamma_key, now=NOW)
+        retired_timeline = [entry for entry in detail["timeline"]
+                            if entry["label"] == "Queue attempt: Retired"]
+        self.assertEqual(retired_timeline[0]["at"], "2026-12-27T05:06:07Z")
+        self.assertIn("Closed by employer", retired_timeline[0]["detail"])
         retired_rows = [row for row in detail["advanced"]["queue_rows"]
                         if row["status"] == "retired"]
         self.assertEqual([row["retired_reason"] for row in retired_rows],

@@ -105,7 +105,7 @@ def _queue_error(message):
         return ControlError(
             code, message,
             hint="finish or release the browser owner (queue.py finish-attempt) before "
-                 "retrying or reconciling")
+                 "retrying, retiring or reconciling")
     return ControlError(code, message)
 
 

@@ -3780,12 +3780,25 @@ def cmd_retire(args, log):
                 raise QueueStateError(
                     "PR %s still has a browser owner; finish the attempt before retiring"
                     % args.pr)
+            retired_at = now_utc()
+            reconciliation = {
+                "kind": "owner_retire",
+                "source": "owner",
+                "reason": reason,
+                "note": note,
+                "from_status": current,
+                "checked_at": retired_at,
+            }
             item["status"] = "retired"
             item["retired_reason"] = reason
-            item["retired_at"] = now_utc()
+            item["retired_at"] = retired_at
             if note:
                 item["retired_note"] = note
-            item.pop("next_action", None)
+            if item.get("attempt_id"):
+                _append_attempt_history(item, reconciliation)
+            for key in ("attempt_state", "outcome_unknown_at", "submit_started_at",
+                        "submit_started_attempt_id", "next_action"):
+                item.pop(key, None)
             items[idx] = item
             _write_queue_unlocked(args.queue, items)
     except (OSError, QueueStateError, ValueError) as exc:
