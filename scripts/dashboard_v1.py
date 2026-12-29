@@ -93,6 +93,7 @@ _LEGACY_STAGE_FALLBACKS = {
     "failed": "tailored",
     "blocked": "tailored",
     "skipped": "dropped",
+    "retired": "dropped",
     "outcome unverified": "applied",
     "outcome unknown": "applied",
 }
@@ -265,12 +266,13 @@ def _iso_timestamp(value):
 _LIVE_QUEUE_TEXT_FIELDS = {
     "company": 120, "role": 120, "source": 120, "status": 48,
     "attempt_state": 48, "blocker_code": 80, "attempt_id": 120,
+    "retired_reason": 48, "retired_note": 300,
 }
 _LIVE_QUEUE_TIME_FIELDS = (
     "submitted_at", "claimed_at", "enqueued_at", "failed_at", "blocked_at",
     "updated_at", "outcome_unknown_at", "skipped_at", "retried_at",
-    "retry_after", "approved_at", "browser_released_at", "tracker_synced_at",
-    "snapshot_prepared_at", "snapshot_finalized_at",
+    "retired_at", "retry_after", "approved_at", "browser_released_at",
+    "tracker_synced_at", "snapshot_prepared_at", "snapshot_finalized_at",
 )
 _LIVE_QUEUE_IDENTITY_FIELDS = (
     "company", "role", "source", "link", "pr", "pr_number")
@@ -628,8 +630,8 @@ def _rows_with_keys(snapshot):
 
 
 def _attempt_note(attempt):
-    for key in ("blocked_notes", "skip_note", "reason", "retry_later_reason",
-                "notes", "failure_evidence"):
+    for key in ("blocked_notes", "skip_note", "retired_note", "reason",
+                "retry_later_reason", "notes", "failure_evidence"):
         value = attempt.get(key)
         if isinstance(value, str) and value.strip():
             return _display(value, "", 300)
@@ -678,6 +680,12 @@ def _needs_item(prefix, ref, kind, severity, company, role, application_key,
     }
 
 
+# Terminal/non-actionable queue statuses never enter Needs You. ``failed`` and
+# ``blocked`` stay actionable until the owner retries, drops or retires them.
+_NON_ACTIONABLE_ATTEMPT_STATUSES = frozenset((
+    "retired", "skipped", "submitted", "withdrawn", "rejected"))
+
+
 def _derive_needs_you(snapshot, state, now=None):
     reference = _as_utc(now)
     snapshot_reference = (_parse_timestamp(snapshot.get("generated_at"))
@@ -719,6 +727,9 @@ def _derive_needs_you(snapshot, state, now=None):
         ref = [application_key or company, role, attempt.get("attempt_id"),
                status, attempt.get("claimed_at"), attempt.get("enqueued_at"),
                index]
+        if (status in _NON_ACTIONABLE_ATTEMPT_STATUSES
+                or attempt_state in _NON_ACTIONABLE_ATTEMPT_STATUSES):
+            continue
         if status == "outcome_unknown" or attempt_state == "outcome_unknown":
             description = copy.describe_reason("outcome_unknown", detail=note)
             since = _attempt_time(
@@ -1115,11 +1126,24 @@ def _last_update(row, attempts):
         if not isinstance(attempt, dict):
             continue
         for key in ("updated_at", "submitted_at", "outcome_unknown_at",
-                    "blocked_at", "failed_at", "claimed_at", "enqueued_at"):
+                    "retired_at", "blocked_at", "failed_at", "claimed_at",
+                    "enqueued_at"):
             parsed = _parse_timestamp(attempt.get(key))
             if parsed is not None and (latest is None or parsed > latest):
                 latest = parsed
     return latest.strftime("%Y-%m-%dT%H:%M:%SZ") if latest else None
+
+
+def _retired_plain(attempts):
+    """Plain-English copy for the newest retired attempt, or None."""
+    for attempt in reversed(attempts or ()):
+        if not isinstance(attempt, dict):
+            continue
+        if str(attempt.get("status") or "").strip().casefold() != "retired":
+            continue
+        return copy.describe_retired(
+            attempt.get("retired_reason"), _attempt_note(attempt))
+    return None
 
 
 def _next_step(stage, needs_item, policy):
@@ -1141,9 +1165,19 @@ def _next_step(stage, needs_item, policy):
     }.get(stage, "No action")
 
 
+def _application_status(row, app):
+    raw = _row_for_app(app) if app is not None else {}
+    return raw.get("stage") or raw.get("status") or row.get("status")
+
+
+def _application_is_retired(row, app):
+    status = _application_status(row, app)
+    return isinstance(status, str) and status.strip().casefold() == "retired"
+
+
 def _application_view_row(row, app, attempts, state, needs_item):
     stage = copy.funnel_stage_for_application(
-        row.get("status"), attempts, row.get("applied_date"))
+        _application_status(row, app), attempts, row.get("applied_date"))
     policy = _policy_for_row(state, row)
     hold = {
         "active": bool(policy.get("active")),
@@ -1152,6 +1186,11 @@ def _application_view_row(row, app, attempts, state, needs_item):
         "reason": policy.get("reason"),
     }
     key = row.get("application_key")
+    retired = (_retired_plain(attempts)
+               if _application_is_retired(row, app) else None)
+    next_step = _next_step(stage, needs_item, policy)
+    if retired is not None:
+        next_step = retired["headline"]
     return {
         "key": key,
         "company": row.get("company", "Company unknown"),
@@ -1160,9 +1199,10 @@ def _application_view_row(row, app, attempts, state, needs_item):
         "stage_label": copy.stage_label(stage),
         "stage_icon": copy.stage_icon(stage),
         "needs_you": needs_item is not None,
-        "next_step": _next_step(stage, needs_item, policy),
+        "next_step": next_step,
         "last_update": _last_update(row, attempts),
         "hold": hold,
+        "retired_reason": retired,
         "source": row.get("source", "Unknown source"),
         "href": _application_href(key),
     }
@@ -1408,8 +1448,12 @@ def build_application_detail_view(snapshot, key, now=None):
         label, _meaning = dashboard.APPLICATION_DETAIL_STATUS_LABELS.get(
             ("queue", queue_status), (queue_status or "Queue attempt", ""))
         blocker = attempt.get("blocker_code")
-        plain = copy.describe_reason(
-            blocker or queue_status, detail=_attempt_note(attempt))
+        if queue_status.casefold() == "retired":
+            plain = copy.describe_retired(
+                attempt.get("retired_reason"), _attempt_note(attempt))
+        else:
+            plain = copy.describe_reason(
+                blocker or queue_status, detail=_attempt_note(attempt))
         detail_bits = [plain["headline"]] if plain["headline"] else []
         if attempt.get("attempt_state"):
             state_label, _ = dashboard.APPLICATION_DETAIL_STATUS_LABELS.get(
@@ -1420,7 +1464,8 @@ def build_application_detail_view(snapshot, key, now=None):
         timeline.append({
             "at": _iso_timestamp(_attempt_time(
                 attempt, "updated_at", "submitted_at", "outcome_unknown_at",
-                "blocked_at", "failed_at", "claimed_at", "enqueued_at")),
+                "retired_at", "blocked_at", "failed_at", "claimed_at",
+                "enqueued_at")),
             "label": "Queue attempt: {}".format(label),
             "detail": " · ".join(detail_bits),
         })
@@ -1436,6 +1481,8 @@ def build_application_detail_view(snapshot, key, now=None):
         "status": _display(attempt.get("status"), "", 48),
         "attempt_state": _display(attempt.get("attempt_state"), "", 48),
         "blocker_code": _display(attempt.get("blocker_code"), "", 80),
+        "retired_reason": _display(attempt.get("retired_reason"), "", 48),
+        "retired_at": _iso_timestamp(attempt.get("retired_at")),
         "enqueued_at": _iso_timestamp(attempt.get("enqueued_at")),
         "claimed_at": _iso_timestamp(attempt.get("claimed_at")),
         "submitted_at": _iso_timestamp(attempt.get("submitted_at")),
@@ -1555,6 +1602,7 @@ def _activity_queue_title(status):
         "queued": "Added to submission queue",
         "retry_later": copy.describe_reason("retry_later")["headline"],
         "skipped": "Application skipped",
+        "retired": copy.describe_reason("retired")["headline"],
     }.get(status, "Queue record updated")
 
 
@@ -1577,9 +1625,12 @@ def _derive_activity(snapshot, state, now=None):
             title = copy.describe_reason(blocker, detail=note)["headline"]
         elif status == "failed" and blocker:
             title = copy.describe_reason(blocker, detail=note)["headline"]
+        elif status == "retired":
+            title = copy.describe_retired(
+                attempt.get("retired_reason"), note)["headline"]
         at_value = _attempt_time(
-            attempt, "submitted_at", "outcome_unknown_at", "blocked_at",
-            "failed_at", "claimed_at", "enqueued_at", "updated_at")
+            attempt, "submitted_at", "outcome_unknown_at", "retired_at",
+            "blocked_at", "failed_at", "claimed_at", "enqueued_at", "updated_at")
         items.append({
             "id": _stable_item_id("act", "queue", attempt.get("attempt_id"),
                                   application_key or company, role, status,

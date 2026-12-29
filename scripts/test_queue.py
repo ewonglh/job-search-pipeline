@@ -951,4 +951,104 @@ with tempfile.TemporaryDirectory() as _rtmp:
     with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
         assert q.main(["retry", "--queue", _rqueue, "--pr", "99"]) == 2
 
+# queue.py retire: eligible statuses become terminal; live owners and terminal rows refuse.
+with tempfile.TemporaryDirectory() as _ttmp:
+    _tqueue = os.path.join(_ttmp, "queue.yaml")
+    _base = {"company": "Retire Co", "role": "Intern", "source": "board",
+             "link": "https://fixture.invalid/jobs/1",
+             "pr": "https://github.com/demo-user/resume/pull/1", "pr_number": 1,
+             "enqueued_at": "2027-01-01T00:00:00Z"}
+    _seed_history = json.dumps([{
+        "attempt_id": "seed-attempt", "claimed_at": "2027-01-01T01:00:00Z",
+        "resolved_at": "2027-01-02T00:00:00Z",
+        "reconciliation": {"kind": "seed"}}])
+    for _status, _extra, _history_len in (
+            ("queued", {}, 0),
+            ("retry_later", {"retry_after": "2027-02-01T00:00:00Z"}, 0),
+            ("failed", {"failure_evidence": "boom", "attempt_id": "a2",
+                        "attempt_state": "failed",
+                        "claimed_at": "2027-01-01T01:00:00Z",
+                        "attempt_history": _seed_history}, 2),
+            ("blocked", {"blocked_notes": "captcha", "attempt_id": "a1",
+                         "attempt_state": "blocked",
+                         "claimed_at": "2027-01-01T01:00:00Z",
+                         "attempt_history": _seed_history}, 2),
+            ("outcome_unknown", {"attempt_id": "a3", "attempt_state": "outcome_unknown",
+                                 "outcome_unknown_at": "2027-01-03T00:00:00Z",
+                                 "submit_started_at": "2027-01-03T00:00:00Z",
+                                 "submit_started_attempt_id": "a3",
+                                 "browser_owner_released_attempt_id": "a3"}, 1)):
+        q.write_queue(_tqueue, [dict(_base, status=_status, **_extra)])
+        _out = io.StringIO()
+        with contextlib.redirect_stdout(_out), contextlib.redirect_stderr(io.StringIO()):
+            _rc = q.main(["retire", "--queue", _tqueue, "--pr", "1",
+                          "--reason", "posting_closed", "--note", "closed by employer",
+                          "--json"])
+        assert _rc == 0, (_status, _rc)
+        _item = q.load_queue(_tqueue)[0]
+        assert _item["status"] == "retired", _item
+        assert _item["retired_reason"] == "posting_closed", _item
+        assert _item["retired_note"] == "closed by employer", _item
+        assert q._utc_stamp(_item["retired_at"]) is not None, _item
+        assert json.loads(_out.getvalue())["status"] == "retired"
+        assert not ({"attempt_state", "outcome_unknown_at", "submit_started_at",
+                     "submit_started_attempt_id", "next_action"} & set(_item)), _item
+        _history = json.loads(_item.get("attempt_history") or "[]")
+        assert len(_history) == _history_len, (_status, _history)
+        if _history_len:
+            if _status in ("failed", "blocked"):
+                assert _history[0]["reconciliation"]["kind"] == "seed", _history
+            assert _history[-1]["attempt_id"] == _extra["attempt_id"], _history
+            assert _history[-1]["reconciliation"]["kind"] == "owner_retire", _history
+            assert _history[-1]["reconciliation"]["source"] == "owner", _history
+            assert _history[-1]["reconciliation"]["reason"] == "posting_closed", _history
+            assert _history[-1]["reconciliation"]["note"] == "closed by employer", _history
+            assert _history[-1]["reconciliation"]["from_status"] == _status, _history
+            assert _history[-1]["reconciliation"]["checked_at"] == _item["retired_at"], _history
+            assert q._utc_stamp(_history[-1]["resolved_at"]) is not None, _history
+        else:
+            assert "attempt_history" not in _item, _item
+        # Retired is terminal: retry, drop and retire again refuse.
+        for _argv in (["retry", "--queue", _tqueue, "--pr", "1"],
+                      ["drop", "--queue", _tqueue, "--pr", "1", "--note", "again"],
+                      ["retire", "--queue", _tqueue, "--pr", "1",
+                       "--reason", "duplicate"]):
+            _err = io.StringIO()
+            with contextlib.redirect_stderr(_err), contextlib.redirect_stdout(io.StringIO()):
+                _rc = q.main(_argv)
+            assert _rc == 2, (_argv, _rc)
+            assert _err.getvalue(), _argv
+        assert q.load_queue(_tqueue)[0]["status"] == "retired"
+    for _status, _extra in (
+            ("in_progress", {"attempt_id": "a4", "claim_owner": "runner",
+                             "claimed_at": q.now_utc()}),
+            ("submitted", {"attempt_id": "a5", "submitted_at": "2027-01-04"}),
+            ("skipped", {}),
+            ("retired", {"retired_reason": "duplicate"}),
+            ("outcome_unknown", {"attempt_id": "a6", "attempt_state": "outcome_unknown",
+                                 "browser_owner_attempt_id": "a6",
+                                 "runner_id": "runner", "session_ref": "session",
+                                 "lease_expires_at": "2099-01-01T00:00:00Z"})):
+        q.write_queue(_tqueue, [dict(_base, status=_status, **_extra)])
+        _err = io.StringIO()
+        with contextlib.redirect_stderr(_err), contextlib.redirect_stdout(io.StringIO()):
+            _rc = q.main(["retire", "--queue", _tqueue, "--pr", "1",
+                          "--reason", "posting_closed"])
+        assert _rc == 2 and "retire failed" in _err.getvalue(), (_status, _err.getvalue())
+        assert q.load_queue(_tqueue)[0]["status"] == _status, _status
+    # Invalid reason refused before any write.
+    q.write_queue(_tqueue, [dict(_base, status="failed")])
+    _err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(_err), contextlib.redirect_stdout(io.StringIO()):
+            q.main(["retire", "--queue", _tqueue, "--pr", "1", "--reason", "nonsense"])
+        raise AssertionError("invalid reason must be refused")
+    except SystemExit as _exc:
+        assert _exc.code == 2
+    assert q.load_queue(_tqueue)[0]["status"] == "failed"
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        assert q.main(["retire", "--queue", _tqueue, "--pr", "99",
+                       "--reason", "duplicate"]) == 2
+    assert q.load_queue(_tqueue)[0]["status"] == "failed"
+
 print("test_queue: all assertions passed")

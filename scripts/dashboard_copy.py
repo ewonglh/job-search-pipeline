@@ -73,7 +73,7 @@ for _key, _labels in (
     )),
     ("offer", ("offer", "offered", "accepted", "signed", "offer accepted")),
     ("rejected", ("rejected", "rejection", "withdrawn", "declined")),
-    ("dropped", ("skipped", "dropped", "skip", "closed")),
+    ("dropped", ("skipped", "dropped", "skip", "closed", "retired")),
 ):
     for _label in _labels:
         _STAGE_CODES[_normalise(_label)] = _key
@@ -193,6 +193,11 @@ _REASON_COPY = {
         "The application attempt failed",
         "The last submission attempt did not finish.",
         "Read the note, then retry or drop it.",
+    ),
+    "retired": (
+        "Retired",
+        "This queue item was retired and needs no further action.",
+        "No action is needed.",
     ),
     "retry_later": (
         "This one could not be claimed yet",
@@ -617,3 +622,70 @@ def describe_reason(code=None, detail=None, verdict=None):
             "known": False,
         }
     return _copy(canonical, headline, explanation, next_action)
+
+
+# Retired is terminal: plain-language copy keyed by the stored retired_reason.
+RETIRED_REASON_COPY = {
+    "posting_closed": (
+        "Closed by employer",
+        "The employer closed this posting, so there is nothing left to apply to.",
+        "No action is needed.",
+    ),
+    "stale_age": (
+        "Too old to apply",
+        "The posting is older than the age limit, so the pipeline will not apply.",
+        "No action is needed.",
+    ),
+    "duplicate": (
+        "Duplicate posting",
+        "Another queue row already covers this same posting.",
+        "Open the other application for this posting.",
+    ),
+    "policy_hold": (
+        "Held by policy",
+        "An employer hold or block covers this posting, so it will not be submitted.",
+        "Lift the hold if you want to apply there again.",
+    ),
+    "ineligible": (
+        "Not eligible",
+        "This posting does not match the eligibility rules, so it was set aside.",
+        "No action is needed unless your profile changes.",
+    ),
+    "owner_dropped": (
+        "You dropped this",
+        "You decided not to apply to this posting.",
+        "No action is needed.",
+    ),
+    "bot_gate": (
+        "Stopped by a site check",
+        "The application site stopped the automated attempt at a check it cannot pass.",
+        "Apply by hand if the posting is still open.",
+    ),
+    "auth_required": (
+        "Sign-in needed",
+        "The application site needs you to sign in or create an account first.",
+        "Apply by hand after signing in.",
+    ),
+}
+
+
+def describe_retired(reason=None, detail=None):
+    """Map a retired_reason code (and optional note) to plain-English copy.
+
+    Returns the same shape as ``describe_reason``. An unknown or missing reason
+    keeps the stored note without claiming a cause.
+    """
+    key = _code_key(reason)
+    note = " ".join(str(detail or "").split())
+    if key in RETIRED_REASON_COPY:
+        headline, explanation, next_action = RETIRED_REASON_COPY[key]
+        return _copy("retired_" + key, headline, explanation, next_action)
+    explanation = _shorten(note, 320) if note else (
+        "This queue item was retired and needs no further action.")
+    return {
+        "reason_code": key or "retired",
+        "headline": "Retired",
+        "explanation": explanation,
+        "next_action": "No action is needed.",
+        "known": False,
+    }

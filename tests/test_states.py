@@ -16,21 +16,22 @@ from jobpipe.states import ApprovalError, State, TransitionError, transition  # 
 
 # Written out by hand, so an accidental edit of TRANSITIONS fails here.
 LEGAL = {
-    "discovered": "ranked skipped blocked failed",
-    "ranked": "selected skipped blocked failed",
-    "selected": "tailoring skipped blocked failed",
-    "tailoring": "in_review skipped blocked failed",
-    "in_review": "approved tailoring skipped blocked failed",
-    "approved": "queued in_review skipped blocked failed",
-    "queued": "claimed skipped blocked failed",
-    "claimed": "submitted queued skipped blocked failed",
+    "discovered": "ranked skipped blocked failed retired",
+    "ranked": "selected skipped blocked failed retired",
+    "selected": "tailoring skipped blocked failed retired",
+    "tailoring": "in_review skipped blocked failed retired",
+    "in_review": "approved tailoring skipped blocked failed retired",
+    "approved": "queued in_review skipped blocked failed retired",
+    "queued": "claimed skipped blocked failed retired",
+    "claimed": "submitted queued skipped blocked failed retired",
     "submitted": "interview rejected offer withdrawn",
     "interview": "offer rejected withdrawn",
     "offer": "withdrawn",
     "rejected": "", "withdrawn": "",
     "skipped": "ranked",
-    "blocked": "ranked selected tailoring in_review queued submitted skipped failed",
-    "failed": "ranked selected tailoring in_review queued skipped blocked",
+    "blocked": "ranked selected tailoring in_review queued submitted skipped failed retired",
+    "failed": "ranked selected tailoring in_review queued skipped blocked retired",
+    "retired": "",
 }
 HASHES = {name: str(n) * (40 if n < 3 else 64) for n, name in enumerate(states.HASHES, 1)}
 T0 = "2027-01-01T00:00:00Z"

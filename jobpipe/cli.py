@@ -31,7 +31,7 @@ LANES = collections.OrderedDict((
 # Lanes that 'jobpipe run' may dispatch. 'shadow-diff' is a jobpipe command
 # rather than a script lane and is handled separately.
 RUN_LANES = ("discover", "rank", "tailor", "automerge", "enqueue", "shadow-diff")
-JSON_ERROR_COMMANDS = frozenset(("retry", "reconcile", "hold", "unhold", "run"))
+JSON_ERROR_COMMANDS = frozenset(("retry", "retire", "reconcile", "hold", "unhold", "run"))
 # Lanes built on pull requests, and what replaces them with 'approval: local'.
 GITHUB_LANES = {
     "tailor": "jobpipe agent tailor ID", "review": "jobpipe agent review ID",
@@ -328,6 +328,16 @@ def cmd_retry(args):
         _print_json({"ok": True, "action": "retry", "pr": args.pr, "item": item})
     else:
         print("queued: PR #%s %s" % (args.pr, item.get("company", "")))
+    return 0
+
+
+def cmd_retire(args):
+    item = control.retire(cfg.load(args.config), args.pr, args.reason, args.note)
+    if args.json:
+        _print_json({"ok": True, "action": "retire", "pr": args.pr,
+                     "reason": args.reason, "item": item})
+    else:
+        print("retired: PR #%s %s" % (args.pr, item.get("company", "")))
     return 0
 
 
@@ -674,6 +684,15 @@ def build_parser(json_errors=False):
                               "when it starts with '-')")
     command.add_argument("--json", action="store_true", help="print the result as JSON")
     command.set_defaults(run=cmd_retry)
+    command = add("retire", "terminally retire a non-terminal queue item")
+    command.add_argument("--pr", type=int, required=True, metavar="N", help="PR number of the item")
+    command.add_argument("--reason", required=True, metavar="CODE",
+                         help="why it is retired: " + ", ".join(control.RETIRED_REASONS))
+    command.add_argument("--note", default="", metavar="TEXT",
+                         help="optional note recorded with the retirement "
+                              "(use --note=<TEXT> when it starts with '-')")
+    command.add_argument("--json", action="store_true", help="print the result as JSON")
+    command.set_defaults(run=cmd_retire)
     command = add("reconcile", "resolve an outcome_unknown queue item from owner evidence")
     command.add_argument("--pr", type=int, required=True, metavar="N", help="PR number of the item")
     command.add_argument("--outcome", required=True, metavar="{sent,not_sent}",

@@ -33,6 +33,10 @@ class ControlError(ValueError):
 
 RETRYABLE = ("blocked", "failed", "retry_later")
 DROP_STATUSES = ("queued", "retry_later", "blocked", "outcome_unknown")
+RETIREABLE = ("queued", "retry_later", "failed", "blocked", "outcome_unknown")
+# Kept in sync with scripts/queue.py RETIRED_REASONS.
+RETIRED_REASONS = ("posting_closed", "stale_age", "duplicate", "policy_hold",
+                   "ineligible", "owner_dropped", "bot_gate", "auth_required")
 DASHBOARD_RUN_LANES = ("discover", "rank", "tailor", "automerge", "enqueue",
                        "shadow-diff")
 _SENT_RE = re.compile(
@@ -71,8 +75,8 @@ def _run_queue(config, args):
 def _queue_message(stderr):
     lines = [line.strip() for line in (stderr or "").splitlines() if line.strip()]
     line = lines[-1] if lines else ""
-    for prefix in ("queue: retry failed: ", "queue: reconcile blocked: ",
-                   "queue: operation failed closed: "):
+    for prefix in ("queue: retry failed: ", "queue: retire failed: ",
+                   "queue: reconcile blocked: ", "queue: operation failed closed: "):
         if line.startswith(prefix):
             return line[len(prefix):]
     if line.startswith("queue: "):
@@ -101,7 +105,7 @@ def _queue_error(message):
         return ControlError(
             code, message,
             hint="finish or release the browser owner (queue.py finish-attempt) before "
-                 "retrying or reconciling")
+                 "retrying, retiring or reconciling")
     return ControlError(code, message)
 
 
@@ -200,6 +204,35 @@ def retry(config, pr, note=""):
         return json.loads(proc.stdout)
     except ValueError:
         raise ControlError("queue_error", "queue.py retry returned invalid JSON") from None
+
+
+def retire(config, pr, reason, note=""):
+    """Terminally retire one queued, retry_later, failed, blocked or unresolved row."""
+    _require_queue_mode(config, "retire")
+    code = " ".join(str(reason or "").split())
+    if code not in RETIRED_REASONS:
+        raise ControlError(
+            "invalid_argument",
+            "reason must be one of: %s" % ", ".join(RETIRED_REASONS))
+    row = find_row(config, pr)
+    current = str(row.get("status") or "queued")
+    if current not in RETIREABLE:
+        raise ControlError(
+            "invalid_transition",
+            "retire applies only to queued, retry_later, failed, blocked or "
+            "outcome_unknown rows; PR #%s is %s" % (pr, current))
+    args = ["retire", "--pr=%d" % int(pr), "--reason=%s" % code]
+    text = " ".join(str(note or "").split())
+    if text:
+        args.append("--note=%s" % text)
+    args.append("--json")
+    proc = _run_queue(config, args)
+    if proc.returncode:
+        raise _queue_error(_queue_message(proc.stderr))
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        raise ControlError("queue_error", "queue.py retire returned invalid JSON") from None
 
 
 def _observation(outcome, note):

@@ -27,6 +27,7 @@ QUEUE_STATES = {
     "outcome_unknown": S.BLOCKED,   # may have been sent, so never claimable
     "failed": S.FAILED,
     "skipped": S.SKIPPED,
+    "retired": S.RETIRED,
 }
 TRACKER_STATES = {
     "applied": S.SUBMITTED, "submitted": S.SUBMITTED,
@@ -51,7 +52,7 @@ def _rank(state):
     if state in states.OUTCOMES:
         return 6
     return {S.SUBMITTED: 5, S.QUEUED: 4, S.CLAIMED: 4, S.BLOCKED: 3,
-            S.SKIPPED: 2, S.FAILED: 1}.get(state, 0)
+            S.SKIPPED: 2, S.RETIRED: 2, S.FAILED: 1}.get(state, 0)
 
 
 class LegacyError(ValueError):
@@ -146,6 +147,12 @@ def rank_members(members):
 
 def _reason(member):
     row, state = member["row"], member["state"]
+    if state is S.RETIRED:
+        code = str(row.get("retired_reason") or "").strip()
+        note = str(row.get("retired_note") or "").strip()
+        if code and note:
+            return "%s: %s" % (code, note)
+        return code or note or "legacy retired"
     if state not in (S.BLOCKED, S.FAILED, S.SKIPPED):
         return ""
     status = str(row.get("status") or "")

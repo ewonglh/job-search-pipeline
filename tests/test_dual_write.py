@@ -619,6 +619,138 @@ class DropTests(unittest.TestCase):
         self.assertEqual(box.rows()[1]["status"], "skipped")
 
 
+class RetireTests(unittest.TestCase):
+    """jobpipe retire resolves shadow_db from config and mirrors terminal rows."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def box(self, name="box", prs=(1, 2, 3, 4, 5)):
+        box = Sandbox(self.tmp / name, prs)
+        box.shadow = box.state / "mirror.sqlite3"
+        box.config.write_text(box.config.read_text() + "shadow_db: %s\n" % box.shadow)
+        return box
+
+    def run_box(self, box, *args):
+        return box.run(*args, shadow=box.shadow)
+
+    def app(self, box, number):
+        with contextlib.closing(db.connect_readonly(box.shadow)) as conn:
+            return conn.execute("SELECT * FROM applications WHERE pr_number = ?",
+                                (number,)).fetchone()
+
+    def moves(self, box, number):
+        with contextlib.closing(db.connect_readonly(box.shadow)) as conn:
+            return [row["to_state"] for row in conn.execute(
+                "SELECT to_state FROM events WHERE application_id = ? ORDER BY id",
+                (self.app(box, number)["id"],))]
+
+    def jobpipe(self, box, *args):
+        env = dict(box.env)
+        env.pop("JOBPIPE_SHADOW_DB", None)
+        env["PYTHONPATH"] = str(ROOT)
+        return subprocess.run(
+            [sys.executable, "-m", "jobpipe", *args, "--config", str(box.config)],
+            cwd=str(ROOT), env=env, capture_output=True, text=True)
+
+    def test_jobpipe_retire_transitions_eligible_rows_and_dual_writes(self):
+        box = self.box()
+        self.assertEqual(self.run_box(box, "init").returncode, 0)
+        self.assertEqual(self.run_box(box, "enqueue").returncode, 0)
+
+        # 1: queued -> retired with reason and note; dual-write reaches retired.
+        done = self.jobpipe(box, "retire", "--pr", "1", "--reason", "posting_closed",
+                            "--note", "employer closed the posting", "--json")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        payload = json.loads(done.stdout)
+        self.assertEqual(payload["action"], "retire")
+        item = payload["item"]
+        self.assertEqual((item["status"], item["retired_reason"], item["retired_note"]),
+                         ("retired", "posting_closed", "employer closed the posting"))
+        self.assertRegex(item["retired_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        self.assertEqual(self.app(box, 1)["state"], "retired")
+        self.assertEqual(self.moves(box, 1)[-1], "retired")
+
+        # 2: failed -> retired.
+        done = self.run_box(box, "status", "--pr", "2", "--status", "failed",
+                            "--notes", "wrong variant")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.jobpipe(box, "retire", "--pr", "2", "--reason", "stale_age")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(box.rows()[2]["status"], "retired")
+        self.assertEqual(self.app(box, 2)["state"], "retired")
+
+        # 3: blocked (browser owner released) -> retired.
+        claimed = json.loads(self.run_box(box, "claim", "--pr", "3", *RUNNER,
+                                          "--json").stdout)
+        attempt = ["--pr", "3", "--attempt-id", claimed["attempt_id"]]
+        done = self.run_box(box, "status", "--status", "blocked", "--notes",
+                            "captcha blocked the form from loading",
+                            "--evidence-source", "application form page",
+                            "--evidence-observation",
+                            "captcha blocked the form from loading", *(attempt + RUNNER))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.run_box(box, "finish-attempt", *(attempt + RUNNER + [
+            "--termination-evidence", "{}"]))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.jobpipe(box, "retire", "--pr", "3", "--reason", "bot_gate")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        item3 = box.rows()[3]
+        self.assertEqual(item3["status"], "retired")
+        self.assertNotIn("attempt_state", item3)
+        history3 = json.loads(item3.get("attempt_history") or "[]")
+        self.assertEqual(history3[-1]["attempt_id"], claimed["attempt_id"])
+        self.assertEqual(history3[-1]["reconciliation"]["kind"], "owner_retire")
+        self.assertEqual(history3[-1]["reconciliation"]["reason"], "bot_gate")
+
+        # 4: retry_later -> retired; 5 is claimed by the same deferring walk so
+        # its live owner can refuse retirement until finish releases it.
+        box.gates.write_text('- company_aliases: [Example 4]\n  gate_until: "2099-12-31"\n'
+                             '  reason: "owner said no"\n')
+        deferred = self.run_box(box, "claim", "--next", "--defer-unclaimable", "--json",
+                                *RUNNER)
+        self.assertEqual(deferred.returncode, 0, deferred.stderr)
+        data = json.loads(deferred.stdout)
+        self.assertEqual(data["deferred"][0]["status"], "retry_later")
+        claimed = data["claim"]
+        self.assertEqual(claimed["pr_number"], 5)
+        box.gates.write_text("[]\n")
+        done = self.jobpipe(box, "retire", "--pr", "4", "--reason", "policy_hold")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(box.rows()[4]["status"], "retired")
+
+        done = self.jobpipe(box, "retire", "--pr", "5", "--reason", "auth_required")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("retire applies only", done.stderr)
+        attempt = ["--pr", "5", "--attempt-id", claimed["attempt_id"]]
+        done = self.run_box(box, "finish-attempt", *(attempt + RUNNER + [
+            "--termination-evidence", "{}"]))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(box.rows()[5]["status"], "outcome_unknown")
+        done = self.jobpipe(box, "retire", "--pr", "5", "--reason", "auth_required")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(box.rows()[5]["status"], "retired")
+        self.assertEqual(self.app(box, 5)["state"], "retired")
+
+        code, report = box.diff()
+        self.assertEqual(code, 0, report)
+
+        # Retired is terminal and cannot be retried, claimed or dropped again.
+        for args in (["retire", "--pr", "1", "--reason", "duplicate"],
+                     ["retry", "--pr", "1"], ["drop", "--pr", "1", "--note", "again"]):
+            done = self.jobpipe(box, *args)
+            self.assertEqual(done.returncode, 2, args)
+        done = self.run_box(box, "claim", "--pr", "1", *RUNNER, "--json")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(box.rows()[1]["status"], "retired")
+        # Unknown reason codes are refused.
+        done = self.jobpipe(box, "retire", "--pr", "999", "--reason", "posting_closed")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("PR #999", done.stderr)
+
+
 class PolicyDiffTests(unittest.TestCase):
     GATES = ('- company_aliases: [Capped, Capped Labs]\n  host: jobs.capped.example\n'
              '  gate_until: "2027-01-10"\n  reason: "two a year"\n')
