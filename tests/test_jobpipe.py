@@ -77,7 +77,7 @@ class ConfigTests(unittest.TestCase):
             cdp_url="http://127.0.0.1:9222",
             github={"repo": "example-user/resume", "url": "git@example.com:example-user/resume.git",
                     "doctrine_repo": "example-user/doctrine"},
-            discover={"location_regex": r"\blondon\b", "pages": 3, "page_sleep": 0.5},
+            discover={"location_regex": r"\blondon\b", "page_sleep": 0.5},
             tailor={"fetch_sleep": 2}, drain={"browser_verifier": "/opt/verify --strict"},
             email={"address": "someone@example.com", "folders": ["INBOX", "Archive"]})
         expected = {
@@ -91,7 +91,7 @@ class ConfigTests(unittest.TestCase):
             "JOBSEARCH_GH_REPO": "example-user/resume",
             "JOBSEARCH_REPO_URL": "git@example.com:example-user/resume.git",
             "JOBSEARCH_DOCTRINE_REPO": "example-user/doctrine",
-            "JOBSEARCH_LOCATION_RE": r"\blondon\b", "JOBSEARCH_PAGES": "3",
+            "JOBSEARCH_LOCATION_RE": r"\blondon\b",
             "JOBSEARCH_PAGE_SLEEP": "0.5", "JOBSEARCH_TAILOR_SLEEP": "2",
             "JOBSEARCH_BROWSER_OWNERSHIP_VERIFIER": "/opt/verify --strict",
             "JOBSEARCH_EMAIL_ADDRESS": "someone@example.com",
@@ -178,7 +178,7 @@ class ConfigTests(unittest.TestCase):
                 self.load(**{key: value})
         for section, key, value in (
                 ("github", "repo", "no-slash"), ("discover", "location_regex", "("),
-                ("discover", "pages", 1.5), ("discover", "page_sleep", True),
+                ("discover", "page_sleep", True),
                 ("email", "folders", "INBOX"), ("email", "folders", [])):
             with self.subTest(key=key), self.assertRaisesRegex(
                     cfg.ConfigError, r"^%s\.%s: " % (section, key)):
