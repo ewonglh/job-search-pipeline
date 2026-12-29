@@ -51,7 +51,7 @@ TRANSITIONS = {
     S.OFFER: {S.WITHDRAWN},
     S.REJECTED: set(),
     S.WITHDRAWN: set(),
-    S.SKIPPED: {S.RANKED},                               # owner reconsidered
+    S.SKIPPED: {S.RANKED, S.RETIRED},                    # owner reconsidered or retired
     # Never straight to approved: a parked row goes back through review.
     S.BLOCKED: {S.RANKED, S.SELECTED, S.TAILORING, S.IN_REVIEW, S.QUEUED, S.SUBMITTED,
                 S.SKIPPED, S.FAILED, S.RETIRED},

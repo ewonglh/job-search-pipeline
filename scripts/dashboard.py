@@ -99,6 +99,8 @@ def _build_detail_status_labels():
         "outcome_unknown": queue_copy["outcome_unknown"],
         "failed": ("Attempt marked failed", "The attempt state is marked failed."),
         "blocked": queue_copy["blocked"],
+        "skipped": queue_copy["skipped"],
+        "retired": queue_copy["retired"],
     }
     for code in projection.QUEUE_ENUMS.get("attempt_state", set()):
         labels[("attempt_state", code)] = attempt_copy[code]

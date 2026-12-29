@@ -505,11 +505,15 @@ try:
         q.main(["next", "--queue", qfile, "--json"])
     assert json.loads(buf.getvalue())["pr_number"] == 14
 
-    # A pre-claim failure is terminal; generic notes and --force cannot reopen it.
+    # A pre-claim failure is terminal; a closed posting retires it directly and
+    # generic notes and --force cannot reopen it.
     assert q.main(["status", "--queue", qfile, "--pr", "14",
                    "--status", "failed"]) == 2
     assert q.main(["status", "--queue", qfile, "--pr", "14",
                    "--status", "failed", "--notes", "posting closed"]) == 0
+    _it14 = [it for it in q.load_queue(qfile) if it["pr_number"] == 14][0]
+    assert _it14["status"] == "retired", _it14
+    assert _it14["retired_reason"] == "posting_closed", _it14
     assert q.main(["status", "--queue", qfile, "--pr", "14",
                    "--status", "queued", "--force"]) == 2
 
@@ -973,6 +977,8 @@ with tempfile.TemporaryDirectory() as _ttmp:
                          "attempt_state": "blocked",
                          "claimed_at": "2027-01-01T01:00:00Z",
                          "attempt_history": _seed_history}, 2),
+            ("skipped", {"skip_note": "owner dropped it",
+                         "skipped_at": "2027-01-02T00:00:00Z"}, 0),
             ("outcome_unknown", {"attempt_id": "a3", "attempt_state": "outcome_unknown",
                                  "outcome_unknown_at": "2027-01-03T00:00:00Z",
                                  "submit_started_at": "2027-01-03T00:00:00Z",
@@ -1023,7 +1029,6 @@ with tempfile.TemporaryDirectory() as _ttmp:
             ("in_progress", {"attempt_id": "a4", "claim_owner": "runner",
                              "claimed_at": q.now_utc()}),
             ("submitted", {"attempt_id": "a5", "submitted_at": "2027-01-04"}),
-            ("skipped", {}),
             ("retired", {"retired_reason": "duplicate"}),
             ("outcome_unknown", {"attempt_id": "a6", "attempt_state": "outcome_unknown",
                                  "browser_owner_attempt_id": "a6",
@@ -1050,5 +1055,74 @@ with tempfile.TemporaryDirectory() as _ttmp:
         assert q.main(["retire", "--queue", _tqueue, "--pr", "99",
                        "--reason", "duplicate"]) == 2
     assert q.load_queue(_tqueue)[0]["status"] == "failed"
+
+# queue.py status: terminal failures route to retired + reason_code; recoverable
+# failures and generic pre-claim failures stay failed.
+with tempfile.TemporaryDirectory() as _atmp:
+    _aqueue = os.path.join(_atmp, "queue.yaml")
+    _abase = {"company": "Auto Retire Co", "role": "Intern", "source": "board",
+              "link": "https://fixture.invalid/jobs/2",
+              "pr": "https://github.com/demo-user/resume/pull/2", "pr_number": 2,
+              "enqueued_at": "2027-01-01T00:00:00Z"}
+    for _note, _code in (
+            ("the posting is closed to applicants", "posting_closed"),
+            ("posting discovered 2026-11-15 is older than 7 days", "stale_age"),
+            ("duplicate of an existing application", "duplicate"),
+            ("an owner application cap is active for this posting", "policy_hold"),
+            ("current eligibility is ineligible; claim requires eligible", "ineligible"),
+            ("posting is on the owner's skip list", "owner_dropped"),
+            ("owner directive: do not apply to Valsea", "owner_dropped"),
+            ("On hold per owner directive: non-summer window", "policy_hold"),
+            ("permanent owner cap on this company", "policy_hold"),
+            ("hCaptcha blocked the form before submit", "bot_gate"),
+            ("hCaptcha widget blocked the form before submit", "bot_gate"),
+            ("captcha gate on the employer form", "bot_gate"),
+            ("Workday sign-in required before applying", "auth_required"),
+            ("Workday requires sign-in before applying", "auth_required"),
+            ("employer requires login", "auth_required"),
+            ("sign-in gate before applying", "auth_required"),
+            ("Workday account/sign-in wall: stored credentials rejected",
+             "auth_required")):
+        q.write_queue(_aqueue, [dict(_abase, status="queued")])
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            _rc = q.main(["status", "--queue", _aqueue, "--pr", "2",
+                          "--status", "failed", "--notes", _note])
+        assert _rc == 0, (_note, _rc)
+        _item = q.load_queue(_aqueue)[0]
+        assert _item["status"] == "retired", (_note, _item)
+        assert _item["retired_reason"] == _code, (_note, _item)
+        assert _item["retired_note"] == _note, (_note, _item)
+        assert q._utc_stamp(_item["retired_at"]) is not None, _item
+    for _note in ("the form returned an error", "resume upload widget failed",
+                  "current eligibility requires owner review: credit_unknown",
+                  "the job board did not respond",
+                  "claim refused availability_conflict; manual apply or skip",
+                  "Owner approved; eligibility gate judged posting ineligible; owner decision",
+                  "the employer sign-in form failed to load due to a network timeout; retry later",
+                  "upload failed: rate limit reached while saving resume",
+                  "form session token too old; reload the page and retry",
+                  "the captcha widget failed to load; retry after page refresh",
+                  "policy hold until 2027-01-01",
+                  "a temporary owner application hold is active until 2030-01-01"):
+        q.write_queue(_aqueue, [dict(_abase, status="queued")])
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            _rc = q.main(["status", "--queue", _aqueue, "--pr", "2",
+                          "--status", "failed", "--notes", _note])
+        assert _rc == 0, (_note, _rc)
+        _item = q.load_queue(_aqueue)[0]
+        assert _item["status"] == "failed", (_note, _item)
+        assert "retired_reason" not in _item, _item
+    # An owner-initiated drop remains a non-terminal skip.
+    q.write_queue(_aqueue, [dict(_abase, status="queued")])
+    with contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(io.StringIO()):
+        _rc = q.main(["drop", "--queue", _aqueue, "--pr", "2",
+                      "--note", "owner dropped this posting"])
+    assert _rc == 0
+    _item = q.load_queue(_aqueue)[0]
+    assert _item["status"] == "skipped", _item
+    assert "retired_reason" not in _item, _item
 
 print("test_queue: all assertions passed")

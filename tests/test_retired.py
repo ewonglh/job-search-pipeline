@@ -57,7 +57,7 @@ class RetiredStateTests(unittest.TestCase):
                                            (app,)).fetchone()["state"], "retired")
 
     def test_retired_is_reachable_from_active_and_parked_states(self):
-        for source in ("discovered", "queued", "claimed", "blocked", "failed"):
+        for source in ("discovered", "queued", "claimed", "blocked", "failed", "skipped"):
             with self.subTest(source=source):
                 app = self.app(source)
                 row = transition(self.conn, app, State.RETIRED, actor="test",
@@ -117,6 +117,34 @@ class RetiredShadowTests(unittest.TestCase):
         self.assertEqual(repeat["applications"],
                          {"created": 0, "updated": 0, "unchanged": 3, "kept": 0})
         self.assertTrue(self.diff()["ok"])
+
+    def test_retired_outranks_skipped_history_and_repairs_cleanly(self):
+        retired_row = queued(5, "retired", retired_reason="posting_closed",
+                             retired_at="2027-01-03T00:00:00Z")
+        skipped_row = {"company": "Example 5", "role": "Intern",
+                       "link": URL + "5", "pr_number": 5,
+                       "skipped_at": "2027-01-02", "reason": "closed"}
+        (self.files["skipped_path"]).write_text(yaml([skipped_row]), encoding="utf-8")
+
+        # An older import recorded this posting as skipped while the queue row
+        # was still failed; the retired queue row must now win.
+        self.files["queue_path"].write_text(
+            yaml([queued(5, "skipped")]), encoding="utf-8")
+        self.run_import()
+        self.assertEqual(self.conn.execute(
+            "SELECT state FROM applications WHERE pr_number = 5").fetchone()["state"],
+            "skipped")
+
+        self.files["queue_path"].write_text(yaml([retired_row]), encoding="utf-8")
+        report = self.diff()
+        self.assertFalse(report["ok"])
+        summary = self.run_import()
+        self.assertEqual(summary["applications"]["updated"], 1)
+        stored = self.conn.execute(
+            "SELECT * FROM applications WHERE pr_number = 5").fetchone()
+        self.assertEqual((stored["state"], stored["reason"]),
+                         ("retired", "posting_closed"))
+        self.assertTrue(self.diff()["ok"], self.diff()["mismatches"])
 
     def test_retired_row_without_reason_still_maps_cleanly(self):
         row = queued(4, "retired", retired_note="legacy owner decision")

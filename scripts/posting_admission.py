@@ -6,6 +6,9 @@ import urllib.parse
 
 from config import int_setting
 
+# A date this far out means a permanent gate; kept in sync with jobpipe.migrate.
+PERMANENT_GATE_FROM = "2099-01-01"
+
 
 def configured_max_age_days():
     """Read and validate the command's posting age limit once at its boundary."""
@@ -38,7 +41,7 @@ def freshness_exclusion(posting, today=None, max_age_days=None):
 
 
 def owner_control_exclusion(posting, skipped=(), gates=(), today=None):
-    """Return a reason when an owner skip or active employer cap blocks a posting."""
+    """Return a reason when an owner skip, temporary hold or permanent cap blocks a posting."""
     import application_identity as identity
 
     link = identity.normalize_posting_url(posting.get("link"))
@@ -76,6 +79,8 @@ def owner_control_exclusion(posting, skipped=(), gates=(), today=None):
         cap_host = str(gate.get("host") or "").strip().lower().lstrip(".")
         if ((company and company in cap_names)
                 or (cap_host and (host == cap_host or host.endswith("." + cap_host)))):
+            if until and until < PERMANENT_GATE_FROM:
+                return "a temporary owner application hold is active until " + until
             return "an owner application cap is active for this posting"
     return None
 

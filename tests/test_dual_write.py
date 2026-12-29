@@ -226,7 +226,7 @@ class LifecycleTests(unittest.TestCase):
         step("begin-submit", *(again + RUNNER))
         step("status", "--status", "submitted", *(again + RUNNER + CONFIRMED))
         finish(again)
-        # 2: skipped; 3: failed on the form; 4: failed before any claim
+        # 2: closed posting retires; 3: failed on the form; 4: failed before any claim
         outcome("skipped", claim(2), "the posting is closed to applicants")
         outcome("failed", claim(3), "the form returned an error")
         step("status", "--pr", 4, "--status", "failed", "--notes", "wrong variant")
@@ -246,12 +246,15 @@ class LifecycleTests(unittest.TestCase):
                  *(attempt + (CONFIRMED if result == "submitted" else [])))
             if result == "retry":
                 outcome("skipped", claim(5), "the posting is closed to applicants")
-        # 7: refused by the owner's gate, so it waits; then applied for by hand
+        # 7: refused by the owner's permanent gate retires with policy_hold;
+        # then the owner applied for by hand.
         box.gates.write_text('- company_aliases: [Example 7]\n  gate_until: "2099-12-31"\n'
                              '  reason: "owner said no"\n')
         done = box.run("claim", "--next", "--defer-unclaimable", "--json", *RUNNER)
-        assert json.loads(done.stdout)["deferred"][0]["status"] == "retry_later", done
-        assert box.app(7)["retry_after"], done
+        deferred = json.loads(done.stdout)["deferred"][0]
+        assert (deferred["status"], deferred["retired_reason"]) == (
+            "retired", "policy_hold"), done
+        assert box.app(7)["state"] == "retired", done
         box.gates.write_text("[]\n")
         step("status", "--pr", 7, "--status", "submitted", "--manual-override",
              "--notes", "owner applied by hand", *CONFIRMED, code=1)   # 1: no snapshot to finalise
@@ -278,14 +281,17 @@ class LifecycleTests(unittest.TestCase):
 
     def test_every_move_is_an_event_and_nothing_was_imported(self):
         self.assertEqual({n: row["status"] for n, row in self.box.rows().items()}, {
-            1: "submitted", 2: "skipped", 3: "failed", 4: "failed", 5: "skipped",
+            1: "submitted", 2: "retired", 3: "failed", 4: "failed", 5: "retired",
             6: "submitted", 7: "submitted"})
         self.assertEqual({n: self.box.moves(n) for n in range(1, 8)}, {
             1: ["queued", "claimed", "blocked", "queued", "claimed", "submitted"],
-            2: ["queued", "claimed", "skipped"], 3: ["queued", "claimed", "failed"],
+            2: ["queued", "claimed", "retired"], 3: ["queued", "claimed", "failed"],
             4: ["queued", "failed"],
-            5: ["queued", "claimed", "blocked", "queued", "claimed", "skipped"],
-            6: ["queued", "claimed", "blocked", "submitted"], 7: ["queued", "submitted"]})
+            5: ["queued", "claimed", "blocked", "queued", "claimed", "retired"],
+            6: ["queued", "claimed", "blocked", "submitted"],
+            7: ["queued", "retired", "submitted"]})
+        self.assertEqual((self.box.app(2)["state"], self.box.app(2)["reason"]),
+                         ("retired", "posting_closed: the posting is closed to applicants"))
         with contextlib.closing(db.connect_readonly(self.box.database)) as conn:
             self.assertIsNone(db.get_meta(conn, "legacy_imported_at"))
             self.assertEqual([row[0] for row in conn.execute("SELECT DISTINCT actor FROM events")],
@@ -298,10 +304,10 @@ class LifecycleTests(unittest.TestCase):
 
     def test_a_corrupt_legacy_row_is_named(self):
         text = self.box.queue.read_text()
-        self.box.queue.write_text(text.replace("status: skipped", "status: blocked", 1))
+        self.box.queue.write_text(text.replace("status: retired", "status: blocked", 1))
         self.assertNotEqual(self.box.queue.read_text(), text)
         found = self.mismatches()
-        self.assertIn(("state", 2, "state", "blocked", "skipped"), found)
+        self.assertIn(("state", 2, "state", "blocked", "retired"), found)
         self.assertEqual({(kind, number) for kind, number, *_ in found},
                          {("state", 2), ("payload", 2)})
         code, out = self.box.diff()
@@ -705,21 +711,22 @@ class RetireTests(unittest.TestCase):
         self.assertEqual(history3[-1]["reconciliation"]["kind"], "owner_retire")
         self.assertEqual(history3[-1]["reconciliation"]["reason"], "bot_gate")
 
-        # 4: retry_later -> retired; 5 is claimed by the same deferring walk so
-        # its live owner can refuse retirement until finish releases it.
+        # 4: an owner gate retires the deferring walk directly; 5 is claimed by
+        # the same walk so its live owner can refuse retirement until finish.
         box.gates.write_text('- company_aliases: [Example 4]\n  gate_until: "2099-12-31"\n'
                              '  reason: "owner said no"\n')
         deferred = self.run_box(box, "claim", "--next", "--defer-unclaimable", "--json",
                                 *RUNNER)
         self.assertEqual(deferred.returncode, 0, deferred.stderr)
         data = json.loads(deferred.stdout)
-        self.assertEqual(data["deferred"][0]["status"], "retry_later")
+        self.assertEqual((data["deferred"][0]["status"],
+                          data["deferred"][0]["retired_reason"]),
+                         ("retired", "policy_hold"))
         claimed = data["claim"]
         self.assertEqual(claimed["pr_number"], 5)
         box.gates.write_text("[]\n")
-        done = self.jobpipe(box, "retire", "--pr", "4", "--reason", "policy_hold")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(box.rows()[4]["status"], "retired")
+        self.assertEqual((box.rows()[4]["status"], box.rows()[4]["retired_reason"]),
+                         ("retired", "policy_hold"))
 
         done = self.jobpipe(box, "retire", "--pr", "5", "--reason", "auth_required")
         self.assertEqual(done.returncode, 2)
@@ -749,6 +756,33 @@ class RetireTests(unittest.TestCase):
         done = self.jobpipe(box, "retire", "--pr", "999", "--reason", "posting_closed")
         self.assertEqual(done.returncode, 2)
         self.assertIn("PR #999", done.stderr)
+
+    def test_skipped_history_mirrors_to_retired_without_warning(self):
+        box = self.box(prs=(1,))
+        self.assertEqual(self.run_box(box, "init").returncode, 0)
+        self.assertEqual(self.run_box(box, "enqueue").returncode, 0)
+        done = self.run_box(box, "drop", "--pr", "1", "--note", "owner dropped it")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((box.rows()[1]["status"], self.app(box, 1)["state"]),
+                         ("skipped", "skipped"))
+        box.skipped.write_text(
+            "- company: Example 1\n  role: Software Engineer Intern\n"
+            "  link: %s1\n  reason: duplicate\n" % URL)
+        copied = box.script("shadow_mirror.py", "skipped", "--link", URL + "1",
+                            shadow=box.shadow)
+        self.assertEqual(copied.returncode, 0, copied.stderr)
+        self.assertNotIn("shadow: warning", copied.stderr)
+        self.assertEqual(self.app(box, 1)["state"], "skipped")
+        done = self.jobpipe(box, "retire", "--pr", "1", "--reason", "posting_closed",
+                            "--note", "employer closed the posting")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("not mirrored", done.stderr)
+        app = self.app(box, 1)
+        self.assertEqual((app["state"], app["reason"]),
+                         ("retired", "posting_closed: employer closed the posting"))
+        self.assertEqual(self.moves(box, 1)[-1], "retired")
+        code, report = box.diff()
+        self.assertEqual(code, 0, report)
 
 
 class PolicyDiffTests(unittest.TestCase):
