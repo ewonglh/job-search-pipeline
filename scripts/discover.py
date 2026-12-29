@@ -45,7 +45,7 @@ from application_identity import (
     enrich_posting, identity_evidence, normalize_posting_url, requisition_key, same_posting,
 )
 from config import (default_repo_dir, float_setting, github_repo_setting,
-                    path_setting, value_setting)
+                    int_setting, path_setting, value_setting)
 
 SGT_OFFSET_DAYS = 0  # dates are plain local dates; kept explicit for clarity
 HERE = os.path.dirname(os.path.abspath(__file__))
