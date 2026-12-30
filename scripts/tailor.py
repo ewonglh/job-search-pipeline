@@ -811,16 +811,19 @@ def partition_duplicates(postings, existing=()):
     for cluster in _duplicate_clusters(active):
         cluster_reqs = {requisition_key(posting)
                         for _, posting in cluster} - {""}
-        cluster_links = {normalize_posting_url(posting.get("link"))
-                         for _, posting in cluster} - {""}
         if cluster_reqs:
             req = next(iter(cluster_reqs))
-            prior = next(
-                (row for row in existing_rows
-                 if requisition_key(row) == req or (
-                     not requisition_key(row) and
-                     normalize_posting_url(row.get("link")) in cluster_links)),
-                None)
+            verified_links = {
+                normalize_posting_url(posting.get("link"))
+                for _, posting in cluster if requisition_key(posting)} - {""}
+            prior = next((row for row in existing_rows
+                          if requisition_key(row) == req), None)
+            if prior is None:
+                prior = next(
+                    (row for row in existing_rows
+                     if not requisition_key(row) and
+                     normalize_posting_url(row.get("link")) in verified_links),
+                    None)
         else:
             prior = next(
                 (row for row in existing_rows
@@ -838,11 +841,14 @@ def partition_duplicates(postings, existing=()):
             canonical_index, canonical_same = min(
                 same_link, key=lambda pair: canonical_rank(pair[1]))
             same_indexes = {index for index, _posting in same_link}
+            prior_verified = bool(requisition_key(prior))
             for index, _posting in cluster:
                 if index == canonical_index:
                     continue
-                duplicate_of[index] = (
-                    prior if index not in same_indexes else canonical_same)
+                if index in same_indexes or not prior_verified:
+                    duplicate_of[index] = canonical_same
+                else:
+                    duplicate_of[index] = prior
             continue
         canonical_index, canonical_posting = min(
             cluster, key=lambda pair: canonical_rank(pair[1]))

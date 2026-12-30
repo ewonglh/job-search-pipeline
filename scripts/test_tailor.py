@@ -840,6 +840,30 @@ _unv_kept, _unv_pairs = t.partition_duplicates(
 assert [p["link"] for p in _unv_kept] == [_unverified_new["link"]], _unv_kept
 assert _unv_pairs == [], _unv_pairs
 
+# An unverified ready item on a different link does not hold a verified
+# posting, even when an unverified member of the verified cluster shares the
+# ready item's link.
+_gap_ready = dict(
+    _DUP_BASE, link="https://board.example/acme-gap-ready",
+    status="ready", slug="gap-ready")
+_gap_verified = dict(
+    _DUP_BASE, link="https://board.example/acme-gap-verified",
+    requisition_id="acme:gap", requisition_evidence="ATS")
+_gap_unverified_same = dict(
+    _DUP_BASE, link=_gap_ready["link"])
+_gap_kept, _gap_pairs = t.partition_duplicates(
+    [_gap_verified], existing=[_gap_ready])
+assert [p["link"] for p in _gap_kept] == [_gap_verified["link"]], _gap_kept
+assert _gap_pairs == [], _gap_pairs
+_gap_kept, _gap_pairs = t.partition_duplicates(
+    [_gap_verified, _gap_unverified_same], existing=[_gap_ready])
+assert [_gap_verified["link"]] == [p["link"] for p in _gap_kept], _gap_kept
+assert all(posting["link"] != _gap_verified["link"]
+           for posting, _canonical in _gap_pairs), _gap_pairs
+assert _gap_pairs and all(
+    canonical["link"] == _gap_verified["link"]
+    for _posting, canonical in _gap_pairs), _gap_pairs
+
 # Existing unverified ready item with link L plus a same-link verified posting
 # refreshes that ready item in place instead of producing two ready items.
 _shared_link = "https://board.example/acme-shared"

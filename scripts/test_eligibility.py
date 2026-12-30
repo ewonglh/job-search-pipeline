@@ -444,6 +444,33 @@ for _label, _welcome in (
     case(_welcome + " stays eligible", INTERN,
          _welcome + " " + IN_WINDOW, "eligible", "availability_fit",
          ("degree_match", "degree_completion_unknown", "degree_conflict"))
+for _label, _optional in (
+        ("master's degree a plus", "Master's degree a plus."),
+        ("master's degree an advantage", "Master's degree an advantage."),
+        ("master's students eligible", "Master's students are eligible."),
+        ("master's students should apply", "Master's students should apply."),
+        ("master's holders qualify", "Master's holders qualify.")):
+    case(_optional + " stays eligible", INTERN,
+         _optional + " " + IN_WINDOW, "eligible", "availability_fit",
+         ("degree_match", "degree_completion_unknown", "degree_conflict"))
+for _label, _welcome in (
+        ("diploma students welcome", "Diploma students are welcome to apply."),
+        ("polytechnic students encouraged",
+         "Polytechnic students are encouraged to apply."),
+        ("diploma holders eligible", "Diploma holders are eligible to apply.")):
+    case(_welcome + " stays eligible", INTERN,
+         _welcome + " " + IN_WINDOW, "eligible", "availability_fit",
+         ("diploma_conflict",))
+case("preferred bachelor mention does not accept degree for diploma role", INTERN,
+     "Diploma required. Bachelor's degree preferred.",
+     "ineligible", "diploma_conflict")
+case("doctoral candidates only conflicts", INTERN,
+     "Doctoral candidates only. " + IN_WINDOW,
+     "ineligible", "degree_conflict")
+case("doctoral students welcome stays eligible", INTERN,
+     "Doctoral students are welcome to apply. " + IN_WINDOW,
+     "eligible", "availability_fit",
+     ("degree_match", "degree_completion_unknown", "degree_conflict"))
 
 # Optional diploma wording and "or equivalent" never conflict.
 for _optional in ("is a bonus", "is nice to have", "is good to have",

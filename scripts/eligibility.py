@@ -137,9 +137,10 @@ _DEGREE_REQUIREMENT_RE = re.compile(
     r"require[sd]?|requiring|minimum(?:\s+of)?|"
     r"at\s+least)\s+(?:a\s+|an\s+|the\s+)?(?:master'?s?|ph\.?d\.?|"
     r"doctorate|doctoral|bachelor'?s?)\b", re.I)
-_DEGREE_WELCOME_RE = re.compile(
-    r"\b(?:welcome|accepted|encouraged|invited|considered|"
-    r"(?:may|can|could)\s+apply|eligible\s+to\s+apply|open\s+to)\b", re.I)
+_QUALIFICATION_WELCOME_RE = re.compile(
+    r"\b(?:welcome|accepted|encouraged|invited|considered|eligible|"
+    r"qualif(?:y|ies)|(?:may|can|could|should)\s+apply|open\s+to)\b",
+    re.I)
 
 
 def _text(value):
@@ -299,7 +300,7 @@ def _preferred(sentence):
 def _qualification_optional(sentence):
     return _preferred(sentence) or bool(re.search(
         r"\b(bonus|nice to have|good to have|helpful|beneficial|"
-        r"added advantage)\b|"
+        r"added advantage)\b|\ba\s+plus\b|\ban?\s+advantage\b|"
         r"\bconsidered\s+(?:a\s+)?(?:plus|advantage|bonus)\b", sentence, re.I))
 
 
@@ -391,9 +392,10 @@ def _degree_alternative(sentence):
 
 def _degree_accepted(sentences):
     for sentence in sentences:
-        if _NEGATED_DEGREE_RE.search(sentence) or re.search(
-                r"\b(?:not|no)\s+(?:accepted|welcome|eligible|considered)\b",
-                sentence, re.I):
+        if (_qualification_optional(sentence) or
+                _NEGATED_DEGREE_RE.search(sentence) or re.search(
+                    r"\b(?:not|no)\s+(?:accepted|welcome|eligible|considered)\b",
+                    sentence, re.I)):
             continue
         if _DEGREE_ACCEPT_RE.search(sentence) or _DEGREE_ACCEPTANCE_RE.search(sentence):
             return True
@@ -408,6 +410,7 @@ def _diploma_only_evidence(sentences):
         re.I)
     for sentence in sentences:
         if (_qualification_optional(sentence) or
+                _QUALIFICATION_WELCOME_RE.search(sentence) or
                 _NEGATED_DEGREE_RE.search(sentence) or
                 _EQUIVALENT_RE.search(sentence)):
             continue
@@ -996,7 +999,7 @@ def evaluate(posting, profile, jd_text, profile_source=None):
     completed_level = _degree_level(profile.get("highest_education_completed"))
     for sentence in sentences:
         if (_qualification_optional(sentence) or
-                _DEGREE_WELCOME_RE.search(sentence) or
+                _QUALIFICATION_WELCOME_RE.search(sentence) or
                 _NEGATED_DEGREE_RE.search(sentence) or
                 not (_mandatory(sentence) or _degree_requirement(sentence))):
             continue
