@@ -879,6 +879,47 @@ _gap_ready_files = [f for f in _gap_run["files"].values()
 assert len(_gap_ready_files) == 1 and \
     _gap_ready_files[0]["link"] == _gap_verified["link"], _gap_ready_files
 
+# Same-link verified and unverified rows do not let a duplicate hold overwrite
+# the refreshed canonical ready item, in either store order.
+_r2_link = "https://board.example/acme-r2-link"
+_r2_slug = t.work_slug({"company": _DUP_BASE["company"],
+                         "role": _DUP_BASE["role"], "link": _r2_link})
+_r2_ready = dict(_DUP_BASE, link=_r2_link, status="ready", slug=_r2_slug)
+_r2_verified = dict(_DUP_BASE, link=_r2_link,
+                    requisition_id="acme:r2", requisition_evidence="ATS")
+_r2_unverified = dict(_DUP_BASE, link=_r2_link)
+for _r2_posts in ([_r2_verified, _r2_unverified],
+                  [_r2_unverified, _r2_verified]):
+    _r2_run = _dup_run(_r2_posts, initial_ready=[_r2_ready])
+    assert _r2_run["rc"] == 0, _r2_run["stderr"]
+    assert _r2_run["fetches"] == [_r2_link], _r2_run["fetches"]
+    _r2_ready_files = {name: item for name, item in _r2_run["files"].items()
+                       if item.get("status") == "ready"}
+    assert list(_r2_ready_files) == [_r2_slug + ".json"], _r2_run["files"]
+    assert _r2_ready_files[_r2_slug + ".json"].get("requisition_id") == \
+        "acme:r2", _r2_run["files"]
+    assert not [f for f in _r2_run["files"].values()
+                if f.get("status") == "hold"], _r2_run["files"]
+
+# Two verified requisitions sharing one link with an existing unverified ready
+# item get distinct ready paths; neither silently overwrites the other.
+_r2_v1 = dict(_DUP_BASE, link=_r2_link,
+              requisition_id="acme:r2a", requisition_evidence="ATS")
+_r2_v2 = dict(_DUP_BASE, link=_r2_link,
+              requisition_id="acme:r2b", requisition_evidence="ATS")
+for _r2_posts in ([_r2_v1, _r2_v2], [_r2_v2, _r2_v1]):
+    _r2_run = _dup_run(_r2_posts, initial_ready=[_r2_ready])
+    assert _r2_run["rc"] == 0, _r2_run["stderr"]
+    _r2_ready_files = {name: item for name, item in _r2_run["files"].items()
+                       if item.get("status") == "ready"}
+    assert len(_r2_ready_files) == 2, _r2_run["files"]
+    assert _r2_slug + ".json" in _r2_ready_files, _r2_run["files"]
+    assert {item.get("requisition_id")
+            for item in _r2_ready_files.values()} == {"acme:r2a", "acme:r2b"}, \
+        _r2_run["files"]
+    assert not [f for f in _r2_run["files"].values()
+                if f.get("status") == "hold"], _r2_run["files"]
+
 # Existing unverified ready item with link L plus a same-link verified posting
 # refreshes that ready item in place instead of producing two ready items.
 _shared_link = "https://board.example/acme-shared"

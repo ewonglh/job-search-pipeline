@@ -882,11 +882,29 @@ def reuse_ready_slugs(selected, ready_items):
         slug = str(item.get("slug") or "").strip()
         if link and slug and "/" not in slug and "\\" not in slug:
             prior_by_link.setdefault(link, slug)
-    mapped = []
-    for posting, slug in selected:
+    candidates = {}
+    for index, (posting, slug) in enumerate(selected):
         link = normalize_posting_url(posting.get("link"))
-        prior_slug = prior_by_link.get(link) if requisition_key(posting) else ""
-        mapped.append((posting, prior_slug or slug))
+        if requisition_key(posting) and link in prior_by_link:
+            candidates.setdefault(link, []).append((index, posting, slug))
+    remapped = {}
+    for link in sorted(candidates):
+        winner = min(candidates[link],
+                     key=lambda item: (canonical_rank(item[1]), item[2]))
+        remapped[winner[0]] = prior_by_link[link]
+    mapped = []
+    used = set()
+    for index, (posting, slug) in enumerate(selected):
+        target = remapped.get(index, slug)
+        if target in used:
+            target = slug
+        if target in used:
+            suffix = 2
+            while "%s-%d" % (target, suffix) in used:
+                suffix += 1
+            target = "%s-%d" % (target, suffix)
+        used.add(target)
+        mapped.append((posting, target))
     return mapped
 
 
@@ -1481,6 +1499,7 @@ def main(argv=None):
                     f"completed (PR opened) rather than skipped: {', '.join(bare)}")
 
     kept_slugs = {work_slug(p) for p in canonical_postings}
+    kept_slugs |= {slug for _posting, slug in selected}
     duplicate_pairs = [
         (posting, canonical) for posting, canonical in duplicate_pairs
         if work_slug(posting) not in kept_slugs

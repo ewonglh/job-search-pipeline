@@ -496,6 +496,42 @@ for _label, _jd, _reason in (
     case(_label + " still conflicts", INTERN,
          _jd + " " + IN_WINDOW, "ineligible", _reason)
 
+for _label, _jd in (
+        ("no prior experience required diploma holders welcome",
+         "No prior experience required, diploma holders welcome to apply."),
+        ("fresh diploma graduates welcome",
+         "Fresh Diploma graduates are welcome to apply, no prior experience required."),
+        ("diploma students welcome no experience required",
+         "Diploma students welcome, no experience required."),
+        ("on the job training diploma holders welcome",
+         "On-the-job training provided, no prior experience required, diploma holders are welcome to apply."),
+        ("minimum GPA still welcome",
+         "Diploma holders with a minimum GPA of 3.0 are welcome to apply."),
+        ("minimum commitment still welcome",
+         "Diploma students with a minimum commitment of 3 months are welcome to apply."),
+        ("encouraged minimum period",
+         "Diploma students are encouraged to apply for a minimum of 3 months."),
+        ("master's minimum GPA welcome",
+         "Master's students are welcome to apply, minimum GPA 3.0."),
+        ("master's welcome with work eligibility",
+         "Master's students are welcome to apply and must be eligible to work in Singapore."),
+        ("diploma work eligibility and welcome",
+         "Diploma students who are eligible to work in Singapore are welcome to apply."),
+        ("diploma welcome and work eligibility",
+         "Diploma holders are welcome to apply, and must be eligible to work in Singapore."),
+        ("students pursuing diploma eligible",
+         "Students pursuing a diploma are eligible to apply."),
+        ("students pursuing diploma in IT eligible",
+         "Students currently pursuing a Diploma in IT are eligible to apply.")):
+    if _label == "fresh diploma graduates welcome":
+        case(_label + " stays non-conflicting", INTERN,
+             _jd + " " + IN_WINDOW, "unknown",
+             absent=("diploma_conflict",))
+    else:
+        case(_label + " stays eligible", INTERN,
+             _jd + " " + IN_WINDOW, "eligible", "availability_fit",
+             ("diploma_conflict", "degree_conflict"))
+
 # Optional diploma wording and "or equivalent" never conflict.
 for _optional in ("is a bonus", "is nice to have", "is good to have",
                   "is helpful", "is beneficial"):

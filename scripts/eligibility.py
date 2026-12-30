@@ -139,11 +139,37 @@ _DEGREE_REQUIREMENT_RE = re.compile(
     r"doctorate|doctoral|bachelor'?s?)\b", re.I)
 _QUALIFICATION_WELCOME_RE = re.compile(
     r"\b(?:welcome|accepted|encouraged|invited|considered|open\s+to)\b|"
-    r"\b(?:students?|holders?|graduates?|candidates?)\s+"
-    r"(?:(?:are|is|will\s+be)\s+)?(?:eligible|qualif(?:y|ies)|"
-    r"should\s+apply)\b|"
+    r"\b(?:students?|holders?|graduates?|candidates?)\b[^.;]{0,80}?\b"
+    r"(?:(?:are|is|will\s+be)\s+)?(?:"
+    r"eligible(?!\s+to\s+work\b)|qualif(?:y|ies)|should\s+apply|"
+    r"(?:may|can|could)\s+apply)\b|"
     r"\b(?:may|can|could)\s+apply\b",
     re.I)
+_QUALIFICATION_REQUIREMENT_RES = (
+    re.compile(
+        r"\b(?:master'?s?(?:\s+degree)?|ph\.?d\.?(?:\s+degree)?|doctorate|"
+        r"doctoral|bachelor'?s?(?:\s+degree)?|degree|diploma)\b"
+        r"(?:\s+(?:in|of)\s+[^,.;]{0,40}?)?\s+"
+        r"(?:is\s+|are\s+)?(?:required|mandatory|necessary|needed|a\s+must)\b",
+        re.I),
+    re.compile(
+        r"\b(?:must|should|need(?:s)?\s+to|required?\s+to)\s+"
+        r"(?:have|hold|possess|be\s+pursuing|currently\s+pursuing|"
+        r"complete|obtain)\s+(?:a\s+|an\s+|the\s+)?"
+        r"(?:master'?s?|ph\.?d\.?|doctorate|doctoral|bachelor'?s?|degree|"
+        r"diploma)\b", re.I),
+    re.compile(
+        r"\b(?:only|minimum(?:\s+of)?)\s+(?:a\s+|an\s+|the\s+)?"
+        r"(?:master'?s?|ph\.?d\.?|doctorate|doctoral|bachelor'?s?|degree|"
+        r"diploma)\b|"
+        r"\b(?:master'?s?|ph\.?d\.?|doctorate|doctoral|bachelor'?s?|degree|"
+        r"diploma)\b(?:\s+(?:candidates?|students?|holders?))?\s+only\b",
+        re.I),
+    re.compile(
+        r"\b(?:require[sd]?|requiring)\s+(?:a\s+|an\s+|the\s+)?"
+        r"(?:master'?s?|ph\.?d\.?|doctorate|doctoral|bachelor'?s?|degree|"
+        r"diploma)\b", re.I),
+)
 
 
 def _text(value):
@@ -307,10 +333,15 @@ def _qualification_optional(sentence):
         r"\bconsidered\s+(?:a\s+)?(?:plus|advantage|bonus)\b", sentence, re.I))
 
 
+def _qualification_requirement(sentence):
+    return any(pattern.search(sentence)
+               for pattern in _QUALIFICATION_REQUIREMENT_RES)
+
+
 def _qualification_welcome(sentence):
-    if _mandatory(sentence):
+    if _qualification_requirement(sentence):
         return False
-    if re.search(r"\beligible\s+to\s+work\b|\bto\s+qualify\s+for\b",
+    if re.search(r"\bmust\s+qualify\b|\bto\s+qualify\s+for\b",
                  sentence, re.I):
         return False
     return bool(_QUALIFICATION_WELCOME_RE.search(sentence))
