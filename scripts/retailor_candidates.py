@@ -37,7 +37,7 @@ _UNSET = object()
 ELIGIBILITY_MARKERS = (
     "graduat", "eligib", "citizen", "work-right", "work right", "pr requirement",
     "closed", "filled", "window conflict", "skipped", "polytechnic", "poly diploma",
-    "final-year", "final year", "penultimate", "masters", "phd", "ruling",
+    "final-year", "final year", "masters", "phd", "ruling",
     "cannot fit", "excludes", "demands minimum", "degree requirement",
 )
 CONTENT_MARKERS = (

@@ -1166,17 +1166,17 @@ def evaluate(posting, profile, jd_text, profile_source=None):
             else:
                 add("year", "conflict", "year_conflict", [sentence])
         elif re.search(r"penultimate", sentence, re.I):
+            # Penultimate-year wording stays reviewable instead of excluding
+            # the posting; only an inferred match is compatible.
             inferred = None
             if grad_year is not None and target_year is not None:
                 inferred = "penultimate" if grad_year - target_year == 1 else "other"
             elif current_year is not None and program_length is not None:
                 inferred = "penultimate" if current_year == program_length - 1 else "other"
-            if inferred is None:
-                add("year", "unknown", "year_unknown", [sentence])
-            elif inferred == "penultimate":
+            if inferred == "penultimate":
                 add("year", "compatible", "year_match", [sentence])
             else:
-                add("year", "conflict", "year_conflict", [sentence])
+                add("year", "unknown", "penultimate_year_unclear", [sentence])
         elif re.search(r"final[- ]year", sentence, re.I):
             inferred = None
             if grad_year is not None and target_year is not None:
