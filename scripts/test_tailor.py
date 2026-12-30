@@ -271,6 +271,10 @@ assert not t.is_generic_posting({"link": "https://boards.greenhouse.io/thales/jo
 assert not t.is_generic_posting({"link": ""})
 
 # ------------------------------------------- Workday cxs JD extraction
+import urllib.error as _urlerr
+import urllib.request as _urlreq
+
+
 def _no_network(url, timeout=30):
     raise AssertionError(f"unexpected network fetch: {url}")
 
@@ -279,67 +283,189 @@ WD_HTML = ("<html><head><title></title></head><body>"
            "<div id=\"root\"></div></body></html>")  # a JS shell: no JD
 WD_LINK = ("https://razer.wd3.myworkdayjobs.com/en-US/Careers/job/Singapore/"
            "Software-Engineer-Intern_JR2026007809")
+WD_LISTING = "https://razer.wd3.myworkdayjobs.com/wday/cxs/razer/Careers/jobs"
 WD_API = ("https://razer.wd3.myworkdayjobs.com/wday/cxs/razer/Careers"
           "/job/Singapore/Software-Engineer-Intern_JR2026007809")
 WD_JD = "<p>" + "Build CV features for a global gaming peripherals platform. " * 6 + "</p>"
-
-_calls = []
-
-
-def _fake_fetch_api(url, timeout=30):
-    _calls.append(url)
-    assert url == WD_API, url
-    return _json.dumps({"jobPostingInfo": {"title": "Software Engineer Intern",
-                                          "jobDescription": WD_JD},
-                        "similarJobs": []})
+WD_LISTING_BODY = _json.dumps({"total": 1, "jobPostings": []})
+WD_DETAIL_BODY = _json.dumps({"jobPostingInfo": {"title": "Software Engineer Intern",
+                                                "jobDescription": WD_JD},
+                              "similarJobs": []})
 
 
-_real_fetch2 = t.fetch
-try:
-    t.fetch = _fake_fetch_api
-    _got = t._workday_jd(WD_LINK)
-finally:
-    t.fetch = _real_fetch2
+class _FakeResponse:
+    def __init__(self, body, status=200):
+        self.status = status
+        self._body = body.encode("utf-8")
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _FakeOpener:
+    """Records each request and replays queued bodies (or raises queued errors)."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.requests = []
+
+    def open(self, req, timeout=30):
+        self.requests.append({
+            "method": req.get_method(),
+            "url": req.full_url,
+            "data": req.data.decode("utf-8") if req.data else None,
+            "headers": {k.lower(): v for k, v in req.header_items()},
+            "timeout": timeout,
+        })
+        response = self.responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return _FakeResponse(response)
+
+
+def _with_workday_opener(fake, fn):
+    calls = []
+
+    def _factory():
+        calls.append(1)
+        return fake
+
+    real = t._workday_opener
+    try:
+        t._workday_opener = _factory
+        return fn(), calls
+    finally:
+        t._workday_opener = real
+
+
+# URL parsing: canonical link -> cxs listing/detail endpoints
+_wd_target = t._workday_target(WD_LINK)
+assert _wd_target["tenant"] == "razer", _wd_target
+assert _wd_target["site"] == "Careers", _wd_target
+assert _wd_target["listing_url"] == WD_LISTING, _wd_target
+assert _wd_target["detail_url"] == WD_API, _wd_target
+assert t._workday_target("https://jobs.example.com/job/123") is None
+assert t._workday_target("https://razer.wd3.myworkdayjobs.com/en-US/Careers") is None
+assert t._workday_target("https://razer.wd3.myworkdayjobs.com/en-US/Careers/job/") is None
+assert t._workday_target("") is None
+
+# the opener carries a cookie jar for the prime POST -> detail GET session
+_wd_opener = t._workday_opener()
+assert any(isinstance(h, _urlreq.HTTPCookieProcessor)
+           for h in _wd_opener.handlers), _wd_opener.handlers
+
+# cookie-primed sequence: POST listing first, then GET detail with same opener
+_fake = _FakeOpener([WD_LISTING_BODY, WD_DETAIL_BODY])
+_got, _opener_calls = _with_workday_opener(_fake, lambda: t._workday_jd(WD_LINK))
 assert _got and len(_got[0]) >= t.MIN_JD_LEN, _got
 assert "gaming peripherals" in _got[0]
-assert _calls == [WD_API], _calls
+assert _opener_calls == [1], _opener_calls
+assert [r["method"] for r in _fake.requests] == ["POST", "GET"], _fake.requests
+_prime, _detail = _fake.requests
+assert _prime["url"] == WD_LISTING, _prime
+assert _json.loads(_prime["data"]) == {"appliedFacets": {}, "limit": 5,
+                                       "offset": 0, "searchText": "intern"}
+assert _prime["headers"]["content-type"] == "application/json", _prime
+assert _prime["headers"]["accept"] == "application/json", _prime
+assert _detail["url"] == WD_API and _detail["data"] is None, _detail
+assert _detail["headers"]["accept"] == "application/json", _detail
+assert _detail["timeout"] == t.WORKDAY_CXS_TIMEOUT, _detail
 
 # the rail: a JS-shell page with a Workday link reaches the API extractor
-_calls.clear()
-_real_fetch = t.fetch
-try:
-    t.fetch = _fake_fetch_api
-    _got2 = t._extract_jd(WD_HTML, "Workday", link=WD_LINK)
-finally:
-    t.fetch = _real_fetch
+_fake = _FakeOpener([WD_LISTING_BODY, WD_DETAIL_BODY])
+_got2, _ = _with_workday_opener(
+    _fake, lambda: t._extract_jd(WD_HTML, "Workday", link=WD_LINK))
 assert _got2 and len(_got2[0]) >= t.MIN_JD_LEN, _got2
-assert _calls == [WD_API], _calls
+assert [r["url"] for r in _fake.requests] == [WD_LISTING, WD_API]
+
+# fetch_jd skips the HTML shell for Workday source and for a Workday host link
+for _posting in (
+    {"company": "Razer", "role": "Software Engineer Intern",
+     "link": WD_LINK, "source": "Workday"},
+    {"company": "Razer", "role": "Software Engineer Intern",
+     "link": WD_LINK, "source": "CompanyCareers"},
+):
+    _fake = _FakeOpener([WD_LISTING_BODY, WD_DETAIL_BODY])
+    _real_fetch_jd_html = t.fetch_jd_html
+    try:
+        t.fetch_jd_html = lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("Workday page HTML should not be fetched"))
+        _jd, _ = _with_workday_opener(_fake, lambda p=_posting: t.fetch_jd(p))
+    finally:
+        t.fetch_jd_html = _real_fetch_jd_html
+    assert _jd and "gaming peripherals" in _jd["jd_text"], _jd
+    assert _jd["apply_url"] is None
 
 # no link -> no API guess, and a non-Workday host never calls out
 assert t._extract_jd(WD_HTML, "Workday") is None
 assert t._workday_jd("https://jobs.example.com/job/123") is None
 assert t._workday_jd("https://razer.wd3.myworkdayjobs.com/en-US/Careers") is None
 
-# an API answer without a description is a miss, not a crash
-_real_fetch = t.fetch
+# a 429/challenge on the prime POST stops cleanly: no detail GET, returns None
+_wd_429 = _urlerr.HTTPError(WD_LISTING, 429, "Too Many Requests", {}, None)
+_fake = _FakeOpener([_wd_429, WD_DETAIL_BODY])
+assert _with_workday_opener(_fake, lambda: t._workday_jd(WD_LINK))[0] is None
+assert [r["method"] for r in _fake.requests] == ["POST"], _fake.requests
+
+# a 429 on the detail GET returns None without raising
+_fake = _FakeOpener([WD_LISTING_BODY,
+                     _urlerr.HTTPError(WD_API, 429, "Too Many Requests", {}, None)])
+assert _with_workday_opener(_fake, lambda: t._workday_jd(WD_LINK))[0] is None
+assert [r["method"] for r in _fake.requests] == ["POST", "GET"], _fake.requests
+
+# a challenge page in a 200 body is a miss, for either call
+_wd_challenge = "<html><title>Just a moment...</title>cf-chl-abc</html>"
+_fake = _FakeOpener([_wd_challenge, WD_DETAIL_BODY])
+assert _with_workday_opener(_fake, lambda: t._workday_jd(WD_LINK))[0] is None
+assert len(_fake.requests) == 1, _fake.requests
+_fake = _FakeOpener([WD_LISTING_BODY, _wd_challenge])
+assert _with_workday_opener(_fake, lambda: t._workday_jd(WD_LINK))[0] is None
+
+# network failure, non-JSON or missing description are misses, not crashes
+_fake = _FakeOpener([OSError("network down")])
+assert _with_workday_opener(_fake, lambda: t._workday_jd(WD_LINK))[0] is None
+for _detail in ("not json", "[]", "{}", _json.dumps({"jobPostingInfo": {}})):
+    _fake = _FakeOpener([WD_LISTING_BODY, _detail])
+    assert _with_workday_opener(_fake, lambda: t._workday_jd(WD_LINK))[0] is None, _detail
+_fake = _FakeOpener([WD_LISTING_BODY, WD_DETAIL_BODY])
+assert _with_workday_opener(
+    _fake, lambda: t._extract_jd(WD_HTML, "Workday"))[0] is None
+
+# non-Workday source still uses the normal HTML fetch path
+_REAL_HTML = ('<div class="inter-job-details-main-panel">' + WD_JD +
+              '</div><div class="inter-job-details-main-panel-bottom">')
+_real_fetch_jd_html = t.fetch_jd_html
+_real_workday_jd = t._workday_jd
+_html_calls = []
 try:
-    t.fetch = lambda url, timeout=30: _json.dumps({"jobPostingInfo": {}})
-    assert t._workday_jd(WD_LINK) is None
-    t.fetch = _no_network
-    assert t._extract_jd(WD_HTML, "Workday", link=WD_LINK) is None
+    t.fetch_jd_html = lambda url, *a, **k: (_html_calls.append(url) or _REAL_HTML)
+    t._workday_jd = lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("Workday API should not be called for InternSG"))
+    _intern = t.fetch_jd({"company": "Acme", "role": "Software Engineer Intern",
+                          "link": "https://www.internsg.com/job/acme-swe-intern",
+                          "source": "InternSG"})
 finally:
-    t.fetch = _real_fetch
+    t.fetch_jd_html = _real_fetch_jd_html
+    t._workday_jd = _real_workday_jd
+assert _intern and "gaming peripherals" in _intern["jd_text"], _intern
+assert _html_calls == ["https://www.internsg.com/job/acme-swe-intern"], _html_calls
 
 # source-specific extractors still win, so the API is never called for them
-_calls.clear()
-_real_fetch = t.fetch
+_wd_api_calls = []
+_real_workday_jd2 = t._workday_jd
 try:
-    t.fetch = _fake_fetch_api
+    t._workday_jd = lambda *a, **k: (_wd_api_calls.append(a) or None)
     _hit = t._extract_jd('<div class="description__text">' + WD_JD + "</div>",
                          "LinkedIn", link=WD_LINK)
 finally:
-    t.fetch = _real_fetch
-assert _hit and _calls == [], _calls
+    t._workday_jd = _real_workday_jd2
+assert _hit and _wd_api_calls == [], _wd_api_calls
 
 # --------------------------------------- MyCareersFuture API JD extraction
 MCF_UUID = "41b4ff584f1a21be40501a6891c47743"
