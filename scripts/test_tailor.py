@@ -863,6 +863,21 @@ assert all(posting["link"] != _gap_verified["link"]
 assert _gap_pairs and all(
     canonical["link"] == _gap_verified["link"]
     for _posting, canonical in _gap_pairs), _gap_pairs
+_gap_slug = t.work_slug({"company": "Acme Pte Ltd",
+                         "role": "Software Engineer Intern",
+                         "link": _gap_ready["link"]})
+_gap_run = _dup_run(
+    [_gap_verified, _gap_unverified_same],
+    initial_ready=[dict(_gap_ready, slug=_gap_slug)])
+assert _gap_run["rc"] == 0, _gap_run["stderr"]
+assert _gap_run["files"][_gap_slug + ".json"]["status"] == "hold", \
+    _gap_run["files"]
+assert _gap_run["files"][_gap_slug + ".json"]["duplicate_of"] == \
+    _gap_verified["link"], _gap_run["files"]
+_gap_ready_files = [f for f in _gap_run["files"].values()
+                    if f.get("status") == "ready"]
+assert len(_gap_ready_files) == 1 and \
+    _gap_ready_files[0]["link"] == _gap_verified["link"], _gap_ready_files
 
 # Existing unverified ready item with link L plus a same-link verified posting
 # refreshes that ready item in place instead of producing two ready items.

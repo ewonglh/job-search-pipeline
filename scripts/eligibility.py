@@ -138,8 +138,11 @@ _DEGREE_REQUIREMENT_RE = re.compile(
     r"at\s+least)\s+(?:a\s+|an\s+|the\s+)?(?:master'?s?|ph\.?d\.?|"
     r"doctorate|doctoral|bachelor'?s?)\b", re.I)
 _QUALIFICATION_WELCOME_RE = re.compile(
-    r"\b(?:welcome|accepted|encouraged|invited|considered|eligible|"
-    r"qualif(?:y|ies)|(?:may|can|could|should)\s+apply|open\s+to)\b",
+    r"\b(?:welcome|accepted|encouraged|invited|considered|open\s+to)\b|"
+    r"\b(?:students?|holders?|graduates?|candidates?)\s+"
+    r"(?:(?:are|is|will\s+be)\s+)?(?:eligible|qualif(?:y|ies)|"
+    r"should\s+apply)\b|"
+    r"\b(?:may|can|could)\s+apply\b",
     re.I)
 
 
@@ -304,6 +307,15 @@ def _qualification_optional(sentence):
         r"\bconsidered\s+(?:a\s+)?(?:plus|advantage|bonus)\b", sentence, re.I))
 
 
+def _qualification_welcome(sentence):
+    if _mandatory(sentence):
+        return False
+    if re.search(r"\beligible\s+to\s+work\b|\bto\s+qualify\s+for\b",
+                 sentence, re.I):
+        return False
+    return bool(_QUALIFICATION_WELCOME_RE.search(sentence))
+
+
 def _mandatory(sentence):
     if re.search(r"\b(no need|not needed|not required|not mandatory)\b", sentence, re.I):
         return False
@@ -410,7 +422,7 @@ def _diploma_only_evidence(sentences):
         re.I)
     for sentence in sentences:
         if (_qualification_optional(sentence) or
-                _QUALIFICATION_WELCOME_RE.search(sentence) or
+                _qualification_welcome(sentence) or
                 _NEGATED_DEGREE_RE.search(sentence) or
                 _EQUIVALENT_RE.search(sentence)):
             continue
@@ -999,7 +1011,7 @@ def evaluate(posting, profile, jd_text, profile_source=None):
     completed_level = _degree_level(profile.get("highest_education_completed"))
     for sentence in sentences:
         if (_qualification_optional(sentence) or
-                _QUALIFICATION_WELCOME_RE.search(sentence) or
+                _qualification_welcome(sentence) or
                 _NEGATED_DEGREE_RE.search(sentence) or
                 not (_mandatory(sentence) or _degree_requirement(sentence))):
             continue

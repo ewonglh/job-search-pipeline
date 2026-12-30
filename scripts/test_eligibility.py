@@ -471,6 +471,30 @@ case("doctoral students welcome stays eligible", INTERN,
      "Doctoral students are welcome to apply. " + IN_WINDOW,
      "eligible", "availability_fit",
      ("degree_match", "degree_completion_unknown", "degree_conflict"))
+for _label, _jd, _reason in (
+        ("master's required and work eligibility",
+         "Master's degree required and must be eligible to work in Singapore.",
+         "degree_conflict"),
+        ("master's required comma work eligibility",
+         "Master's degree required, must be eligible to work in Singapore.",
+         "degree_conflict"),
+        ("master's required and work eligibility no must",
+         "Master's degree required and eligible to work in Singapore.",
+         "degree_conflict"),
+        ("master's required to qualify",
+         "Master's degree required to qualify for this role.",
+         "degree_conflict"),
+        ("master's required and candidates must qualify",
+         "Master's degree required and candidates must qualify for the programme.",
+         "degree_conflict"),
+        ("diploma required and work eligibility",
+         "Diploma required, must be eligible to work in Singapore.",
+         "diploma_conflict"),
+        ("diploma in IT required and work eligibility",
+         "Diploma in IT required and must be eligible to work in Singapore.",
+         "diploma_conflict")):
+    case(_label + " still conflicts", INTERN,
+         _jd + " " + IN_WINDOW, "ineligible", _reason)
 
 # Optional diploma wording and "or equivalent" never conflict.
 for _optional in ("is a bonus", "is nice to have", "is good to have",
