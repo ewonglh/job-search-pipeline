@@ -17,8 +17,9 @@ Postings whose job description cannot be fetched are marked ``needs_jd`` and
 skipped; the lane never guesses a description. LinkedIn pages are fetched over
 plain HTTP first (the public job page embeds the description); if that yields
 nothing usable the posting is marked ``needs_jd`` rather than driven through a
-browser here. MyCareersFuture pages are JS shells, so their description comes
-from the public jobs API detail endpoint instead.
+browser here. MyCareersFuture and Workday pages are JS shells, so their
+description comes from the public jobs API detail endpoint instead; Workday's
+cxs API is cookie-primed by the board adapter's listing POST.
 
 Stdlib only (urllib, re, json, subprocess, datetime...). No secrets, no model
 calls, no cron jobs created by this code.
@@ -30,7 +31,9 @@ Usage:
 import argparse
 import hashlib
 import html as html_mod
+import http.cookiejar
 import ipaddress
+import intake_reporting
 import json
 import os
 from posting_guard import guard_text
@@ -448,7 +451,77 @@ def _extract_apply_url(html_text, posting_link, source):
     return normalize_url(url), src
 
 
-def _workday_jd(url):
+WORKDAY_CXS_LIMIT = 5
+WORKDAY_CXS_TIMEOUT = 25
+
+
+def _workday_target(url):
+    """Parse a canonical Workday posting link into its cxs API endpoints."""
+    parts = urllib.parse.urlsplit(url or "")
+    host = parts.netloc.lower()
+    m = re.match(r"^([^.]+)\.(wd\d+)\.myworkdayjobs\.com$", host)
+    path_m = re.match(r"^/([^/]+)/([^/]+)(/job/.+)$", parts.path)
+    if not m or not path_m:
+        return None
+    tenant = m.group(1)
+    _locale, site, job_path = path_m.group(1), path_m.group(2), path_m.group(3)
+    base = f"https://{host}/wday/cxs/{tenant}/{site}"
+    return {
+        "tenant": tenant,
+        "host": host,
+        "site": site,
+        "listing_url": base + "/jobs",
+        "detail_url": base + job_path,
+    }
+
+
+def _workday_opener():
+    """Opener whose cookie jar carries the listing POST's cookies to the GET."""
+    return urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+        urllib.request.HTTPSHandler(context=_ssl_context()),
+        _SafeRedirectHandler())
+
+
+def _workday_request(opener, url, data=None, timeout=WORKDAY_CXS_TIMEOUT,
+                     log=lambda *a: None):
+    """One normal cxs JSON call. A challenge, error or non-200 is a miss."""
+    try:
+        url = validate_fetch_url(url)
+    except ValueError as exc:
+        log(f"tailor: refusing unsafe URL {url}: {exc}")
+        return None
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    body = None
+    if data is not None:
+        body = json.dumps(data).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=body, headers=headers)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            text = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        log(f"tailor: Workday cxs HTTP {exc.code} {url}")
+        return None
+    except Exception as exc:  # noqa: BLE001 - network failures are expected
+        log(f"tailor: Workday cxs fetch failed {url}: {exc}")
+        return None
+    if status != 200:
+        log(f"tailor: Workday cxs unavailable {url} (HTTP {status})")
+        return None
+    if intake_reporting.is_challenge_response(text):
+        # A challenge page is HTML, not JSON. Keep a real JSON answer even when
+        # job prose happens to mention words like "captcha" or "access denied".
+        try:
+            json.loads(text)
+        except ValueError:
+            log(f"tailor: Workday cxs challenge response {url}")
+            return None
+    return text
+
+
+def _workday_jd(url, log=lambda *a: None):
     """Return (jd_text, raw_block) for a Workday job posting.
 
     A Workday posting page is a JS shell: the HTML carries no description, so
@@ -456,23 +529,29 @@ def _workday_jd(url):
     needs_jd (measured 2026-10-31: Razer and CapitaLand rows, 16 KB of empty
     shell). The description lives behind the same cxs API the listing adapter
     uses: ``https://<tenant>.<wdN>.myworkdayjobs.com/wday/cxs/<tenant>/<site>
-    /<externalPath>`` -> ``jobPostingInfo.jobDescription``. Every part of that
-    URL is already in the canonical posting link, which is why the board lane
-    emits those links in the first place.
+    /<externalPath>`` -> ``jobPostingInfo.jobDescription``. That endpoint
+    answers a plain GET with a Cloudflare 429 challenge, so the session is
+    first primed by the board adapter's small listing POST (cookies from its
+    normal 200 response carry into the detail GET). A challenge or error on
+    either call returns None; nothing is retried or worked around.
     """
-    parts = urllib.parse.urlsplit(url)
-    host = parts.netloc.lower()
-    m = re.match(r"^([^.]+)\.(wd\d+)\.myworkdayjobs\.com$", host)
-    path_m = re.match(r"^/([^/]+)/([^/]+)(/job/.+)$", parts.path)
-    if not m or not path_m:
+    target = _workday_target(url)
+    if not target:
         return None
-    tenant, _wd = m.group(1), m.group(2)
-    locale, site, job_path = path_m.group(1), path_m.group(2), path_m.group(3)
-    api = (f"https://{host}/wday/cxs/{tenant}/{site}{job_path}")
+    opener = _workday_opener()
+    primed = _workday_request(
+        opener, target["listing_url"],
+        data={"appliedFacets": {}, "limit": WORKDAY_CXS_LIMIT,
+              "offset": 0, "searchText": "intern"},
+        log=log)
+    if primed is None:
+        return None
+    body = _workday_request(opener, target["detail_url"], log=log)
+    if body is None:
+        return None
     try:
-        body = fetch(api, timeout=25)
         data = json.loads(body)
-    except Exception:  # noqa: BLE001 - a bad guess must fall through, not raise
+    except Exception:  # noqa: BLE001 - a bad answer must fall through, not raise
         return None
     info = data.get("jobPostingInfo") if isinstance(data, dict) else None
     jd = (info or {}).get("jobDescription") or ""
@@ -547,6 +626,10 @@ def fetch_jd(posting):
     if source == "MyCareersFuture":
         # The page is a JS shell with no description; the API is the only
         # useful source, so do not spend a request (or retries) on the shell.
+        html_text = ""
+    elif source == "Workday" or _workday_target(link) is not None:
+        # Same for Workday: the shell is behind Cloudflare and carries no
+        # description, so go straight to the cookie-primed cxs API.
         html_text = ""
     else:
         html_text = fetch_jd_html(link)
