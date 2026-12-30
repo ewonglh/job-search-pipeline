@@ -424,4 +424,41 @@ with_diploma = case("diploma holder profile passes", INTERN,
                     profile=dict(PROFILE_A, polytechnic_diploma="Yes"),
                     source=PROFILE_A_TEXT)
 
+# Descriptive bachelor acceptance wording is not a requirement.
+case("bachelor's degree welcome wording stays eligible", INTERN,
+     "Bachelor's degree students from all disciplines are welcome. " + IN_WINDOW,
+     "eligible", "availability_fit",
+     ("degree_match", "degree_completion_unknown", "degree_conflict"))
+case("bachelor's degree in any field welcome stays eligible", INTERN,
+     "Bachelor's degree in any field is welcome. " + IN_WINDOW,
+     "eligible", "availability_fit",
+     ("degree_match", "degree_completion_unknown", "degree_conflict"))
+
+# Optional diploma wording and "or equivalent" never conflict.
+for _optional in ("is a bonus", "is nice to have", "is good to have",
+                  "is helpful", "is beneficial"):
+    case("optional diploma wording %s is ignored" % _optional, INTERN,
+         "Diploma in Electrical Engineering %s. %s" % (_optional, IN_WINDOW),
+         "eligible", "availability_fit", ("diploma_conflict",))
+case("diploma or equivalent is not a conflict", INTERN,
+     "Diploma in Electrical Engineering or equivalent.", "unknown",
+     absent=("diploma_conflict",))
+case("diploma or equivalent with requirement context is reviewable", INTERN,
+     "Requirements: Diploma in Electrical Engineering or equivalent.",
+     "unknown", absent=("diploma_conflict",))
+case("bare body diploma sentence is reviewable", INTERN,
+     "Diploma in Electrical Engineering.", "unknown",
+     absent=("diploma_conflict",))
+case("required body diploma sentence conflicts", INTERN,
+     "Diploma in Electrical Engineering required.",
+     "ineligible", "diploma_conflict")
+case("colon requirement diploma conflicts", INTERN,
+     "Requirements: Diploma in Electrical Engineering.",
+     "ineligible", "diploma_conflict")
+
+# Incidental mentions of a university do not establish degree acceptance.
+case("incidental university mention does not suppress diploma conflict", INTERN,
+     "Diploma in Electrical Engineering required. Founded near the university.",
+     "ineligible", "diploma_conflict")
+
 print("test_eligibility: all checks passed")

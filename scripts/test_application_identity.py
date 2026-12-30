@@ -25,8 +25,20 @@ assert identity.internsg_link_key(
     "https://www.internsg.com/job/acme-software-intern-2/") == \
     "https://www.internsg.com/job/acme-software-intern"
 assert identity.internsg_link_key(
+    "https://www.internsg.com/job/acme-software-intern-9") == \
+    "https://www.internsg.com/job/acme-software-intern"
+assert identity.internsg_link_key(
     "https://www.internsg.com/job/acme-software-intern") == ""
 assert identity.internsg_link_key("https://jobs.example/job/acme-intern-2") == ""
+# Year-like trailing numbers are part of the posting identity, not repost counters.
+assert identity.internsg_link_key(
+    "https://www.internsg.com/job/acme-software-intern-2026") == ""
+assert identity.internsg_link_key(
+    "https://www.internsg.com/job/acme-software-intern-2025") == ""
+assert identity.normalize_posting_url(
+    "https://www.internsg.com/job/acme-software-intern-2026") != \
+    identity.normalize_posting_url(
+        "https://www.internsg.com/job/acme-software-intern-2025")
 
 tracker = [{"company": "Atlas", "role": "Data Intern", "link": url_a,
             "pr": "https://github.com/demo/resume/pull/7", "applied_date": "2026-01-10"}]

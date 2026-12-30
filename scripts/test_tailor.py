@@ -556,4 +556,177 @@ try:
 finally:
     _sh.rmtree(_dup_tmp)
 
+
+def _dup_run(posts, apps_text="[]\n", skipped_text=None, queue_text=None,
+             gate_text=None, index=None):
+    """Run tailor.main offline and return the written work files and holds."""
+    root = _tf.mkdtemp()
+    try:
+        repo = _os2.path.join(root, "repo")
+        _os2.makedirs(_os2.path.join(repo, "data"))
+        _os2.makedirs(_os2.path.join(repo, "master"))
+        with open(_os2.path.join(repo, "data", "postings.json"), "w",
+                  encoding="utf-8") as fh:
+            _json.dump(posts, fh)
+        with open(_os2.path.join(repo, "data", "profile.yaml"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("availability: 1 May 2027 to 31 August 2027\n"
+                     "degree: Bachelor of Computing\n"
+                     "degree_completed: No\n"
+                     "expected_graduation: 2028-05\n")
+        with open(_os2.path.join(repo, "master", "resume.tex"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(r"\resheading{Experience}" + "\n")
+        with open(_os2.path.join(repo, "applications.yaml"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(apps_text)
+        skipped_path = _os2.path.join(root, "skipped.yaml")
+        queue_path = _os2.path.join(root, "queue.yaml")
+        if skipped_text is not None:
+            with open(skipped_path, "w", encoding="utf-8") as fh:
+                fh.write(skipped_text)
+        if queue_text is not None:
+            with open(queue_path, "w", encoding="utf-8") as fh:
+                fh.write(queue_text)
+        work = _os2.path.join(root, "work")
+        fetches = []
+
+        def fetch_jd(posting):
+            fetches.append(posting.get("link"))
+            return {"jd_text": "Internship period: 1 June 2027 to 31 August 2027.\n"
+                               "Build internal tools with the engineering team.",
+                    "apply_url": None, "apply_url_source": None}
+
+        real = (t.fetch_jd, t.pr_index, t.FETCH_SLEEP, t.GATE_FILE)
+        if gate_text is not None:
+            gate_file = _os2.path.join(root, "gates.yaml")
+            with open(gate_file, "w", encoding="utf-8") as fh:
+                fh.write(gate_text)
+            t.GATE_FILE = gate_file
+        t.fetch_jd = fetch_jd
+        t.pr_index = lambda log=None, refresh=False: index if index is not None else {
+            "open_heads": set(), "open_links": set(), "merged_links": {},
+            "closed_links": {}, "stale": False, "fetched_at": ""}
+        t.FETCH_SLEEP = 0
+        buf, err = _io.StringIO(), _io.StringIO()
+        try:
+            with _ctx.redirect_stdout(buf), _ctx.redirect_stderr(err):
+                rc = t.main(["--repo", repo, "--work", work,
+                             "--skipped", skipped_path, "--queue", queue_path])
+        finally:
+            t.fetch_jd, t.pr_index, t.FETCH_SLEEP, t.GATE_FILE = real
+        files = {}
+        if _os2.path.isdir(work):
+            for name in _os2.listdir(work):
+                if name.endswith(".json") and not name.startswith("_"):
+                    with open(_os2.path.join(work, name), encoding="utf-8") as fh:
+                        files[name] = _json.load(fh)
+        needs_path = _os2.path.join(work, "_needs_jd.json")
+        needs = {}
+        if _os2.path.isfile(needs_path):
+            with open(needs_path, encoding="utf-8") as fh:
+                needs = _json.load(fh)
+        return {"rc": rc, "fetches": fetches, "files": files,
+                "needs": needs, "stderr": err.getvalue()}
+    finally:
+        _sh.rmtree(root)
+
+
+# Same verified requisition (different links) shares a slug: no hold may
+# replace the canonical ready item.
+_req_dup_a = dict(_DUP_BASE, link="https://jobs.example/acme-req-intern",
+                  requisition_id="acme:1", requisition_evidence="ATS")
+_req_dup_b = dict(_DUP_BASE, link=_DUP_MCF_LINK,
+                  requisition_id="acme:1", requisition_evidence="ATS")
+assert t.work_slug(_req_dup_a) == t.work_slug(_req_dup_b)
+_req_kept, _req_pairs = t.partition_duplicates([_req_dup_a, _req_dup_b])
+assert len(_req_kept) == 1 and _req_pairs == [], (_req_kept, _req_pairs)
+
+# Same link duplicates share a slug too: keep one canonical, emit no hold.
+_same_link = dict(_DUP_BASE, role="software engineer intern",
+                  link=_DUP_CANON_LINK)
+_same_kept, _same_pairs = t.partition_duplicates([_DUP_BASE, _same_link])
+assert len(_same_kept) == 1 and _same_pairs == [], (_same_kept, _same_pairs)
+
+for _case_posts, _case_slug in (
+        ([_req_dup_a, _req_dup_b], t.work_slug(_req_dup_a)),
+        ([_DUP_BASE, _same_link], t.work_slug(_DUP_BASE))):
+    _case = _dup_run(_case_posts)
+    assert _case["rc"] == 0, _case["stderr"]
+    assert len(_case["fetches"]) == 1, _case["fetches"]
+    assert _case["files"][_case_slug + ".json"]["status"] == "ready", _case
+    assert not [e for e in _case["needs"].get("postings", [])
+                if e.get("reason") == "duplicate_posting"], _case["needs"]
+
+# One side carrying a verified requisition still compares by employer+role.
+_one_req = dict(_DUP_BASE, link="https://jobs.example/one-side-intern",
+                requisition_id="acme:1", requisition_evidence="ATS")
+_one_kept, _one_pairs = t.partition_duplicates([_one_req, _DUP_MCF])
+assert len(_one_kept) == 1 and len(_one_pairs) == 1, (_one_kept, _one_pairs)
+
+# A same-link posting whose requisition changed does not create a second ready
+# item next to the existing one.
+_old_ready = dict(_DUP_BASE, requisition_id="acme:old",
+                  requisition_evidence="ATS", status="ready", slug="old")
+_new_req_posting = dict(_DUP_BASE, requisition_id="acme:new",
+                        requisition_evidence="ATS")
+_changed_kept, _changed_pairs = t.partition_duplicates(
+    [_new_req_posting], existing=[_old_ready])
+assert _changed_kept == [] and _changed_pairs == [], \
+    (_changed_kept, _changed_pairs)
+
+# Requisition-bearing postings keep the unkeyed company+role fallback.
+_req_posting = dict(_DUP_BASE, requisition_id="acme:1",
+                    requisition_evidence="ATS")
+assert t.select_postings(
+    [_req_posting],
+    [{"company": "Acme Pte Ltd", "role": "Software Engineer Intern"}]) == []
+
+# Duplicate holds are suppressed when the duplicate or canonical posting is
+# already tracked, skipped, queued, gated, or in flight.
+_board_a = dict(_DUP_BASE, link="https://canonical.example/job/acme-intern",
+                added="2026-12-01")
+_board_b = dict(_DUP_BASE, company="Acme", link="https://board.example/job/acme-intern",
+                added="2026-12-02")
+_board_ready_slug = t.work_slug(_board_a) + ".json"
+for _label, _kwargs in (
+        ("tracked", {"apps_text": (
+            "- company: Acme\n  role: Software Engineer Intern\n  link: %s\n"
+            "  status: Tailored\n" % _board_b["link"])}),
+        ("skipped", {"skipped_text": (
+            "- company: Acme\n  role: Software Engineer Intern\n  link: %s\n"
+            % _board_b["link"])}),
+        ("queued", {"queue_text": (
+            "- company: Acme\n  role: Software Engineer Intern\n  link: %s\n"
+            "  pr_number: 12\n" % _board_b["link"])})):
+    _filtered = _dup_run([_board_a, _board_b], **_kwargs)
+    assert _filtered["rc"] == 0, (_label, _filtered["stderr"])
+    assert _filtered["fetches"] == [_board_a["link"]], (_label, _filtered["fetches"])
+    assert _filtered["files"][_board_ready_slug]["status"] == "ready", _label
+    assert not [e for e in _filtered["needs"].get("postings", [])
+                if e.get("reason") == "duplicate_posting"], (_label, _filtered["needs"])
+
+_gate_a = dict(_DUP_BASE, link="https://canonical.example/job/gated-intern",
+               added="2026-12-01")
+_gate_b = dict(_DUP_BASE, company="Acme", link="https://gated.example/job/gated-intern",
+               added="2026-12-02")
+_gated = _dup_run([_gate_a, _gate_b],
+                  gate_text="- host: gated.example\n  gate_until: '2027-01-01'\n")
+assert _gated["rc"] == 0, _gated["stderr"]
+assert _gated["fetches"] == [_gate_a["link"]], _gated["fetches"]
+assert _gated["files"][t.work_slug(_gate_a) + ".json"]["status"] == "ready", _gated
+assert not [e for e in _gated["needs"].get("postings", [])
+            if e.get("reason") == "duplicate_posting"], _gated["needs"]
+
+for _inflight_link in (_board_a["link"], _board_b["link"]):
+    _inflight_index = {
+        "open_heads": set(), "open_links": set(),
+        "merged_links": {t.normalize_url(_inflight_link): 5},
+        "closed_links": {}, "stale": False, "fetched_at": ""}
+    _inflight = _dup_run([_board_a, _board_b], index=_inflight_index)
+    assert _inflight["rc"] == 0, _inflight["stderr"]
+    assert not [e for e in _inflight["needs"].get("postings", [])
+                if e.get("reason") == "duplicate_posting"], \
+        (_inflight_link, _inflight["needs"])
+
 print("test_tailor: all assertions passed")

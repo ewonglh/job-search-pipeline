@@ -136,7 +136,11 @@ def company_role_key(row: dict) -> str:
 
 
 def internsg_link_key(value: object) -> str:
-    """Base InternSG posting URL without a numeric repost suffix, or ""."""
+    """Base InternSG posting URL without a small repost counter suffix, or "".
+
+    Only single-digit counters 2-9 are repost suffixes. Year-like or other
+    trailing numbers stay part of the posting slug.
+    """
     normalized = normalize_posting_url(value)
     if not normalized:
         return ""
@@ -145,7 +149,7 @@ def internsg_link_key(value: object) -> str:
     if host != "internsg.com" and not host.endswith(".internsg.com"):
         return ""
     path = parts.path.rstrip("/")
-    base = re.sub(r"-\d+$", "", path)
+    base = re.sub(r"-[2-9]$", "", path)
     if not base or base == path:
         return ""
     return urlunsplit((parts.scheme, parts.netloc, base, parts.query, ""))

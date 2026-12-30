@@ -90,15 +90,24 @@ _DIPLOMA_TRIGGER_RES = (
     re.compile(r"\b(?:have|has|hold|holds|possess(?:es)?|having|obtained|"
                r"completed?|minimum(?:\s+of)?|require[sd]?|requiring)\s+"
                r"(?:a\s+|an\s+)?diploma\b", re.I),
-    re.compile(r"(?:^|[:;]\s*)(?:a\s+|an\s+|the\s+)?diploma\b", re.I),
     re.compile(r"\bpolytechnic\s+(?:students?|diplomas?|graduates?|"
                r"interns?|internships?)\b", re.I),
     re.compile(r"\bpoly\s+(?:interns?|internships?|students?|graduates?|"
                r"programmes?|programs?)\b", re.I),
 )
+_DIPLOMA_BARE_RE = re.compile(
+    r"(?:^|[:;]\s*)(?:a\s+|an\s+|the\s+)?diploma\b", re.I)
+_EQUIVALENT_RE = re.compile(
+    r"\bor\s+(?:an?\s+)?equivalent\b|\bequivalent\s+qualification\b", re.I)
 _DEGREE_ACCEPT_RE = re.compile(
-    r"\b(?:bachelor'?s?|bachelors?|undergraduate|undergraduates|"
-    r"universit(?:y|ies)|degree|degrees)\b", re.I)
+    r"\b(?:bachelor'?s?\s+(?:degree|degrees|students?|holders?|graduates?|"
+    r"candidates?|in)|bachelor\s+of\s+[a-z]+|"
+    r"undergraduate\s+(?:degree|degrees|students?|holders?|graduates?)|"
+    r"(?:university|college)\s+(?:students?|graduates?|degree|degrees|holders?)|"
+    r"degree\s+(?:holders?|students?|graduates?|candidates?|in)|"
+    r"(?:diploma|polytechnic)\s+(?:or|/)\s+(?:a\s+|an\s+)?(?:bachelor'?s?|degree|university|undergraduate)|"
+    r"(?:bachelor'?s?|degree|university|undergraduate)\s+(?:or|/)\s+(?:a\s+|an\s+)?(?:diploma|polytechnic)"
+    r")\b", re.I)
 _NEGATED_DEGREE_RE = re.compile(
     r"\b(?:no|not|without)\s+(?:have\s+|hold\s+|possess\s+)?"
     r"(?:a\s+|an\s+|the\s+)?"
@@ -107,7 +116,7 @@ _NEGATED_DEGREE_RE = re.compile(
     r"[^.;]{0,30}\bnot\s+(?:required|needed|necessary|mandatory)\b", re.I)
 _DEGREE_REQUIREMENT_RE = re.compile(
     r"^\s*(?:a\s+|an\s+|the\s+)?(?:master'?s?|ph\.?d\.?|doctorate|"
-    r"doctoral|bachelor'?s?|undergraduate)\b|"
+    r"doctoral)\b|"
     r"\b(?:should|must|need(?:s)?|required?\s+to)\s+(?:have|hold|possess|"
     r"be\s+pursuing|currently\s+pursuing)\b.{0,30}\b(?:master'?s?|ph\.?d\.?|"
     r"doctorate|doctoral|bachelor'?s?)\b|"
@@ -269,7 +278,9 @@ def _sentences(text):
 def _preferred(sentence):
     return bool(re.search(
         r"\b(preferred|preferably|ideally|optional|would be a plus|"
-        r"is a plus|is an advantage|advantageous)\b", sentence, re.I))
+        r"is a plus|is an advantage|advantageous|bonus|nice to have|"
+        r"good to have|helpful|beneficial|added advantage)\b|"
+        r"\bconsidered\s+(?:a\s+)?(?:plus|advantage|bonus)\b", sentence, re.I))
 
 
 def _mandatory(sentence):
@@ -371,10 +382,17 @@ def _degree_accepted(sentences):
 def _diploma_only_evidence(sentences):
     if _degree_accepted(sentences):
         return ""
+    requirement_context = re.compile(
+        r"\b(?:requirements?|require[sd]?|requiring|must|minimum|mandatory|only)\b",
+        re.I)
     for sentence in sentences:
-        if _preferred(sentence) or _NEGATED_DEGREE_RE.search(sentence):
+        if (_preferred(sentence) or _NEGATED_DEGREE_RE.search(sentence) or
+                _EQUIVALENT_RE.search(sentence)):
             continue
         if any(pattern.search(sentence) for pattern in _DIPLOMA_TRIGGER_RES):
+            return sentence
+        if (_DIPLOMA_BARE_RE.search(sentence) and
+                requirement_context.search(sentence)):
             return sentence
     return ""
 

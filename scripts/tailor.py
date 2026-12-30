@@ -652,10 +652,8 @@ def _posting_lookup_keys(posting):
 
 
 def _posting_names(posting):
-    from application_identity import company_role_key, requisition_key
+    from application_identity import company_role_key
     names = set()
-    if requisition_key(posting):
-        return names
     key = company_role_key(posting)
     if key:
         names.add(key)
@@ -738,56 +736,115 @@ def canonical_rank(posting):
             bool(internsg_link_key(link)), len(link), link)
 
 
-def duplicate_key(posting):
+def _same_duplicate_identity(left, right):
+    """Same normalised employer+role, respecting two verified requisitions."""
     from application_identity import company_role_key, requisition_key
-    return requisition_key(posting) or company_role_key(posting)
+    left_req, right_req = requisition_key(left), requisition_key(right)
+    if left_req and right_req:
+        return left_req == right_req
+    left_key, right_key = company_role_key(left), company_role_key(right)
+    return bool(left_key and left_key == right_key)
+
+
+def _duplicate_clusters(indexed_postings):
+    from application_identity import company_role_key, requisition_key
+    buckets = {}
+    for index, posting in indexed_postings:
+        key = company_role_key(posting) or requisition_key(posting)
+        if key:
+            buckets.setdefault(key, []).append((index, posting))
+    clusters = []
+    for key in sorted(buckets):
+        bucket_clusters = []
+        for item in buckets[key]:
+            index, posting = item
+            req = requisition_key(posting)
+            target = None
+            for cluster in bucket_clusters:
+                reqs = {requisition_key(row) for _, row in cluster} - {""}
+                if req and reqs:
+                    if reqs == {req}:
+                        target = cluster
+                        break
+                    continue
+                if req or reqs:
+                    # One side has verified requisition evidence: compare by
+                    # the shared normalised employer+role bucket.
+                    target = cluster
+                    break
+                if _same_duplicate_identity(posting, cluster[0][1]):
+                    target = cluster
+                    break
+            if target is None:
+                bucket_clusters.append([item])
+            else:
+                target.append(item)
+        clusters.extend(bucket_clusters)
+    return clusters
 
 
 def partition_duplicates(postings, existing=()):
     """Split postings into canonical postings and duplicate pairs.
 
-    Duplicate means the same normalised employer and role. ``existing`` holds
-    ready work items; a different link for one of them is a duplicate, while
-    the same link is kept so the item can be refreshed.
+    Duplicate means the same normalised employer and role, except two
+    verified requisition IDs never merge. ``existing`` holds ready work items;
+    a different link for one of them is a duplicate, while the same link is
+    kept so the item can be refreshed. Same-link postings with changed
+    requisition evidence are skipped rather than creating a second ready item,
+    and duplicate rows that would share a canonical work-item slug are skipped
+    so a hold can never replace a ready item.
     """
     from application_identity import normalize_posting_url
-    existing_by_key = {}
-    for row in existing:
-        key = duplicate_key(row)
-        if key and key not in existing_by_key:
-            existing_by_key[key] = row
-    groups = {}
+    existing_rows = [row for row in existing if isinstance(row, dict)]
+    suppressed = set()
     for index, posting in enumerate(postings):
-        key = duplicate_key(posting)
-        if key:
-            groups.setdefault(key, []).append((index, posting))
+        link = normalize_posting_url(posting.get("link"))
+        if not link:
+            continue
+        prior = next((row for row in existing_rows
+                      if normalize_posting_url(row.get("link")) == link), None)
+        if prior is not None and not _same_duplicate_identity(posting, prior):
+            suppressed.add(index)
+    active = [(index, posting) for index, posting in enumerate(postings)
+              if index not in suppressed]
     duplicate_of = {}
-    for key, group in groups.items():
-        prior = existing_by_key.get(key)
+    for cluster in _duplicate_clusters(active):
+        prior = next(
+            (row for row in existing_rows
+             if any(_same_duplicate_identity(posting, row)
+                    for _, posting in cluster)), None)
         if prior is not None:
             prior_link = normalize_posting_url(prior.get("link"))
-            same_link = [(i, p) for i, p in group
-                         if normalize_posting_url(p.get("link")) == prior_link]
+            same_link = [(index, posting) for index, posting in cluster
+                         if normalize_posting_url(posting.get("link")) == prior_link]
             if not same_link:
-                for index, _posting in group:
+                for index, _posting in cluster:
                     duplicate_of[index] = prior
                 continue
             canonical_index, canonical_same = min(
                 same_link, key=lambda pair: canonical_rank(pair[1]))
             same_indexes = {index for index, _posting in same_link}
-            for index, _posting in group:
+            for index, _posting in cluster:
                 if index == canonical_index:
                     continue
                 duplicate_of[index] = (
                     prior if index not in same_indexes else canonical_same)
             continue
         canonical_index, canonical_posting = min(
-            group, key=lambda pair: canonical_rank(pair[1]))
-        for index, _posting in group:
+            cluster, key=lambda pair: canonical_rank(pair[1]))
+        for index, _posting in cluster:
             if index != canonical_index:
                 duplicate_of[index] = canonical_posting
+    for index in list(duplicate_of):
+        canonical = duplicate_of[index]
+        duplicate_slug = work_slug(postings[index])
+        canonical_slug = canonical.get("slug") if isinstance(canonical, dict) else ""
+        if duplicate_slug == work_slug(canonical) or (
+                canonical_slug and duplicate_slug == canonical_slug):
+            suppressed.add(index)
+            del duplicate_of[index]
     kept = [posting for index, posting in enumerate(postings)
-            if index not in duplicate_of]
+            if index not in duplicate_of and index not in suppressed]
     duplicates = [(posting, duplicate_of[index])
                   for index, posting in enumerate(postings)
                   if index in duplicate_of]
@@ -1310,10 +1367,21 @@ def main(argv=None):
     queue_entries = load_queue_entries(args.queue)
     canonical_postings, duplicate_pairs = partition_duplicates(
         postings, load_ready_work_items(args.work))
-    duplicate_holds = [duplicate_hold(p, canonical)
-                       for p, canonical in duplicate_pairs]
-    if duplicate_holds:
-        log(f"tailor: skipped {len(duplicate_holds)} duplicate posting(s)")
+    store_ids = {id(p) for p in postings}
+    duplicate_check = []
+    checked_ids = set()
+    for posting, canonical in duplicate_pairs:
+        for row in (posting, canonical if id(canonical) in store_ids else None):
+            if row is not None and id(row) not in checked_ids:
+                checked_ids.add(id(row))
+                duplicate_check.append(row)
+    if duplicate_check:
+        handled_ids = {id(p) for p in select_postings(
+            duplicate_check, apps, skipped_entries, queue_entries)}
+        duplicate_pairs = [
+            (posting, canonical) for posting, canonical in duplicate_pairs
+            if id(posting) in handled_ids and
+            (id(canonical) not in store_ids or id(canonical) in handled_ids)]
     selected = assign_slugs(
         select_postings(canonical_postings, apps, skipped_entries,
                         queue_entries))
@@ -1357,6 +1425,11 @@ def main(argv=None):
                 log(f"tailor: NOTE could not read the tracker entry for "
                     f"{len(unreadable)} open-PR branch(es); matching those by company name")
             selected, skipped_inflight = partition_inflight(selected, links, names, unreadable)
+            duplicate_pairs = [
+                (posting, canonical) for posting, canonical in duplicate_pairs
+                if not posting_in_flight(posting, links, names, unreadable)
+                and not (isinstance(canonical, dict) and
+                         posting_in_flight(canonical, links, names, unreadable))]
             if skipped_inflight:
                 log(f"tailor: skipped {len(skipped_inflight)} posting(s) already in flight; "
                     f"use --force to re-tailor")
@@ -1364,6 +1437,16 @@ def main(argv=None):
             if bare:
                 log(f"tailor: NOTE {len(bare)} app/* branch(es) have no open PR and will be "
                     f"completed (PR opened) rather than skipped: {', '.join(bare)}")
+
+    kept_slugs = {work_slug(p) for p in canonical_postings}
+    duplicate_pairs = [
+        (posting, canonical) for posting, canonical in duplicate_pairs
+        if work_slug(posting) not in kept_slugs
+        and work_slug(posting) != work_slug(canonical)]
+    duplicate_holds = [duplicate_hold(posting, canonical)
+                       for posting, canonical in duplicate_pairs]
+    if duplicate_holds:
+        log(f"tailor: skipped {len(duplicate_holds)} duplicate posting(s)")
 
     generic = [(p, s) for (p, s) in selected if is_generic_posting(p)]
     if generic:
