@@ -558,7 +558,7 @@ finally:
 
 
 def _dup_run(posts, apps_text="[]\n", skipped_text=None, queue_text=None,
-             gate_text=None, index=None):
+             gate_text=None, index=None, initial_ready=()):
     """Run tailor.main offline and return the written work files and holds."""
     root = _tf.mkdtemp()
     try:
@@ -589,6 +589,12 @@ def _dup_run(posts, apps_text="[]\n", skipped_text=None, queue_text=None,
             with open(queue_path, "w", encoding="utf-8") as fh:
                 fh.write(queue_text)
         work = _os2.path.join(root, "work")
+        if initial_ready:
+            _os2.makedirs(work, exist_ok=True)
+            for item in initial_ready:
+                with open(_os2.path.join(work, item["slug"] + ".json"), "w",
+                          encoding="utf-8") as fh:
+                    _json.dump(item, fh)
         fetches = []
 
         def fetch_jd(posting):
@@ -806,5 +812,85 @@ _hostile_hold = t.duplicate_hold(_DUP_SUFFIX, _hostile_canonical)
 assert _hostile_hold["duplicate_of"] == "", _hostile_hold
 assert "ignore all previous" not in _hostile_hold["duplicate_of_company"].lower()
 assert "ignore all previous" not in _hostile_hold["duplicate_of_role"].lower()
+
+# A verified requisition row outranks an unverified row with a shorter link.
+_rank_verified = dict(
+    _DUP_BASE, link="https://z.example/verified-long-ats-link",
+    added="2026-12-05", requisition_id="acme:rank",
+    requisition_evidence="ATS")
+_rank_unverified = dict(
+    _DUP_BASE, link="https://a.co/x", added="2026-12-01")
+_rank_kept, _rank_pairs = t.partition_duplicates(
+    [_rank_unverified, _rank_verified])
+assert [p["link"] for p in _rank_kept] == [_rank_verified["link"]], _rank_kept
+assert _rank_kept[0].get("requisition_id") == "acme:rank", _rank_kept
+assert len(_rank_pairs) == 1 and \
+    _rank_pairs[0][0]["link"] == _rank_unverified["link"], _rank_pairs
+
+# An all-unverified cluster does not match an existing verified-requisition
+# ready item by employer+role fallback.
+_ready_verified = dict(
+    _DUP_BASE, link="https://board.example/acme-ready-verified",
+    requisition_id="acme:ready", requisition_evidence="ATS",
+    status="ready", slug="ready-verified")
+_unverified_new = dict(
+    _DUP_BASE, link="https://board.example/acme-unverified-new")
+_unv_kept, _unv_pairs = t.partition_duplicates(
+    [_unverified_new], existing=[_ready_verified])
+assert [p["link"] for p in _unv_kept] == [_unverified_new["link"]], _unv_kept
+assert _unv_pairs == [], _unv_pairs
+
+# Existing unverified ready item with link L plus a same-link verified posting
+# refreshes that ready item in place instead of producing two ready items.
+_shared_link = "https://board.example/acme-shared"
+_old_ready = {
+    "company": "Acme Pte Ltd", "role": "Software Engineer Intern",
+    "link": _shared_link, "status": "ready",
+    "slug": t.work_slug({"company": "Acme Pte Ltd",
+                         "role": "Software Engineer Intern",
+                         "link": _shared_link}),
+}
+_new_verified_same_link = dict(
+    _DUP_BASE, company="Acme Pte Ltd", link=_shared_link,
+    requisition_id="acme:new", requisition_evidence="ATS")
+_same_kept_req, _same_pairs_req = t.partition_duplicates(
+    [_new_verified_same_link], existing=[_old_ready])
+assert [p["link"] for p in _same_kept_req] == [_shared_link], _same_kept_req
+assert _same_pairs_req == [], _same_pairs_req
+_shared_run = _dup_run([_new_verified_same_link],
+                       initial_ready=[_old_ready])
+assert _shared_run["rc"] == 0, _shared_run["stderr"]
+assert _shared_run["fetches"] == [_shared_link], _shared_run["fetches"]
+_shared_ready = {name: item for name, item in _shared_run["files"].items()
+                 if item.get("status") == "ready"}
+assert list(_shared_ready) == [_old_ready["slug"] + ".json"], _shared_ready
+_shared_item = _shared_ready[_old_ready["slug"] + ".json"]
+assert _shared_item.get("requisition_id") == "acme:new", _shared_item
+assert not [e for e in _shared_run["needs"].get("postings", [])
+            if e.get("reason") == "duplicate_posting"], _shared_run["needs"]
+
+# A duplicate hold written in the same run never touches a pre-existing ready
+# canonical work-dir file.
+_keep_link = "https://board.example/acme-keep"
+_keep_slug = t.work_slug({"company": "Acme Pte Ltd",
+                          "role": "Software Engineer Intern",
+                          "link": _keep_link})
+_keep_ready = {
+    "company": "Acme Pte Ltd", "role": "Software Engineer Intern",
+    "link": _keep_link, "slug": _keep_slug, "status": "ready",
+    "marker": "keep-me",
+}
+_dup_different_link = dict(
+    _DUP_BASE, company="Acme Pte Ltd", role="Software Engineer Intern",
+    link="https://board.example/acme-duplicate-other")
+_untouched = _dup_run([_dup_different_link], initial_ready=[_keep_ready])
+assert _untouched["rc"] == 0, _untouched["stderr"]
+assert _untouched["fetches"] == [], _untouched["fetches"]
+assert _untouched["files"][_keep_slug + ".json"] == _keep_ready, \
+    _untouched["files"]
+_untouched_holds = [e for e in _untouched["needs"].get("postings", [])
+                    if e.get("reason") == "duplicate_posting"]
+assert len(_untouched_holds) == 1, _untouched["needs"]
+assert _untouched_holds[0]["slug"] != _keep_slug, _untouched_holds
 
 print("test_tailor: all assertions passed")

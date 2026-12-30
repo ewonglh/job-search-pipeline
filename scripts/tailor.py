@@ -728,20 +728,21 @@ def load_ready_work_items(work_dir):
 
 
 def canonical_rank(posting):
-    """Deterministic preference: non-generic, earliest added, clean link."""
-    from application_identity import internsg_link_key, normalize_posting_url
+    """Deterministic preference: non-generic, verified, earliest, clean link."""
+    from application_identity import (internsg_link_key, normalize_posting_url,
+                                      requisition_key)
     link = normalize_posting_url(posting.get("link"))
     added = str(posting.get("added") or "")
-    return (is_generic_posting(posting), added == "", added,
-            bool(internsg_link_key(link)), len(link), link)
+    return (is_generic_posting(posting), not requisition_key(posting),
+            added == "", added, bool(internsg_link_key(link)), len(link), link)
 
 
 def _same_duplicate_identity(left, right):
-    """Same normalised employer+role, respecting two verified requisitions."""
+    """Same normalised employer+role, respecting verified requisitions."""
     from application_identity import company_role_key, requisition_key
     left_req, right_req = requisition_key(left), requisition_key(right)
-    if left_req and right_req:
-        return left_req == right_req
+    if left_req or right_req:
+        return bool(left_req and right_req and left_req == right_req)
     left_key, right_key = company_role_key(left), company_role_key(right)
     return bool(left_key and left_key == right_key)
 
@@ -790,7 +791,7 @@ def partition_duplicates(postings, existing=()):
     and duplicate rows that would share a canonical work-item slug are skipped
     so a hold can never replace a ready item.
     """
-    from application_identity import normalize_posting_url
+    from application_identity import normalize_posting_url, requisition_key
     existing_rows = [row for row in existing if isinstance(row, dict)]
     suppressed = set()
     for index, posting in enumerate(postings):
@@ -800,23 +801,32 @@ def partition_duplicates(postings, existing=()):
         prior = next((row for row in existing_rows
                       if normalize_posting_url(row.get("link")) == link), None)
         if prior is not None and not _same_duplicate_identity(posting, prior):
-            suppressed.add(index)
+            # Newly verified requisition evidence may refresh an existing
+            # unverified ready item with the same link.
+            if not (requisition_key(posting) and not requisition_key(prior)):
+                suppressed.add(index)
     active = [(index, posting) for index, posting in enumerate(postings)
               if index not in suppressed]
-    from application_identity import requisition_key
     duplicate_of = {}
     for cluster in _duplicate_clusters(active):
         cluster_reqs = {requisition_key(posting)
                         for _, posting in cluster} - {""}
+        cluster_links = {normalize_posting_url(posting.get("link"))
+                         for _, posting in cluster} - {""}
         if cluster_reqs:
             req = next(iter(cluster_reqs))
-            prior = next((row for row in existing_rows
-                          if requisition_key(row) == req), None)
+            prior = next(
+                (row for row in existing_rows
+                 if requisition_key(row) == req or (
+                     not requisition_key(row) and
+                     normalize_posting_url(row.get("link")) in cluster_links)),
+                None)
         else:
             prior = next(
                 (row for row in existing_rows
-                 if any(_same_duplicate_identity(posting, row)
-                        for _, posting in cluster)), None)
+                 if not requisition_key(row) and
+                 any(_same_duplicate_identity(posting, row)
+                     for _, posting in cluster)), None)
         if prior is not None:
             prior_link = normalize_posting_url(prior.get("link"))
             same_link = [(index, posting) for index, posting in cluster
@@ -853,6 +863,25 @@ def partition_duplicates(postings, existing=()):
                   for index, posting in enumerate(postings)
                   if index in duplicate_of]
     return kept, duplicates
+
+
+def reuse_ready_slugs(selected, ready_items):
+    """Keep an unverified ready item's slug when verified evidence arrives."""
+    from application_identity import normalize_posting_url, requisition_key
+    prior_by_link = {}
+    for item in ready_items:
+        if not isinstance(item, dict) or requisition_key(item):
+            continue
+        link = normalize_posting_url(item.get("link"))
+        slug = str(item.get("slug") or "").strip()
+        if link and slug and "/" not in slug and "\\" not in slug:
+            prior_by_link.setdefault(link, slug)
+    mapped = []
+    for posting, slug in selected:
+        link = normalize_posting_url(posting.get("link"))
+        prior_slug = prior_by_link.get(link) if requisition_key(posting) else ""
+        mapped.append((posting, prior_slug or slug))
+    return mapped
 
 
 def duplicate_hold(posting, canonical):
@@ -1371,8 +1400,9 @@ def main(argv=None):
         load_repo_inputs(args.repo)
     skipped_entries = load_skipped(args.skipped)
     queue_entries = load_queue_entries(args.queue)
+    ready_items = load_ready_work_items(args.work)
     canonical_postings, duplicate_pairs = partition_duplicates(
-        postings, load_ready_work_items(args.work))
+        postings, ready_items)
     store_ids = {id(p) for p in postings}
     duplicate_check = []
     checked_ids = set()
@@ -1388,9 +1418,9 @@ def main(argv=None):
             (posting, canonical) for posting, canonical in duplicate_pairs
             if id(posting) in handled_ids and
             (id(canonical) not in store_ids or id(canonical) in handled_ids)]
-    selected = assign_slugs(
+    selected = reuse_ready_slugs(assign_slugs(
         select_postings(canonical_postings, apps, skipped_entries,
-                        queue_entries))
+                        queue_entries)), ready_items)
 
     # Skip postings that already have an OPEN PR. The tracker entry ships inside
     # each PR, so applications.yaml on main stays empty until merge; reading the

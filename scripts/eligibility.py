@@ -99,7 +99,7 @@ _DIPLOMA_BARE_RE = re.compile(
     r"(?:^|[:;]\s*)(?:a\s+|an\s+|the\s+)?diploma\b", re.I)
 _EQUIVALENT_RE = re.compile(
     r"\bor\s+(?:its\s+|any\s+|the\s+|an?\s+)?equivalen(?:t|ce)\b|"
-    r"\bequivalen(?:t|ce)\s+qualification\b", re.I)
+    r"\bequivalen(?:t|ce)\s+qualifications?\b", re.I)
 _DEGREE_ACCEPT_RE = re.compile(
     r"\b(?:bachelor'?s?\s+(?:degree|degrees|students?|holders?|graduates?|"
     r"candidates?|in)|bachelor\s+of\s+[a-z]+|"
@@ -111,12 +111,12 @@ _DEGREE_ACCEPT_RE = re.compile(
     r")\b", re.I)
 _DEGREE_ACCEPTANCE_RE = re.compile(
     r"\b(?:any|a|an|the|all)?\s*"
-    r"(?:degree|bachelor'?s?|undergraduate|university\s+degree)\b"
+    r"(?:degrees?|bachelor'?s?|undergraduate|university\s+degrees?)\b"
     r"(?:\s+or\s+(?:its\s+|any\s+|the\s+|an?\s+)?equivalen(?:t|ce)"
-    r"(?:\s+qualification)?)?"
+    r"(?:\s+qualifications?)?)?"
     r"\s+(?:is\s+|are\s+|will\s+be\s+)?"
     r"(?:accepted|welcome|eligible|considered|ok|okay|valid|recognized|recognised)\b|"
-    r"\bequivalen(?:t|ce)\s+qualification\s+"
+    r"\bequivalen(?:t|ce)\s+qualifications?\s+"
     r"(?:is\s+|are\s+|will\s+be\s+)?"
     r"(?:accepted|welcome|eligible|considered|ok|okay|valid|recognized|recognised)\b",
     re.I)
@@ -137,6 +137,9 @@ _DEGREE_REQUIREMENT_RE = re.compile(
     r"require[sd]?|requiring|minimum(?:\s+of)?|"
     r"at\s+least)\s+(?:a\s+|an\s+|the\s+)?(?:master'?s?|ph\.?d\.?|"
     r"doctorate|doctoral|bachelor'?s?)\b", re.I)
+_DEGREE_WELCOME_RE = re.compile(
+    r"\b(?:welcome|accepted|encouraged|invited|considered|"
+    r"(?:may|can|could)\s+apply|eligible\s+to\s+apply|open\s+to)\b", re.I)
 
 
 def _text(value):
@@ -993,11 +996,13 @@ def evaluate(posting, profile, jd_text, profile_source=None):
     completed_level = _degree_level(profile.get("highest_education_completed"))
     for sentence in sentences:
         if (_qualification_optional(sentence) or
+                _DEGREE_WELCOME_RE.search(sentence) or
                 _NEGATED_DEGREE_RE.search(sentence) or
                 not (_mandatory(sentence) or _degree_requirement(sentence))):
             continue
-        if not re.search(r"\b(degree|bachelor|master|ph\.?d\.?|doctorate)\b",
-                         sentence, re.I):
+        if not re.search(
+                r"\b(degree|bachelor|master|ph\.?d\.?|doctorate|doctoral)\b",
+                sentence, re.I):
             continue
         if _degree_alternative(sentence):
             add("degree", "unknown", "degree_alternatives_unclear", [sentence])

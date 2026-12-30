@@ -433,6 +433,17 @@ case("bachelor's degree in any field welcome stays eligible", INTERN,
      "Bachelor's degree in any field is welcome. " + IN_WINDOW,
      "eligible", "availability_fit",
      ("degree_match", "degree_completion_unknown", "degree_conflict"))
+for _label, _welcome in (
+        ("master's students welcome", "Master's students are welcome to apply."),
+        ("phd students welcome", "PhD students are welcome to apply."),
+        ("master's degree accepted", "Master's degree accepted."),
+        ("master's candidates may apply", "Master's candidates may apply."),
+        ("master's students encouraged",
+         "Master's students are encouraged to apply."),
+        ("doctoral students welcome", "Doctoral students are welcome to apply.")):
+    case(_welcome + " stays eligible", INTERN,
+         _welcome + " " + IN_WINDOW, "eligible", "availability_fit",
+         ("degree_match", "degree_completion_unknown", "degree_conflict"))
 
 # Optional diploma wording and "or equivalent" never conflict.
 for _optional in ("is a bonus", "is nice to have", "is good to have",
@@ -467,7 +478,7 @@ case("diploma or its equivalent is reviewable", INTERN,
      "Diploma in Electrical Engineering or its equivalent required.",
      "unknown", absent=("diploma_conflict",))
 case("diploma or any equivalent is reviewable", INTERN,
-     "Diploma in Electrical Engineering or any equivalent.",
+     "Diploma in Electrical Engineering or any equivalent required.",
      "unknown", absent=("diploma_conflict",))
 case("cross-sentence any degree accepted is reviewable", INTERN,
      "Diploma in Electrical Engineering required. Any degree accepted.",
@@ -479,6 +490,14 @@ case("cross-sentence degree or equivalent accepted is reviewable", INTERN,
 case("cross-sentence equivalent qualification accepted is reviewable", INTERN,
      "Diploma in Electrical Engineering required. "
      "Equivalent qualification accepted.",
+     "unknown", absent=("diploma_conflict",))
+case("cross-sentence plural degrees accepted is reviewable", INTERN,
+     "Diploma in Electrical Engineering required. Degrees accepted.",
+     "unknown", absent=("diploma_conflict",))
+case("cross-sentence plural equivalent qualifications accepted is reviewable",
+     INTERN,
+     "Diploma in Electrical Engineering required. "
+     "Equivalent qualifications will be accepted.",
      "unknown", absent=("diploma_conflict",))
 
 # Optional qualification words stay scoped to qualification checks, so a
