@@ -532,6 +532,36 @@ for _label, _jd in (
              _jd + " " + IN_WINDOW, "eligible", "availability_fit",
              ("diploma_conflict", "degree_conflict"))
 
+for _label, _jd, _expected, _code in (
+        ("master's holders required welcome clause",
+         "Master's degree holders required, entry-level candidates welcome to apply.",
+         "ineligible", "degree_conflict"),
+        ("bachelor's holders required welcome clause",
+         "Bachelor's degree holders required, entry-level candidates welcome to apply.",
+         "unknown", "degree_completion_unknown"),
+        ("must be bachelor degree holder welcome clause",
+         "Must be a bachelor's degree holder, entry-level candidates welcome to apply.",
+         "ineligible", "degree_completion_conflict"),
+        ("must be diploma holder welcome clause",
+         "Must be a diploma holder, entry-level candidates welcome to apply.",
+         "ineligible", "diploma_conflict"),
+        ("diploma from local polytechnic required welcome clause",
+         "Diploma from a local polytechnic required, entry-level candidates welcome to apply.",
+         "ineligible", "diploma_conflict"),
+        ("required colon diploma welcome clause",
+         "Required: Diploma in Engineering, all majors welcome to apply.",
+         "ineligible", "diploma_conflict"),
+        ("mandatory colon diploma welcome clause",
+         "Mandatory: Diploma in Engineering, all majors welcome to apply.",
+         "ineligible", "diploma_conflict"),
+        ("only students pursuing diploma welcome clause",
+         "Only students pursuing a diploma may apply and all majors are welcome.",
+         "ineligible", "diploma_conflict"),
+        ("diploma from recognized polytechnic welcome clause",
+         "Diploma from a recognized polytechnic is required, fresh graduates welcome.",
+         "ineligible", "diploma_conflict")):
+    case(_label, INTERN, _jd + " " + IN_WINDOW, _expected, _code)
+
 # Optional diploma wording and "or equivalent" never conflict.
 for _optional in ("is a bonus", "is nice to have", "is good to have",
                   "is helpful", "is beneficial"):

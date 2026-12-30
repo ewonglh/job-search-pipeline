@@ -145,31 +145,40 @@ _QUALIFICATION_WELCOME_RE = re.compile(
     r"(?:may|can|could)\s+apply)\b|"
     r"\b(?:may|can|could)\s+apply\b",
     re.I)
+_QUALIFICATION_TERM = (
+    r"(?:master'?s?(?:\s+degree)?|ph\.?d\.?(?:\s+degree)?|doctorate|"
+    r"doctoral|bachelor'?s?(?:\s+degree)?|degree|diploma|polytechnic)")
+_QUALIFICATION_TERM_RE = re.compile(r"\b" + _QUALIFICATION_TERM + r"\b", re.I)
 _QUALIFICATION_REQUIREMENT_RES = (
     re.compile(
-        r"\b(?:master'?s?(?:\s+degree)?|ph\.?d\.?(?:\s+degree)?|doctorate|"
-        r"doctoral|bachelor'?s?(?:\s+degree)?|degree|diploma)\b"
-        r"(?:\s+(?:in|of)\s+[^,.;]{0,40}?)?\s+"
+        r"\b" + _QUALIFICATION_TERM + r"\b"
+        r"(?:\s+(?:candidates?|students?|holders?|graduates?))?"
+        r"(?:\s+(?:in|of|from)\s+[^,.;]{0,60}?)?"
+        r"(?:\s+(?:candidates?|students?|holders?|graduates?))?\s+"
         r"(?:is\s+|are\s+)?(?:required|mandatory|necessary|needed|a\s+must)\b",
         re.I),
     re.compile(
         r"\b(?:must|should|need(?:s)?\s+to|required?\s+to)\s+"
-        r"(?:have|hold|possess|be\s+pursuing|currently\s+pursuing|"
-        r"complete|obtain)\s+(?:a\s+|an\s+|the\s+)?"
-        r"(?:master'?s?|ph\.?d\.?|doctorate|doctoral|bachelor'?s?|degree|"
-        r"diploma)\b", re.I),
+        r"(?:(?:have|hold|possess|complete|obtain|pursuing|"
+        r"currently\s+pursuing)\s+(?:a\s+|an\s+|the\s+)?|"
+        r"be\s+(?:(?:currently\s+)?pursuing\s+)?(?:a\s+|an\s+|the\s+)?)"
+        + _QUALIFICATION_TERM + r"\b", re.I),
     re.compile(
         r"\b(?:only|minimum(?:\s+of)?)\s+(?:a\s+|an\s+|the\s+)?"
-        r"(?:master'?s?|ph\.?d\.?|doctorate|doctoral|bachelor'?s?|degree|"
-        r"diploma)\b|"
-        r"\b(?:master'?s?|ph\.?d\.?|doctorate|doctoral|bachelor'?s?|degree|"
-        r"diploma)\b(?:\s+(?:candidates?|students?|holders?))?\s+only\b",
+        + _QUALIFICATION_TERM + r"\b|"
+        r"\bonly\b[^,.;]{0,80}?\b" + _QUALIFICATION_TERM + r"\b|"
+        r"\b" + _QUALIFICATION_TERM + r"\b"
+        r"(?:\s+(?:candidates?|students?|holders?))?\s+only\b",
         re.I),
     re.compile(
-        r"\b(?:require[sd]?|requiring)\s+(?:a\s+|an\s+|the\s+)?"
-        r"(?:master'?s?|ph\.?d\.?|doctorate|doctoral|bachelor'?s?|degree|"
-        r"diploma)\b", re.I),
+        r"\b(?:require[sd]?|requiring|mandatory)\b\s*:?\s*"
+        r"(?:(?:a|an|the)\s+)?" + _QUALIFICATION_TERM + r"\b", re.I),
 )
+_QUALIFICATION_REQUIREMENT_WORD_RE = re.compile(
+    r"\b(?:required|requires?|requiring|mandatory|only|minimum|must|"
+    r"needed|necessary)\b", re.I)
+_QUALIFICATION_CLAUSE_SPLIT = re.compile(
+    r"[,;]|\s+\b(?:and|but|however|whereas|while)\b\s+", re.I)
 
 
 def _text(value):
@@ -333,18 +342,39 @@ def _qualification_optional(sentence):
         r"\bconsidered\s+(?:a\s+)?(?:plus|advantage|bonus)\b", sentence, re.I))
 
 
-def _qualification_requirement(sentence):
-    return any(pattern.search(sentence)
+def _qualification_clauses(sentence):
+    return [part.strip() for part in _QUALIFICATION_CLAUSE_SPLIT.split(sentence)
+            if part.strip()]
+
+
+def _qualification_requirement(text):
+    return any(pattern.search(text)
                for pattern in _QUALIFICATION_REQUIREMENT_RES)
+
+
+def _clause_qualification_requirement(clause):
+    if _qualification_optional(clause):
+        return False
+    if _qualification_requirement(clause):
+        return True
+    if not _QUALIFICATION_TERM_RE.search(clause):
+        return False
+    if _QUALIFICATION_WELCOME_RE.search(clause):
+        return False
+    return bool(_QUALIFICATION_REQUIREMENT_WORD_RE.search(clause))
 
 
 def _qualification_welcome(sentence):
     if _qualification_requirement(sentence):
         return False
+    clauses = _qualification_clauses(sentence)
+    if any(_clause_qualification_requirement(clause) for clause in clauses):
+        return False
     if re.search(r"\bmust\s+qualify\b|\bto\s+qualify\s+for\b",
                  sentence, re.I):
         return False
-    return bool(_QUALIFICATION_WELCOME_RE.search(sentence))
+    return any(_QUALIFICATION_WELCOME_RE.search(clause)
+               for clause in clauses)
 
 
 def _mandatory(sentence):
