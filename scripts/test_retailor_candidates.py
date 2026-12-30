@@ -62,6 +62,10 @@ class ReviewCandidateSelectionTests(unittest.TestCase):
         ])
         self.assertEqual(got, [])
 
+    def test_penultimate_reason_is_not_eligibility_exclusion(self):
+        self.assertEqual(selector.classify("Requires penultimate year."), "UNSURE")
+        self.assertEqual(selector.classify("Requires final-year student."), "ELIGIBILITY")
+
     def test_same_head_approval_is_valid_only_through_contract(self):
         valid = {"verdict": "approve", "review_head_sha": self.sha, "audit_valid": True}
         invalid = {"verdict": "approve", "review_head_sha": self.sha, "audit_valid": False}

@@ -365,6 +365,21 @@ case("optional graduation cohort is ignored", INTERN,
      "Students graduating in 2026 are preferred. " + IN_WINDOW, "eligible",
      "availability_fit", ("graduation_conflict",))
 
+# Penultimate-year wording is reviewable rather than an exclusion, while
+# explicit numeric years and final-year cohorts still conflict.
+case("penultimate requirement needs review instead of conflicting", INTERN,
+     "Applicants must be in their penultimate year.", "unknown",
+     "penultimate_year_unclear", ("year_conflict", "year_match"))
+case("penultimate requirement matching target year fits", INTERN,
+     "Applicants must be in their penultimate year for the 2027 intake.",
+     "eligible", "year_match", ("penultimate_year_unclear", "year_conflict"))
+case("numeric year requirement still conflicts", INTERN,
+     "Applicants must be in Year 3.", "ineligible", "year_conflict",
+     ("penultimate_year_unclear",))
+case("final year requirement still conflicts", INTERN,
+     "Applicants must be in their final year.", "ineligible", "year_conflict",
+     ("penultimate_year_unclear",))
+
 # Missing dates stay reviewable rather than excluded.
 case("no dates stays reviewable", INTERN, NO_DATES, "unknown", "insufficient_evidence")
 case("unclear period wording stays reviewable", INTERN,
@@ -622,8 +637,8 @@ case("cross-sentence plural equivalent qualifications accepted is reviewable",
 case("sign-on bonus does not suppress availability period", INTERN,
      "Internship period: 1 June 2027 to 31 August 2027, with a sign-on bonus.",
      "eligible", "availability_fit")
-case("helpful Python note does not suppress penultimate-year requirement", INTERN,
+case("helpful Python note does not suppress penultimate-year review", INTERN,
      "Must be a penultimate-year student, helpful if you know Python.",
-     "ineligible", "year_conflict")
+     "unknown", "penultimate_year_unclear", ("year_conflict",))
 
 print("test_eligibility: all checks passed")
