@@ -430,4 +430,130 @@ for _bad in ("file:///etc/passwd", "ftp://example.com/x", "http://127.0.0.1/",
     assert t.normalize_url(_bad) == "", (_bad, t.normalize_url(_bad))
     assert t.fetch_jd_html(_bad, attempts=1) is None, _bad
 
+# ------------------------------------- pre-tailor duplicate gate
+_DUP_CANON_LINK = "https://www.internsg.com/job/acme-software-engineer-intern"
+_DUP_SUFFIX_LINK = "https://www.internsg.com/job/acme-software-engineer-intern-2"
+_DUP_MCF_LINK = ("https://www.mycareersfuture.gov.sg/job/software-engineer-intern-"
+                 "acme-41b4ff584f1a21be40501a6891c47743")
+_DUP_BASE = {"company": "Acme Pte. Ltd.", "role": "Software Engineer Intern",
+             "link": _DUP_CANON_LINK, "added": "2026-12-02",
+             "source": "InternSG"}
+_DUP_SUFFIX = dict(_DUP_BASE, company="Acme Pte Ltd",
+                   role="software  engineer intern", link=_DUP_SUFFIX_LINK,
+                   added="2026-12-02")
+_DUP_MCF = dict(_DUP_BASE, company="Acme", link=_DUP_MCF_LINK,
+                added="2026-12-03", source="MyCareersFuture")
+
+_dup_kept, _dup_pairs = t.partition_duplicates([_DUP_SUFFIX, _DUP_BASE])
+assert [p["link"] for p in _dup_kept] == [_DUP_CANON_LINK], _dup_kept
+assert len(_dup_pairs) == 1 and _dup_pairs[0][0]["link"] == _DUP_SUFFIX_LINK
+assert _dup_pairs[0][1]["link"] == _DUP_CANON_LINK
+
+_cross_kept, _cross_pairs = t.partition_duplicates([_DUP_BASE, _DUP_MCF])
+assert len(_cross_kept) == 1 and len(_cross_pairs) == 1, (_cross_kept, _cross_pairs)
+assert _cross_pairs[0][1]["link"] == _cross_kept[0]["link"]
+
+_other_role = dict(_DUP_BASE, role="Data Analyst Intern")
+assert len(t.partition_duplicates([_DUP_BASE, _other_role])[0]) == 2
+
+# A cross-board duplicate of an already tracked posting is never selected.
+_tracked_apps = [{"company": "Acme Pte Ltd",
+                  "role": "Software Engineer Intern",
+                  "link": _DUP_CANON_LINK}]
+_kept_tracked, _dups_tracked = t.partition_duplicates(
+    [_DUP_BASE, _DUP_MCF])
+assert len(_dups_tracked) == 1
+assert t.select_postings(_kept_tracked, _tracked_apps) == []
+
+# A different verified requisition is still a distinct posting.
+_req_a = dict(_DUP_BASE, link="https://jobs.example/acme-intern",
+              requisition_id="acme:1", requisition_evidence="employer ATS")
+_req_b = dict(_DUP_BASE, link="https://jobs.example/acme-intern-2",
+              requisition_id="acme:2", requisition_evidence="employer ATS")
+assert len(t.partition_duplicates([_req_a, _req_b])[0]) == 2
+assert t.select_postings([_req_b], [_req_a]) == [_req_b]
+
+# An existing ready work item blocks a different link for the same role but
+# still allows the same link to refresh its item.
+_ready_row = dict(_DUP_BASE, status="ready", slug="existing")
+_ready_kept, _ready_pairs = t.partition_duplicates([_DUP_SUFFIX],
+                                                   existing=[_ready_row])
+assert _ready_kept == [] and len(_ready_pairs) == 1
+assert _ready_pairs[0][1]["link"] == _DUP_CANON_LINK
+_refresh_kept, _refresh_pairs = t.partition_duplicates([_DUP_BASE],
+                                                       existing=[_ready_row])
+assert [p["link"] for p in _refresh_kept] == [_DUP_CANON_LINK]
+assert _refresh_pairs == []
+
+# End-to-end: only the canonical posting is fetched/tailored and the duplicate
+# is recorded as a hold with its reason.
+_dup_tmp = _tf.mkdtemp()
+try:
+    _dup_repo = _os2.path.join(_dup_tmp, "repo")
+    _os2.makedirs(_os2.path.join(_dup_repo, "data"))
+    _os2.makedirs(_os2.path.join(_dup_repo, "master"))
+    _dup_posts = [_DUP_SUFFIX, _DUP_BASE]
+    with open(_os2.path.join(_dup_repo, "data", "postings.json"), "w",
+              encoding="utf-8") as _fh:
+        _json.dump(_dup_posts, _fh)
+    with open(_os2.path.join(_dup_repo, "data", "profile.yaml"), "w",
+              encoding="utf-8") as _fh:
+        _fh.write("availability: 1 May 2027 to 31 August 2027\n"
+                  "degree: Bachelor of Computing\n"
+                  "degree_completed: No\n"
+                  "expected_graduation: 2028-05\n")
+    with open(_os2.path.join(_dup_repo, "master", "resume.tex"), "w",
+              encoding="utf-8") as _fh:
+        _fh.write(r"\resheading{Experience}" + "\n")
+    with open(_os2.path.join(_dup_repo, "applications.yaml"), "w",
+              encoding="utf-8") as _fh:
+        _fh.write("[]\n")
+    _dup_work = _os2.path.join(_dup_tmp, "work")
+    _dup_fetches = []
+
+    def _dup_fetch_jd(posting):
+        _dup_fetches.append(posting.get("link"))
+        return {"jd_text": "Internship period: 1 June 2027 to 31 August 2027.\n"
+                           "Build internal tools with the engineering team.",
+                "apply_url": None, "apply_url_source": None}
+
+    _real_dup = (t.fetch_jd, t.pr_index, t.FETCH_SLEEP)
+    t.fetch_jd = _dup_fetch_jd
+    t.pr_index = lambda log=None, refresh=False: {
+        "open_heads": set(), "open_links": set(), "merged_links": {},
+        "closed_links": {}, "stale": False, "fetched_at": ""}
+    t.FETCH_SLEEP = 0
+    try:
+        _dup_buf, _dup_err = _io.StringIO(), _io.StringIO()
+        with _ctx.redirect_stdout(_dup_buf), _ctx.redirect_stderr(_dup_err):
+            _dup_rc = t.main([
+                "--repo", _dup_repo, "--work", _dup_work,
+                "--skipped", _os2.path.join(_dup_tmp, "none.yaml"),
+                "--queue", _os2.path.join(_dup_tmp, "none2.yaml")])
+        assert _dup_rc == 0, _dup_err.getvalue()
+    finally:
+        t.fetch_jd, t.pr_index, t.FETCH_SLEEP = _real_dup
+    assert _dup_fetches == [_DUP_CANON_LINK], _dup_fetches
+    _dup_slugs = {p["link"]: s for p, s in t.assign_slugs(_dup_posts)}
+    _dup_ready = _json.load(open(
+        _os2.path.join(_dup_work, _dup_slugs[_DUP_CANON_LINK] + ".json"),
+        encoding="utf-8"))
+    assert _dup_ready["status"] == "ready", _dup_ready
+    _dup_hold = _json.load(open(
+        _os2.path.join(_dup_work, _dup_slugs[_DUP_SUFFIX_LINK] + ".json"),
+        encoding="utf-8"))
+    assert _dup_hold["status"] == "hold", _dup_hold
+    assert _dup_hold["category"] == "duplicate", _dup_hold
+    assert _dup_hold["reason"] == "duplicate_posting", _dup_hold
+    assert _dup_hold["code"] == "duplicate_posting", _dup_hold
+    assert _dup_hold["duplicate_of"] == _DUP_CANON_LINK, _dup_hold
+    _dup_needs = _json.load(open(
+        _os2.path.join(_dup_work, "_needs_jd.json"), encoding="utf-8"))
+    _dup_entries = [e for e in _dup_needs["postings"]
+                    if e.get("reason") == "duplicate_posting"]
+    assert len(_dup_entries) == 1 and \
+        _dup_entries[0]["slug"] == _dup_slugs[_DUP_SUFFIX_LINK], _dup_needs
+finally:
+    _sh.rmtree(_dup_tmp)
+
 print("test_tailor: all assertions passed")

@@ -84,6 +84,38 @@ COUNTRIES = {
     "australia": "australia", "australian": "australia",
     "canada": "canada", "canadian": "canada",
 }
+_DIPLOMA_TRIGGER_RES = (
+    re.compile(r"\bpursuing\s+(?:a\s+|an\s+)?diploma\b", re.I),
+    re.compile(r"\bdiploma\s+(?:students?|holders?|graduates?)\b", re.I),
+    re.compile(r"\b(?:have|has|hold|holds|possess(?:es)?|having|obtained|"
+               r"completed?|minimum(?:\s+of)?|require[sd]?|requiring)\s+"
+               r"(?:a\s+|an\s+)?diploma\b", re.I),
+    re.compile(r"(?:^|[:;]\s*)(?:a\s+|an\s+|the\s+)?diploma\b", re.I),
+    re.compile(r"\bpolytechnic\s+(?:students?|diplomas?|graduates?|"
+               r"interns?|internships?)\b", re.I),
+    re.compile(r"\bpoly\s+(?:interns?|internships?|students?|graduates?|"
+               r"programmes?|programs?)\b", re.I),
+)
+_DEGREE_ACCEPT_RE = re.compile(
+    r"\b(?:bachelor'?s?|bachelors?|undergraduate|undergraduates|"
+    r"universit(?:y|ies)|degree|degrees)\b", re.I)
+_NEGATED_DEGREE_RE = re.compile(
+    r"\b(?:no|not|without)\s+(?:have\s+|hold\s+|possess\s+)?"
+    r"(?:a\s+|an\s+|the\s+)?"
+    r"(?:master'?s?|ph\.?d\.?|doctorate|diploma|bachelor'?s?|degree)\b|"
+    r"\b(?:master'?s?|ph\.?d\.?|doctorate|diploma|bachelor'?s?|degree)\b"
+    r"[^.;]{0,30}\bnot\s+(?:required|needed|necessary|mandatory)\b", re.I)
+_DEGREE_REQUIREMENT_RE = re.compile(
+    r"^\s*(?:a\s+|an\s+|the\s+)?(?:master'?s?|ph\.?d\.?|doctorate|"
+    r"doctoral|bachelor'?s?|undergraduate)\b|"
+    r"\b(?:should|must|need(?:s)?|required?\s+to)\s+(?:have|hold|possess|"
+    r"be\s+pursuing|currently\s+pursuing)\b.{0,30}\b(?:master'?s?|ph\.?d\.?|"
+    r"doctorate|doctoral|bachelor'?s?)\b|"
+    r"\b(?:possess(?:es)?|holds?|obtained|completed?|pursuing|"
+    r"currently\s+pursuing|enrolled\s+in|working\s+toward(?:s)?|"
+    r"require[sd]?|requiring|minimum(?:\s+of)?|"
+    r"at\s+least)\s+(?:a\s+|an\s+|the\s+)?(?:master'?s?|ph\.?d\.?|"
+    r"doctorate|doctoral|bachelor'?s?)\b", re.I)
 
 
 def _text(value):
@@ -235,8 +267,9 @@ def _sentences(text):
 
 
 def _preferred(sentence):
-    return bool(re.search(r"\b(preferred|preferably|ideally|optional|would be a plus)\b",
-                          sentence, re.I))
+    return bool(re.search(
+        r"\b(preferred|preferably|ideally|optional|would be a plus|"
+        r"is a plus|is an advantage|advantageous)\b", sentence, re.I))
 
 
 def _mandatory(sentence):
@@ -281,6 +314,73 @@ def _degree_level(value):
     if re.search(r"\b(bachelor'?s?|bsc|b\.s\.|undergraduate)\b", low):
         return 1
     return None
+
+
+def _profile_has_diploma(profile):
+    for key in ("polytechnic_diploma", "has_diploma", "diploma"):
+        if _boolean(profile.get(key)) is True:
+            return True
+    for key in ("degree", "degree_program", "highest_education_completed",
+                "diploma", "polytechnic_diploma", "education"):
+        value = _text(profile.get(key))
+        if value and (re.search(r"\bdiploma\b", value, re.I) or
+                      re.search(r"\bpolytechnic\b", value, re.I)):
+            return True
+    return False
+
+
+def _profile_undergraduate(profile):
+    if _profile_has_diploma(profile):
+        return False
+    degree = _text(_profile_value(profile, "degree", "degree_program"))
+    return _degree_level(degree) == 1
+
+
+def _degree_levels_in(sentence):
+    levels = set()
+    for pattern, level in (
+            (r"\b(?:ph\.?d\.?|doctorate|doctoral)\b", 3),
+            (r"\b(?:master'?s?|msc|m\.s\.)\b", 2),
+            (r"\b(?:bachelor'?s?|bsc|b\.s\.|undergraduate)\b", 1)):
+        if re.search(pattern, sentence, re.I):
+            levels.add(level)
+    return levels
+
+
+def _degree_alternative(sentence):
+    if not re.search(r"\bor\b|/", sentence, re.I):
+        return False
+    if len(_degree_levels_in(sentence)) > 1:
+        return True
+    if (re.search(r"\bdiploma\b", sentence, re.I) and
+            re.search(r"\b(?:degree|bachelor'?s?|equivalent)\b", sentence, re.I)):
+        return True
+    return bool(re.search(r"\bor\s+(?:an?\s+)?equivalent\b", sentence, re.I))
+
+
+def _degree_accepted(sentences):
+    for sentence in sentences:
+        if not _DEGREE_ACCEPT_RE.search(sentence):
+            continue
+        if _NEGATED_DEGREE_RE.search(sentence):
+            continue
+        return True
+    return False
+
+
+def _diploma_only_evidence(sentences):
+    if _degree_accepted(sentences):
+        return ""
+    for sentence in sentences:
+        if _preferred(sentence) or _NEGATED_DEGREE_RE.search(sentence):
+            continue
+        if any(pattern.search(sentence) for pattern in _DIPLOMA_TRIGGER_RES):
+            return sentence
+    return ""
+
+
+def _degree_requirement(sentence):
+    return bool(_DEGREE_REQUIREMENT_RE.search(sentence))
 
 
 def _country(value):
@@ -855,19 +955,23 @@ def evaluate(posting, profile, jd_text, profile_source=None):
     completed_value = _boolean(profile.get("degree_completed"))
     completed_level = _degree_level(profile.get("highest_education_completed"))
     for sentence in sentences:
-        if _preferred(sentence) or not _mandatory(sentence):
+        if (_preferred(sentence) or _NEGATED_DEGREE_RE.search(sentence) or
+                not (_mandatory(sentence) or _degree_requirement(sentence))):
             continue
         if not re.search(r"\b(degree|bachelor|master|ph\.?d\.?|doctorate)\b",
                          sentence, re.I):
             continue
-        if re.search(r"\bor\b", sentence, re.I):
+        if _degree_alternative(sentence):
             add("degree", "unknown", "degree_alternatives_unclear", [sentence])
             continue
         required_level = _degree_level(sentence)
         pursuing = bool(re.search(r"\b(pursuing|enrolled in|currently studying|working toward)\b",
                                   sentence, re.I))
         if pursuing and required_level and profile_level != required_level:
-            add("degree", "unknown", "degree_enrollment_unknown", [sentence])
+            if profile_level is not None and profile_level < required_level:
+                add("degree", "conflict", "degree_conflict", [sentence])
+            else:
+                add("degree", "unknown", "degree_enrollment_unknown", [sentence])
             continue
         if required_level:
             if profile_level is None:
@@ -889,6 +993,14 @@ def evaluate(posting, profile, jd_text, profile_source=None):
                 add("degree", "unknown", "degree_completion_unknown", [sentence])
         elif not required_level:
             add("degree", "unknown", "degree_unknown", [sentence])
+
+    # Polytechnic or diploma-only requirements exclude a university
+    # undergraduate profile with no diploma. Degree acceptance elsewhere in the
+    # posting keeps the decision to the existing degree checks.
+    if _profile_undergraduate(profile):
+        diploma_evidence = _diploma_only_evidence(sentences)
+        if diploma_evidence:
+            add("diploma", "conflict", "diploma_conflict", [diploma_evidence])
 
     # Required year of study, including final/penultimate cohort language.
     current_year = _profile_year(profile)

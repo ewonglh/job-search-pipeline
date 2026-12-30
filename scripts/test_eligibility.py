@@ -370,4 +370,58 @@ case("no dates stays reviewable", INTERN, NO_DATES, "unknown", "insufficient_evi
 case("unclear period wording stays reviewable", INTERN,
      "The internship runs over the summer.", "unknown", "availability_unclear")
 
+# Polytechnic/diploma-only and higher-degree-only requirements conflict with
+# a university undergraduate profile that has no diploma.
+case("pursuing a diploma conflicts", INTERN,
+     "Requirements: Currently pursuing a Diploma in Electrical Engineering, "
+     "Computer Engineering, or a related technical discipline.",
+     "ineligible", "diploma_conflict")
+case("final-year diploma student conflicts", INTERN,
+     "Poly Internship. Final-year diploma student pursuing a Diploma in "
+     "Early Childhood Education.",
+     "ineligible", "diploma_conflict")
+case("current diploma students conflict", INTERN,
+     "Current Diploma students in Early Childhood Education, fresh Diploma "
+     "graduates, or candidates from the preschool sector.",
+     "ineligible", "diploma_conflict")
+case("poly internship in the role conflicts", "Poly Internship - Software Engineer",
+     "Build internal tools with the engineering team.",
+     "ineligible", "diploma_conflict")
+case("master's degree requirement conflicts", INTERN,
+     "Master's degree in Materials Science/Chemical/Physics/EEE.",
+     "ineligible", "degree_conflict")
+case("pursuing a master's degree conflicts", INTERN,
+     "Currently pursuing a Master's degree in Computer Science.",
+     "ineligible", "degree_conflict")
+case("phd requirement conflicts", INTERN,
+     "PhD in Computer Science.", "ineligible", "degree_conflict")
+
+# Degree/university acceptance keeps a diploma mention eligible, and optional
+# wording is never a conflict.
+case("diploma or bachelor's degree is accepted", INTERN,
+     IN_WINDOW + " Applicants may have a Diploma or Bachelor's degree.",
+     "eligible", "availability_fit", ("diploma_conflict", "degree_conflict"))
+case("diploma or bachelor's alternative stays reviewable", INTERN,
+     "Applicants must have a Diploma or Bachelor's degree.",
+     "unknown", "degree_alternatives_unclear", ("diploma_conflict",))
+case("master's degree preferred is ignored", INTERN,
+     "Master's degree is preferred. " + IN_WINDOW,
+     "eligible", "availability_fit", ("diploma_conflict", "degree_conflict"))
+case("diploma is a plus is ignored", INTERN,
+     "Diploma is a plus. " + IN_WINDOW,
+     "eligible", "availability_fit", ("diploma_conflict",))
+case("negated diploma is ignored", INTERN,
+     "A Diploma in Electrical Engineering is not required. " + IN_WINDOW,
+     "eligible", "availability_fit", ("diploma_conflict",))
+mixed_diploma = case("mixed diploma and degree JD passes through", INTERN,
+                     "Diploma in Electrical Engineering or a related field. "
+                     "Bachelor's degree holders are also welcome.",
+                     "unknown", absent=("diploma_conflict",))
+assert mixed_diploma["status"] != "ineligible", mixed_diploma
+with_diploma = case("diploma holder profile passes", INTERN,
+                    "Currently pursuing a Diploma in Electrical Engineering.",
+                    "unknown", absent=("diploma_conflict",),
+                    profile=dict(PROFILE_A, polytechnic_diploma="Yes"),
+                    source=PROFILE_A_TEXT)
+
 print("test_eligibility: all checks passed")

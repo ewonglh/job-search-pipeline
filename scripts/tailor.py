@@ -637,24 +637,39 @@ def tracker_keys(apps):
         if keys:
             links.update(keys)
             continue
-        company = norm_text(a.get("company", "")).lower()
-        role = norm_text(a.get("role", "")).lower()
-        if company or role:
-            names.add(f"{company}|{role}")
+        names.update(_posting_names(a))
     return links, names
 
 
 def _posting_lookup_keys(posting):
-    from application_identity import posting_keys
-    return {key.removeprefix("link:") for key in posting_keys(posting)}
+    from application_identity import internsg_link_key, posting_keys
+    keys = {key.removeprefix("link:") for key in posting_keys(posting)}
+    for link in list(keys):
+        base = internsg_link_key(link)
+        if base:
+            keys.add(base)
+    return keys
+
+
+def _posting_names(posting):
+    from application_identity import company_role_key, requisition_key
+    names = set()
+    if requisition_key(posting):
+        return names
+    key = company_role_key(posting)
+    if key:
+        names.add(key)
+    company = norm_text(posting.get("company", "")).lower()
+    role = norm_text(posting.get("role", "")).lower()
+    if company or role:
+        names.add(f"{company}|{role}")
+    return names
 
 
 def is_tracked(posting, links, names):
     if _posting_lookup_keys(posting) & links:
         return True
-    company = norm_text(posting.get("company", "")).lower()
-    role = norm_text(posting.get("role", "")).lower()
-    return f"{company}|{role}" in names
+    return bool(_posting_names(posting) & names)
 
 
 def load_skipped(path):
@@ -694,6 +709,108 @@ def is_generic_posting(posting):
     path = parts.path.lower()
     return parts.netloc.lower().endswith("linkedin.com") and (
         path.startswith("/jobs/search") or path.startswith("/jobs/browse"))
+
+
+def load_ready_work_items(work_dir):
+    """Ready work items already written to the work directory."""
+    items = []
+    if not work_dir or not os.path.isdir(work_dir):
+        return items
+    for name in sorted(os.listdir(work_dir)):
+        if not name.endswith(".json") or name.startswith("_"):
+            continue
+        try:
+            with open(os.path.join(work_dir, name), encoding="utf-8") as fh:
+                item = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(item, dict) and item.get("status") == "ready":
+            items.append(item)
+    return items
+
+
+def canonical_rank(posting):
+    """Deterministic preference: non-generic, earliest added, clean link."""
+    from application_identity import internsg_link_key, normalize_posting_url
+    link = normalize_posting_url(posting.get("link"))
+    added = str(posting.get("added") or "")
+    return (is_generic_posting(posting), added == "", added,
+            bool(internsg_link_key(link)), len(link), link)
+
+
+def duplicate_key(posting):
+    from application_identity import company_role_key, requisition_key
+    return requisition_key(posting) or company_role_key(posting)
+
+
+def partition_duplicates(postings, existing=()):
+    """Split postings into canonical postings and duplicate pairs.
+
+    Duplicate means the same normalised employer and role. ``existing`` holds
+    ready work items; a different link for one of them is a duplicate, while
+    the same link is kept so the item can be refreshed.
+    """
+    from application_identity import normalize_posting_url
+    existing_by_key = {}
+    for row in existing:
+        key = duplicate_key(row)
+        if key and key not in existing_by_key:
+            existing_by_key[key] = row
+    groups = {}
+    for index, posting in enumerate(postings):
+        key = duplicate_key(posting)
+        if key:
+            groups.setdefault(key, []).append((index, posting))
+    duplicate_of = {}
+    for key, group in groups.items():
+        prior = existing_by_key.get(key)
+        if prior is not None:
+            prior_link = normalize_posting_url(prior.get("link"))
+            same_link = [(i, p) for i, p in group
+                         if normalize_posting_url(p.get("link")) == prior_link]
+            if not same_link:
+                for index, _posting in group:
+                    duplicate_of[index] = prior
+                continue
+            canonical_index, canonical_same = min(
+                same_link, key=lambda pair: canonical_rank(pair[1]))
+            same_indexes = {index for index, _posting in same_link}
+            for index, _posting in group:
+                if index == canonical_index:
+                    continue
+                duplicate_of[index] = (
+                    prior if index not in same_indexes else canonical_same)
+            continue
+        canonical_index, canonical_posting = min(
+            group, key=lambda pair: canonical_rank(pair[1]))
+        for index, _posting in group:
+            if index != canonical_index:
+                duplicate_of[index] = canonical_posting
+    kept = [posting for index, posting in enumerate(postings)
+            if index not in duplicate_of]
+    duplicates = [(posting, duplicate_of[index])
+                  for index, posting in enumerate(postings)
+                  if index in duplicate_of]
+    return kept, duplicates
+
+
+def duplicate_hold(posting, canonical):
+    guarded, _verdict, _findings = guard_posting_metadata(posting)
+    canonical = canonical if isinstance(canonical, dict) else {}
+    return {
+        "company": guarded.get("company", ""),
+        "role": guarded.get("role", ""),
+        "link": posting.get("link", ""),
+        "slug": work_slug(posting),
+        "status": "hold",
+        "category": "duplicate",
+        "reason": "duplicate_posting",
+        "code": "duplicate_posting",
+        "duplicate_of": canonical.get("link", ""),
+        "duplicate_of_company": canonical.get("company", ""),
+        "duplicate_of_role": canonical.get("role", ""),
+        "eligibility_status": "not_checked",
+    }
 
 
 def select_postings(postings, apps, skipped=None, queue_items=None):
@@ -1035,9 +1152,7 @@ def posting_in_flight(posting, links, names, unreadable):
     """True when the posting already has an open PR."""
     if _posting_lookup_keys(posting) & links:
         return True
-    company = norm_text(posting.get("company", "")).lower()
-    role = norm_text(posting.get("role", "")).lower()
-    if f"{company}|{role}" in names:
+    if _posting_names(posting) & names:
         return True
     return any(branch_matches_company(b, company_slug(posting)) for b in unreadable)
 
@@ -1193,8 +1308,15 @@ def main(argv=None):
         load_repo_inputs(args.repo)
     skipped_entries = load_skipped(args.skipped)
     queue_entries = load_queue_entries(args.queue)
+    canonical_postings, duplicate_pairs = partition_duplicates(
+        postings, load_ready_work_items(args.work))
+    duplicate_holds = [duplicate_hold(p, canonical)
+                       for p, canonical in duplicate_pairs]
+    if duplicate_holds:
+        log(f"tailor: skipped {len(duplicate_holds)} duplicate posting(s)")
     selected = assign_slugs(
-        select_postings(postings, apps, skipped_entries, queue_entries))
+        select_postings(canonical_postings, apps, skipped_entries,
+                        queue_entries))
 
     # Skip postings that already have an OPEN PR. The tracker entry ships inside
     # each PR, so applications.yaml on main stays empty until merge; reading the
@@ -1263,10 +1385,11 @@ def main(argv=None):
         log(f"tailor: {len(postings)} posting(s) in store, {len(apps)} tracked, "
             f"{len(skipped_entries)} owner-skipped, {len(queue_entries)} in queue, "
             f"{len(skipped_inflight)} with an open PR, {len(bare)} bare branch(es), "
-            f"{len(generic)} generic-link, {len(selected)} candidate(s)")
+            f"{len(generic)} generic-link, {len(duplicate_holds)} duplicate, "
+            f"{len(selected)} candidate(s)")
         return 0
 
-    created, pending, items = [], [], []
+    created, pending, items = [], list(duplicate_holds), []
     for p, slug in generic:
         safe_metadata, metadata_verdict, metadata_findings = guard_posting_metadata(p)
         pending.append({"company": safe_metadata.get("company", ""),
@@ -1413,7 +1536,8 @@ def main(argv=None):
             print(f"{item['company']} · {item['role']} · {item['link']} · "
                   f"work/{item['slug']}.json")
     log(f"tailor: {'would create' if args.dry_run else 'created'} {len(items)} work item(s), "
-        f"{len(pending)} hold(s) for review, {len(skipped_inflight)} already with an open PR")
+        f"{len(pending)} hold(s) for review, {len(skipped_inflight)} already with an open PR, "
+        f"{len(duplicate_holds)} duplicate(s)")
     return 0
 
 

@@ -10,6 +10,24 @@ assert identity.normalize_posting_url(url_a) == "https://jobs.example/role?job_i
 assert identity.normalize_posting_url(url_a) != identity.normalize_posting_url(url_b)
 assert identity.normalize_posting_url("https://user:pw@jobs.example/role") == ""
 
+# Employer and role keys ignore case, punctuation and legal suffixes.
+assert identity.company_key("Acme Pte. Ltd.") == "acme"
+assert identity.company_key("ACME Sdn Bhd") == "acme"
+assert identity.company_key("Acme Inc.") == "acme"
+assert identity.company_key("Acme") == "acme"
+assert identity.company_key("Acme Corp") == identity.company_key("Acme Corporation")
+assert identity.role_key("Software Engineer - Intern (Backend)") == \
+    "software engineer intern backend"
+assert identity.company_role_key(
+    {"company": "Acme Pte Ltd", "role": "Software Engineer Intern"}) == \
+    "acme|software engineer intern"
+assert identity.internsg_link_key(
+    "https://www.internsg.com/job/acme-software-intern-2/") == \
+    "https://www.internsg.com/job/acme-software-intern"
+assert identity.internsg_link_key(
+    "https://www.internsg.com/job/acme-software-intern") == ""
+assert identity.internsg_link_key("https://jobs.example/job/acme-intern-2") == ""
+
 tracker = [{"company": "Atlas", "role": "Data Intern", "link": url_a,
             "pr": "https://github.com/demo/resume/pull/7", "applied_date": "2026-01-10"}]
 queue = [{"company": "Atlas", "role": "Data Intern",
