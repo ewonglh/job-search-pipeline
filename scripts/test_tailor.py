@@ -729,4 +729,82 @@ for _inflight_link in (_board_a["link"], _board_b["link"]):
                 if e.get("reason") == "duplicate_posting"], \
         (_inflight_link, _inflight["needs"])
 
+# Same verified requisition with differing role text still clusters, both for
+# different links and for the same link.
+_req_role_a = dict(
+    _DUP_BASE, role="Software Engineer Intern",
+    link="https://board.example/acme-req-role-a",
+    requisition_id="acme:role", requisition_evidence="ATS")
+_req_role_b = dict(
+    _DUP_BASE, role="Software Engineer Intern (Summer 2027)",
+    link="https://board.example/acme-req-role-b",
+    requisition_id="acme:role", requisition_evidence="ATS")
+_role_kept, _role_pairs = t.partition_duplicates([_req_role_a, _req_role_b])
+assert len(_role_kept) == 1 and len(_role_pairs) == 1, \
+    (_role_kept, _role_pairs)
+assert _role_pairs[0][1]["link"] == _role_kept[0]["link"]
+_role_run = _dup_run([_req_role_a, _req_role_b])
+assert _role_run["rc"] == 0, _role_run["stderr"]
+assert _role_run["fetches"] == [_role_kept[0]["link"]], _role_run["fetches"]
+assert len([f for f in _role_run["files"].values()
+            if f.get("status") == "ready"]) == 1, _role_run["files"]
+
+_req_role_same_a = dict(_req_role_a, link="https://board.example/acme-req-role-same")
+_req_role_same_b = dict(_req_role_b, link=_req_role_same_a["link"])
+_same_role_kept, _same_role_pairs = t.partition_duplicates(
+    [_req_role_same_a, _req_role_same_b])
+assert len(_same_role_kept) == 1 and len(_same_role_pairs) == 1, \
+    (_same_role_kept, _same_role_pairs)
+assert _same_role_pairs[0][1]["link"] == _req_role_same_a["link"]
+_same_role_run = _dup_run([_req_role_same_a, _req_role_same_b])
+assert _same_role_run["rc"] == 0, _same_role_run["stderr"]
+assert _same_role_run["fetches"] == [_req_role_same_a["link"]], \
+    _same_role_run["fetches"]
+assert len([f for f in _same_role_run["files"].values()
+            if f.get("status") == "ready"]) == 1, _same_role_run["files"]
+
+# An existing ready item with a different verified requisition never absorbs a
+# verified-requisition posting through an unverified cluster member.
+_prior_ready = dict(
+    _DUP_BASE, link="https://board.example/acme-prior",
+    requisition_id="acme:2", requisition_evidence="ATS",
+    status="ready", slug="prior")
+_new_req = dict(
+    _DUP_BASE, link="https://board.example/acme-new",
+    requisition_id="acme:1", requisition_evidence="ATS")
+_new_unverified = dict(_DUP_BASE, link="https://board.example/acme-new-b")
+_conflict_kept, _conflict_pairs = t.partition_duplicates(
+    [_new_req, _new_unverified], existing=[_prior_ready])
+assert any(p["link"] == _new_req["link"] for p in _conflict_kept), \
+    _conflict_kept
+assert all(canonical["link"] != _prior_ready["link"]
+           for _posting, canonical in _conflict_pairs), _conflict_pairs
+assert not any(_posting["link"] == _new_req["link"]
+               for _posting, _canonical in _conflict_pairs), _conflict_pairs
+
+# An unverified row in a bucket holding two verified requisitions stays
+# unattached, independent of input order.
+_multi_req_1 = dict(
+    _DUP_BASE, link="https://board.example/acme-t1",
+    requisition_id="acme:t1", requisition_evidence="ATS")
+_multi_req_2 = dict(
+    _DUP_BASE, link="https://board.example/acme-t2",
+    requisition_id="acme:t2", requisition_evidence="ATS")
+_multi_unverified = dict(_DUP_BASE, link="https://board.example/acme-u")
+for _order in ([_multi_req_1, _multi_req_2, _multi_unverified],
+               [_multi_unverified, _multi_req_1, _multi_req_2],
+               [_multi_req_2, _multi_unverified, _multi_req_1]):
+    _multi_kept, _multi_pairs = t.partition_duplicates(_order)
+    assert len(_multi_kept) == 3 and _multi_pairs == [], \
+        ([p["link"] for p in _multi_kept], _multi_pairs)
+
+# Duplicate holds guard canonical metadata and normalize the canonical link.
+_hostile_canonical = dict(
+    _DUP_BASE, company=HOST_JD, role=HOST_JD,
+    link="https://user:secret@example.com/job/hostile")
+_hostile_hold = t.duplicate_hold(_DUP_SUFFIX, _hostile_canonical)
+assert _hostile_hold["duplicate_of"] == "", _hostile_hold
+assert "ignore all previous" not in _hostile_hold["duplicate_of_company"].lower()
+assert "ignore all previous" not in _hostile_hold["duplicate_of_role"].lower()
+
 print("test_tailor: all assertions passed")

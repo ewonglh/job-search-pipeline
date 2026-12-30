@@ -461,4 +461,33 @@ case("incidental university mention does not suppress diploma conflict", INTERN,
      "Diploma in Electrical Engineering required. Founded near the university.",
      "ineligible", "diploma_conflict")
 
+# "Or its/any equivalent" and cross-sentence degree acceptance are not
+# diploma-only conflicts.
+case("diploma or its equivalent is reviewable", INTERN,
+     "Diploma in Electrical Engineering or its equivalent required.",
+     "unknown", absent=("diploma_conflict",))
+case("diploma or any equivalent is reviewable", INTERN,
+     "Diploma in Electrical Engineering or any equivalent.",
+     "unknown", absent=("diploma_conflict",))
+case("cross-sentence any degree accepted is reviewable", INTERN,
+     "Diploma in Electrical Engineering required. Any degree accepted.",
+     "unknown", absent=("diploma_conflict",))
+case("cross-sentence degree or equivalent accepted is reviewable", INTERN,
+     "Diploma in Electrical Engineering required. "
+     "Degree or equivalent accepted.",
+     "unknown", absent=("diploma_conflict",))
+case("cross-sentence equivalent qualification accepted is reviewable", INTERN,
+     "Diploma in Electrical Engineering required. "
+     "Equivalent qualification accepted.",
+     "unknown", absent=("diploma_conflict",))
+
+# Optional qualification words stay scoped to qualification checks, so a
+# sign-on bonus does not suppress an availability period.
+case("sign-on bonus does not suppress availability period", INTERN,
+     "Internship period: 1 June 2027 to 31 August 2027, with a sign-on bonus.",
+     "eligible", "availability_fit")
+case("helpful Python note does not suppress penultimate-year requirement", INTERN,
+     "Must be a penultimate-year student, helpful if you know Python.",
+     "ineligible", "year_conflict")
+
 print("test_eligibility: all checks passed")

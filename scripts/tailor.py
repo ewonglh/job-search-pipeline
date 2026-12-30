@@ -748,38 +748,34 @@ def _same_duplicate_identity(left, right):
 
 def _duplicate_clusters(indexed_postings):
     from application_identity import company_role_key, requisition_key
-    buckets = {}
+    verified = {}
+    unverified = {}
     for index, posting in indexed_postings:
-        key = company_role_key(posting) or requisition_key(posting)
+        req = requisition_key(posting)
+        if req:
+            # A verified requisition identifies the posting even when boards
+            # render the role text differently.
+            verified.setdefault(req, []).append((index, posting))
+            continue
+        key = company_role_key(posting)
         if key:
-            buckets.setdefault(key, []).append((index, posting))
-    clusters = []
-    for key in sorted(buckets):
-        bucket_clusters = []
-        for item in buckets[key]:
-            index, posting = item
-            req = requisition_key(posting)
-            target = None
-            for cluster in bucket_clusters:
-                reqs = {requisition_key(row) for _, row in cluster} - {""}
-                if req and reqs:
-                    if reqs == {req}:
-                        target = cluster
-                        break
-                    continue
-                if req or reqs:
-                    # One side has verified requisition evidence: compare by
-                    # the shared normalised employer+role bucket.
-                    target = cluster
-                    break
-                if _same_duplicate_identity(posting, cluster[0][1]):
-                    target = cluster
-                    break
-            if target is None:
-                bucket_clusters.append([item])
-            else:
-                target.append(item)
-        clusters.extend(bucket_clusters)
+            unverified.setdefault(key, []).append((index, posting))
+    clusters = [verified[req] for req in sorted(verified)]
+    bucket_verified = {}
+    for position, cluster in enumerate(clusters):
+        for _index, posting in cluster:
+            key = company_role_key(posting)
+            if key:
+                bucket_verified.setdefault(key, set()).add(position)
+    for key in sorted(unverified):
+        rows = unverified[key]
+        targets = bucket_verified.get(key) or set()
+        if len(targets) == 1:
+            # An unverified row joins a verified requisition only when the
+            # employer+role bucket holds exactly one verified requisition.
+            clusters[next(iter(targets))].extend(rows)
+        else:
+            clusters.append(rows)
     return clusters
 
 
@@ -807,12 +803,20 @@ def partition_duplicates(postings, existing=()):
             suppressed.add(index)
     active = [(index, posting) for index, posting in enumerate(postings)
               if index not in suppressed]
+    from application_identity import requisition_key
     duplicate_of = {}
     for cluster in _duplicate_clusters(active):
-        prior = next(
-            (row for row in existing_rows
-             if any(_same_duplicate_identity(posting, row)
-                    for _, posting in cluster)), None)
+        cluster_reqs = {requisition_key(posting)
+                        for _, posting in cluster} - {""}
+        if cluster_reqs:
+            req = next(iter(cluster_reqs))
+            prior = next((row for row in existing_rows
+                          if requisition_key(row) == req), None)
+        else:
+            prior = next(
+                (row for row in existing_rows
+                 if any(_same_duplicate_identity(posting, row)
+                        for _, posting in cluster)), None)
         if prior is not None:
             prior_link = normalize_posting_url(prior.get("link"))
             same_link = [(index, posting) for index, posting in cluster
@@ -854,6 +858,8 @@ def partition_duplicates(postings, existing=()):
 def duplicate_hold(posting, canonical):
     guarded, _verdict, _findings = guard_posting_metadata(posting)
     canonical = canonical if isinstance(canonical, dict) else {}
+    canonical_guarded, _canonical_verdict, _canonical_findings = \
+        guard_posting_metadata(canonical)
     return {
         "company": guarded.get("company", ""),
         "role": guarded.get("role", ""),
@@ -863,9 +869,9 @@ def duplicate_hold(posting, canonical):
         "category": "duplicate",
         "reason": "duplicate_posting",
         "code": "duplicate_posting",
-        "duplicate_of": canonical.get("link", ""),
-        "duplicate_of_company": canonical.get("company", ""),
-        "duplicate_of_role": canonical.get("role", ""),
+        "duplicate_of": normalize_url(canonical.get("link", "")),
+        "duplicate_of_company": canonical_guarded.get("company", ""),
+        "duplicate_of_role": canonical_guarded.get("role", ""),
         "eligibility_status": "not_checked",
     }
 
