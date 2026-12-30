@@ -94,6 +94,67 @@ def posting_keys(row: dict) -> set[str]:
     return keys
 
 
+_COMPANY_LEGAL_SUFFIXES = (
+    ("pte", "ltd"), ("pte", "limited"), ("private", "limited"),
+    ("sdn", "bhd"), ("sdn", "berhad"), ("sendirian", "berhad"),
+    ("inc",), ("incorporated",), ("corporation",), ("corp",),
+    ("llc",), ("llp",), ("plc",), ("ltd",), ("limited",), ("bhd",),
+)
+
+
+def _identity_tokens(value: object) -> list:
+    text = re.sub(r"[^0-9a-z]+", " ", str(value or "").casefold())
+    return text.split()
+
+
+def company_key(value: object) -> str:
+    """Normalised employer name for conservative duplicate matching."""
+    tokens = _identity_tokens(value)
+    original = list(tokens)
+    while tokens:
+        for suffix in _COMPANY_LEGAL_SUFFIXES:
+            if tuple(tokens[-len(suffix):]) == suffix:
+                del tokens[-len(suffix):]
+                break
+        else:
+            break
+    return " ".join(tokens or original)
+
+
+def role_key(value: object) -> str:
+    return " ".join(_identity_tokens(value))
+
+
+def company_role_key(row: dict) -> str:
+    if not isinstance(row, dict):
+        return ""
+    company = company_key(row.get("company"))
+    role = role_key(row.get("role"))
+    if company and role:
+        return company + "|" + role
+    return ""
+
+
+def internsg_link_key(value: object) -> str:
+    """Base InternSG posting URL without a small repost counter suffix, or "".
+
+    Only single-digit counters 2-9 are repost suffixes. Year-like or other
+    trailing numbers stay part of the posting slug.
+    """
+    normalized = normalize_posting_url(value)
+    if not normalized:
+        return ""
+    parts = urlsplit(normalized)
+    host = (parts.hostname or "").lower()
+    if host != "internsg.com" and not host.endswith(".internsg.com"):
+        return ""
+    path = parts.path.rstrip("/")
+    base = re.sub(r"-[2-9]$", "", path)
+    if not base or base == path:
+        return ""
+    return urlunsplit((parts.scheme, parts.netloc, base, parts.query, ""))
+
+
 def same_posting(left: dict, right: dict) -> bool:
     """Match verified requisitions, or a shared route when an ID is missing."""
     a, b = requisition_key(left), requisition_key(right)

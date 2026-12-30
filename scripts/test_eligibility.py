@@ -370,4 +370,260 @@ case("no dates stays reviewable", INTERN, NO_DATES, "unknown", "insufficient_evi
 case("unclear period wording stays reviewable", INTERN,
      "The internship runs over the summer.", "unknown", "availability_unclear")
 
+# Polytechnic/diploma-only and higher-degree-only requirements conflict with
+# a university undergraduate profile that has no diploma.
+case("pursuing a diploma conflicts", INTERN,
+     "Requirements: Currently pursuing a Diploma in Electrical Engineering, "
+     "Computer Engineering, or a related technical discipline.",
+     "ineligible", "diploma_conflict")
+case("final-year diploma student conflicts", INTERN,
+     "Poly Internship. Final-year diploma student pursuing a Diploma in "
+     "Early Childhood Education.",
+     "ineligible", "diploma_conflict")
+case("current diploma students conflict", INTERN,
+     "Current Diploma students in Early Childhood Education, fresh Diploma "
+     "graduates, or candidates from the preschool sector.",
+     "ineligible", "diploma_conflict")
+case("poly internship in the role conflicts", "Poly Internship - Software Engineer",
+     "Build internal tools with the engineering team.",
+     "ineligible", "diploma_conflict")
+case("master's degree requirement conflicts", INTERN,
+     "Master's degree in Materials Science/Chemical/Physics/EEE.",
+     "ineligible", "degree_conflict")
+case("pursuing a master's degree conflicts", INTERN,
+     "Currently pursuing a Master's degree in Computer Science.",
+     "ineligible", "degree_conflict")
+case("phd requirement conflicts", INTERN,
+     "PhD in Computer Science.", "ineligible", "degree_conflict")
+
+# Degree/university acceptance keeps a diploma mention eligible, and optional
+# wording is never a conflict.
+case("diploma or bachelor's degree is accepted", INTERN,
+     IN_WINDOW + " Applicants may have a Diploma or Bachelor's degree.",
+     "eligible", "availability_fit", ("diploma_conflict", "degree_conflict"))
+case("diploma or bachelor's alternative stays reviewable", INTERN,
+     "Applicants must have a Diploma or Bachelor's degree.",
+     "unknown", "degree_alternatives_unclear", ("diploma_conflict",))
+case("master's degree preferred is ignored", INTERN,
+     "Master's degree is preferred. " + IN_WINDOW,
+     "eligible", "availability_fit", ("diploma_conflict", "degree_conflict"))
+case("diploma is a plus is ignored", INTERN,
+     "Diploma is a plus. " + IN_WINDOW,
+     "eligible", "availability_fit", ("diploma_conflict",))
+case("negated diploma is ignored", INTERN,
+     "A Diploma in Electrical Engineering is not required. " + IN_WINDOW,
+     "eligible", "availability_fit", ("diploma_conflict",))
+mixed_diploma = case("mixed diploma and degree JD passes through", INTERN,
+                     "Diploma in Electrical Engineering or a related field. "
+                     "Bachelor's degree holders are also welcome.",
+                     "unknown", absent=("diploma_conflict",))
+assert mixed_diploma["status"] != "ineligible", mixed_diploma
+with_diploma = case("diploma holder profile passes", INTERN,
+                    "Currently pursuing a Diploma in Electrical Engineering.",
+                    "unknown", absent=("diploma_conflict",),
+                    profile=dict(PROFILE_A, polytechnic_diploma="Yes"),
+                    source=PROFILE_A_TEXT)
+
+# Descriptive bachelor acceptance wording is not a requirement.
+case("bachelor's degree welcome wording stays eligible", INTERN,
+     "Bachelor's degree students from all disciplines are welcome. " + IN_WINDOW,
+     "eligible", "availability_fit",
+     ("degree_match", "degree_completion_unknown", "degree_conflict"))
+case("bachelor's degree in any field welcome stays eligible", INTERN,
+     "Bachelor's degree in any field is welcome. " + IN_WINDOW,
+     "eligible", "availability_fit",
+     ("degree_match", "degree_completion_unknown", "degree_conflict"))
+for _label, _welcome in (
+        ("master's students welcome", "Master's students are welcome to apply."),
+        ("phd students welcome", "PhD students are welcome to apply."),
+        ("master's degree accepted", "Master's degree accepted."),
+        ("master's candidates may apply", "Master's candidates may apply."),
+        ("master's students encouraged",
+         "Master's students are encouraged to apply."),
+        ("doctoral students welcome", "Doctoral students are welcome to apply.")):
+    case(_welcome + " stays eligible", INTERN,
+         _welcome + " " + IN_WINDOW, "eligible", "availability_fit",
+         ("degree_match", "degree_completion_unknown", "degree_conflict"))
+for _label, _optional in (
+        ("master's degree a plus", "Master's degree a plus."),
+        ("master's degree an advantage", "Master's degree an advantage."),
+        ("master's students eligible", "Master's students are eligible."),
+        ("master's students should apply", "Master's students should apply."),
+        ("master's holders qualify", "Master's holders qualify.")):
+    case(_optional + " stays eligible", INTERN,
+         _optional + " " + IN_WINDOW, "eligible", "availability_fit",
+         ("degree_match", "degree_completion_unknown", "degree_conflict"))
+for _label, _welcome in (
+        ("diploma students welcome", "Diploma students are welcome to apply."),
+        ("polytechnic students encouraged",
+         "Polytechnic students are encouraged to apply."),
+        ("diploma holders eligible", "Diploma holders are eligible to apply.")):
+    case(_welcome + " stays eligible", INTERN,
+         _welcome + " " + IN_WINDOW, "eligible", "availability_fit",
+         ("diploma_conflict",))
+case("preferred bachelor mention does not accept degree for diploma role", INTERN,
+     "Diploma required. Bachelor's degree preferred.",
+     "ineligible", "diploma_conflict")
+case("doctoral candidates only conflicts", INTERN,
+     "Doctoral candidates only. " + IN_WINDOW,
+     "ineligible", "degree_conflict")
+case("doctoral students welcome stays eligible", INTERN,
+     "Doctoral students are welcome to apply. " + IN_WINDOW,
+     "eligible", "availability_fit",
+     ("degree_match", "degree_completion_unknown", "degree_conflict"))
+for _label, _jd, _reason in (
+        ("master's required and work eligibility",
+         "Master's degree required and must be eligible to work in Singapore.",
+         "degree_conflict"),
+        ("master's required comma work eligibility",
+         "Master's degree required, must be eligible to work in Singapore.",
+         "degree_conflict"),
+        ("master's required and work eligibility no must",
+         "Master's degree required and eligible to work in Singapore.",
+         "degree_conflict"),
+        ("master's required to qualify",
+         "Master's degree required to qualify for this role.",
+         "degree_conflict"),
+        ("master's required and candidates must qualify",
+         "Master's degree required and candidates must qualify for the programme.",
+         "degree_conflict"),
+        ("diploma required and work eligibility",
+         "Diploma required, must be eligible to work in Singapore.",
+         "diploma_conflict"),
+        ("diploma in IT required and work eligibility",
+         "Diploma in IT required and must be eligible to work in Singapore.",
+         "diploma_conflict")):
+    case(_label + " still conflicts", INTERN,
+         _jd + " " + IN_WINDOW, "ineligible", _reason)
+
+for _label, _jd in (
+        ("no prior experience required diploma holders welcome",
+         "No prior experience required, diploma holders welcome to apply."),
+        ("fresh diploma graduates welcome",
+         "Fresh Diploma graduates are welcome to apply, no prior experience required."),
+        ("diploma students welcome no experience required",
+         "Diploma students welcome, no experience required."),
+        ("on the job training diploma holders welcome",
+         "On-the-job training provided, no prior experience required, diploma holders are welcome to apply."),
+        ("minimum GPA still welcome",
+         "Diploma holders with a minimum GPA of 3.0 are welcome to apply."),
+        ("minimum commitment still welcome",
+         "Diploma students with a minimum commitment of 3 months are welcome to apply."),
+        ("encouraged minimum period",
+         "Diploma students are encouraged to apply for a minimum of 3 months."),
+        ("master's minimum GPA welcome",
+         "Master's students are welcome to apply, minimum GPA 3.0."),
+        ("master's welcome with work eligibility",
+         "Master's students are welcome to apply and must be eligible to work in Singapore."),
+        ("diploma work eligibility and welcome",
+         "Diploma students who are eligible to work in Singapore are welcome to apply."),
+        ("diploma welcome and work eligibility",
+         "Diploma holders are welcome to apply, and must be eligible to work in Singapore."),
+        ("students pursuing diploma eligible",
+         "Students pursuing a diploma are eligible to apply."),
+        ("students pursuing diploma in IT eligible",
+         "Students currently pursuing a Diploma in IT are eligible to apply.")):
+    if _label == "fresh diploma graduates welcome":
+        case(_label + " stays non-conflicting", INTERN,
+             _jd + " " + IN_WINDOW, "unknown",
+             absent=("diploma_conflict",))
+    else:
+        case(_label + " stays eligible", INTERN,
+             _jd + " " + IN_WINDOW, "eligible", "availability_fit",
+             ("diploma_conflict", "degree_conflict"))
+
+for _label, _jd, _expected, _code in (
+        ("master's holders required welcome clause",
+         "Master's degree holders required, entry-level candidates welcome to apply.",
+         "ineligible", "degree_conflict"),
+        ("bachelor's holders required welcome clause",
+         "Bachelor's degree holders required, entry-level candidates welcome to apply.",
+         "unknown", "degree_completion_unknown"),
+        ("must be bachelor degree holder welcome clause",
+         "Must be a bachelor's degree holder, entry-level candidates welcome to apply.",
+         "ineligible", "degree_completion_conflict"),
+        ("must be diploma holder welcome clause",
+         "Must be a diploma holder, entry-level candidates welcome to apply.",
+         "ineligible", "diploma_conflict"),
+        ("diploma from local polytechnic required welcome clause",
+         "Diploma from a local polytechnic required, entry-level candidates welcome to apply.",
+         "ineligible", "diploma_conflict"),
+        ("required colon diploma welcome clause",
+         "Required: Diploma in Engineering, all majors welcome to apply.",
+         "ineligible", "diploma_conflict"),
+        ("mandatory colon diploma welcome clause",
+         "Mandatory: Diploma in Engineering, all majors welcome to apply.",
+         "ineligible", "diploma_conflict"),
+        ("only students pursuing diploma welcome clause",
+         "Only students pursuing a diploma may apply and all majors are welcome.",
+         "ineligible", "diploma_conflict"),
+        ("diploma from recognized polytechnic welcome clause",
+         "Diploma from a recognized polytechnic is required, fresh graduates welcome.",
+         "ineligible", "diploma_conflict")):
+    case(_label, INTERN, _jd + " " + IN_WINDOW, _expected, _code)
+
+# Optional diploma wording and "or equivalent" never conflict.
+for _optional in ("is a bonus", "is nice to have", "is good to have",
+                  "is helpful", "is beneficial"):
+    case("optional diploma wording %s is ignored" % _optional, INTERN,
+         "Diploma in Electrical Engineering %s. %s" % (_optional, IN_WINDOW),
+         "eligible", "availability_fit", ("diploma_conflict",))
+case("diploma or equivalent is not a conflict", INTERN,
+     "Diploma in Electrical Engineering or equivalent.", "unknown",
+     absent=("diploma_conflict",))
+case("diploma or equivalent with requirement context is reviewable", INTERN,
+     "Requirements: Diploma in Electrical Engineering or equivalent.",
+     "unknown", absent=("diploma_conflict",))
+case("bare body diploma sentence is reviewable", INTERN,
+     "Diploma in Electrical Engineering.", "unknown",
+     absent=("diploma_conflict",))
+case("required body diploma sentence conflicts", INTERN,
+     "Diploma in Electrical Engineering required.",
+     "ineligible", "diploma_conflict")
+case("colon requirement diploma conflicts", INTERN,
+     "Requirements: Diploma in Electrical Engineering.",
+     "ineligible", "diploma_conflict")
+
+# Incidental mentions of a university do not establish degree acceptance.
+case("incidental university mention does not suppress diploma conflict", INTERN,
+     "Diploma in Electrical Engineering required. Founded near the university.",
+     "ineligible", "diploma_conflict")
+
+# "Or its/any equivalent" and cross-sentence degree acceptance are not
+# diploma-only conflicts.
+case("diploma or its equivalent is reviewable", INTERN,
+     "Diploma in Electrical Engineering or its equivalent required.",
+     "unknown", absent=("diploma_conflict",))
+case("diploma or any equivalent is reviewable", INTERN,
+     "Diploma in Electrical Engineering or any equivalent required.",
+     "unknown", absent=("diploma_conflict",))
+case("cross-sentence any degree accepted is reviewable", INTERN,
+     "Diploma in Electrical Engineering required. Any degree accepted.",
+     "unknown", absent=("diploma_conflict",))
+case("cross-sentence degree or equivalent accepted is reviewable", INTERN,
+     "Diploma in Electrical Engineering required. "
+     "Degree or equivalent accepted.",
+     "unknown", absent=("diploma_conflict",))
+case("cross-sentence equivalent qualification accepted is reviewable", INTERN,
+     "Diploma in Electrical Engineering required. "
+     "Equivalent qualification accepted.",
+     "unknown", absent=("diploma_conflict",))
+case("cross-sentence plural degrees accepted is reviewable", INTERN,
+     "Diploma in Electrical Engineering required. Degrees accepted.",
+     "unknown", absent=("diploma_conflict",))
+case("cross-sentence plural equivalent qualifications accepted is reviewable",
+     INTERN,
+     "Diploma in Electrical Engineering required. "
+     "Equivalent qualifications will be accepted.",
+     "unknown", absent=("diploma_conflict",))
+
+# Optional qualification words stay scoped to qualification checks, so a
+# sign-on bonus does not suppress an availability period.
+case("sign-on bonus does not suppress availability period", INTERN,
+     "Internship period: 1 June 2027 to 31 August 2027, with a sign-on bonus.",
+     "eligible", "availability_fit")
+case("helpful Python note does not suppress penultimate-year requirement", INTERN,
+     "Must be a penultimate-year student, helpful if you know Python.",
+     "ineligible", "year_conflict")
+
 print("test_eligibility: all checks passed")
