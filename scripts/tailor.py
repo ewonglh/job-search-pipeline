@@ -507,9 +507,17 @@ def _workday_request(opener, url, data=None, timeout=WORKDAY_CXS_TIMEOUT,
     except Exception as exc:  # noqa: BLE001 - network failures are expected
         log(f"tailor: Workday cxs fetch failed {url}: {exc}")
         return None
-    if status != 200 or intake_reporting.is_challenge_response(text):
+    if status != 200:
         log(f"tailor: Workday cxs unavailable {url} (HTTP {status})")
         return None
+    if intake_reporting.is_challenge_response(text):
+        # A challenge page is HTML, not JSON. Keep a real JSON answer even when
+        # job prose happens to mention words like "captcha" or "access denied".
+        try:
+            json.loads(text)
+        except ValueError:
+            log(f"tailor: Workday cxs challenge response {url}")
+            return None
     return text
 
 

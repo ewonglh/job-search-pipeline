@@ -336,12 +336,14 @@ def _with_workday_opener(fake, fn):
         calls.append(1)
         return fake
 
-    real = t._workday_opener
+    real_opener, real_validate = t._workday_opener, t.validate_fetch_url
     try:
         t._workday_opener = _factory
+        # validate_url keeps scheme/host checks without a DNS lookup.
+        t.validate_fetch_url = t.validate_url
         return fn(), calls
     finally:
-        t._workday_opener = real
+        t._workday_opener, t.validate_fetch_url = real_opener, real_validate
 
 
 # URL parsing: canonical link -> cxs listing/detail endpoints
@@ -426,6 +428,20 @@ assert _with_workday_opener(_fake, lambda: t._workday_jd(WD_LINK))[0] is None
 assert len(_fake.requests) == 1, _fake.requests
 _fake = _FakeOpener([WD_LISTING_BODY, _wd_challenge])
 assert _with_workday_opener(_fake, lambda: t._workday_jd(WD_LINK))[0] is None
+
+# valid JSON is kept even when job prose mentions challenge-like words
+_wd_prose = ("<p>" + "Own the CAPTCHA flow and access denied pages for the platform. " * 5
+             + "</p>")
+_wd_prose_body = _json.dumps({"jobPostingInfo": {"jobDescription": _wd_prose}})
+_fake = _FakeOpener([WD_LISTING_BODY, _wd_prose_body])
+_got_prose, _ = _with_workday_opener(_fake, lambda: t._workday_jd(WD_LINK))
+assert _got_prose and "CAPTCHA" in _got_prose[0], _got_prose
+
+# unsafe URLs are refused before any request
+_fake = _FakeOpener([WD_LISTING_BODY])
+assert _with_workday_opener(
+    _fake, lambda: t._workday_request(_fake, "http://127.0.0.1/"))[0] is None
+assert _fake.requests == [], _fake.requests
 
 # network failure, non-JSON or missing description are misses, not crashes
 _fake = _FakeOpener([OSError("network down")])
