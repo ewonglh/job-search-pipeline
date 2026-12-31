@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Mirror flat-file writes into the SQLite shadow database. Opt-in, fail-open.
 
-Does nothing unless JOBPIPE_SHADOW_DB names a database file. Any problem is one
-warning on stderr: the flat files are the authority, so their writes, exit codes
-and stdout never depend on this.
+The database is JOBPIPE_SHADOW_DB when set, otherwise the shadow_db setting in
+the jobpipe config; without either, it does nothing. Any problem is one warning
+on stderr: the flat files are the authority, so their writes, exit codes and
+stdout never depend on this.
 
 queue.py uses ``mirroring()`` around its writes. Whatever else writes the skip
 list, the tracker or the review state runs this after the write, for the one PR
@@ -19,22 +20,59 @@ import contextlib
 import os
 import sys
 
-from config import default_repo_dir, default_runtime_path, path_setting
+from config import default_repo_dir, default_runtime_path, jobpipe_config_path, path_setting
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCES = ("queue", "tracker", "skipped", "reviews")
 
 
+def _root():
+    """The checkout or wheel root that holds the jobpipe package."""
+    parent = os.path.dirname(HERE)
+    return os.path.dirname(parent) if os.path.basename(HERE) == "_scripts" else parent
+
+
+def _config_database():
+    """The shadow_db setting from the jobpipe config, or None when there is none."""
+    if not os.path.exists(jobpipe_config_path()):
+        return None
+    root = _root()
+    try:
+        sys.path.insert(0, root)
+        try:
+            from jobpipe import config
+        finally:
+            sys.path.remove(root)
+        path = config.config_path()
+        if not os.path.exists(path):
+            return None
+        value = config.load(path)["shadow_db"]
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - the flat-file write must go on
+        _warn("not updated: cannot read jobpipe config: %s" % exc)
+        return None
+    return str(value) if value else None
+
+
 def database():
-    """The shadow database path, or None when shadow mode is off."""
-    value = os.environ.get("JOBPIPE_SHADOW_DB", "").strip()
-    return os.path.abspath(os.path.expanduser(value)) if value else None
+    """The shadow database path, or None when shadow mode is off.
+
+    $JOBPIPE_SHADOW_DB wins; when it is unset or blank, shadow_db in the
+    jobpipe config is used. A configured database that cannot be resolved is a
+    warning, never a silent skip.
+    """
+    value = os.environ.get("JOBPIPE_SHADOW_DB", "").strip() or _config_database()
+    if not value:
+        return None
+    try:
+        return os.path.abspath(os.path.expanduser(value))
+    except (OSError, ValueError, RuntimeError) as exc:
+        _warn("not updated: invalid shadow database path: %s" % exc)
+        return None
 
 
 def _modules():
     """Import jobpipe from the checkout or wheel that holds this script."""
-    parent = os.path.dirname(HERE)
-    root = os.path.dirname(parent) if os.path.basename(HERE) == "_scripts" else parent
+    root = _root()
     sys.path.insert(0, root)
     try:
         from jobpipe import _legacy, dual_write
@@ -114,7 +152,8 @@ def _record(source, pr_number, link):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Mirror one recorded row into the shadow database. "
-                    "Does nothing unless JOBPIPE_SHADOW_DB is set; always exits 0.")
+                    "Does nothing without JOBPIPE_SHADOW_DB or shadow_db in the "
+                    "jobpipe config; always exits 0.")
     parser.add_argument("source", choices=[name for name in SOURCES if name != "queue"])
     chosen = parser.add_mutually_exclusive_group(required=True)
     chosen.add_argument("--pr", type=int, metavar="N", help="pull request number")

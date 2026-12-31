@@ -135,7 +135,7 @@ import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from config import (default_repo_dir, default_runtime_path, github_repo_setting,
-                    path_setting)
+                    jobpipe_config_path, path_setting)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = path_setting("JOBSEARCH_REPO", default_repo_dir())
@@ -1023,12 +1023,14 @@ def load_queue(path):
 
 
 def _shadowed(source, path):
-    """Context for one flat-file write; mirrors it to SQLite when opted in.
+    """Context for one flat-file write; mirrors it to SQLite when configured.
 
-    Does nothing unless JOBPIPE_SHADOW_DB is set. A mirroring problem is a
-    warning only: the flat file is the authority and its write must succeed.
+    shadow_mirror resolves the database from JOBPIPE_SHADOW_DB or the jobpipe
+    config's shadow_db. A mirroring problem is a warning only: the flat file is
+    the authority and its write must succeed.
     """
-    if not os.environ.get("JOBPIPE_SHADOW_DB", "").strip():
+    if not os.environ.get("JOBPIPE_SHADOW_DB", "").strip() \
+            and not os.path.exists(jobpipe_config_path()):
         return nullcontext()
     try:
         from shadow_mirror import mirroring
