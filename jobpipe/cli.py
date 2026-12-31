@@ -317,6 +317,19 @@ def cmd_drop(args):
     return subprocess.run(_command("queue.py", script_args), env=_environ(config)).returncode
 
 
+def cmd_repair_metadata(args):
+    config = cfg.load(args.config)
+    if config.local:
+        raise AdapterError("'jobpipe repair-metadata' works on the pull-request queue; with "
+                           "'approval: local' the SQLite record decides")
+    script_args = ["repair-metadata", "--pr=%d" % args.pr]
+    if args.dry_run:
+        script_args.append("--dry-run")
+    if args.json:
+        script_args.append("--json")
+    return subprocess.run(_command("queue.py", script_args), env=_environ(config)).returncode
+
+
 def _print_json(payload):
     json.dump(payload, sys.stdout, ensure_ascii=False, indent=2)
     print()
@@ -693,6 +706,14 @@ def build_parser(json_errors=False):
                               "(use --note=<TEXT> when it starts with '-')")
     command.add_argument("--json", action="store_true", help="print the result as JSON")
     command.set_defaults(run=cmd_retire)
+    command = add("repair-metadata",
+                  "align one non-terminal queue item's company, role and source with its "
+                  "verified posting")
+    command.add_argument("--pr", type=int, required=True, metavar="N", help="PR number of the item")
+    command.add_argument("--dry-run", action="store_true",
+                         help="print the proposed change without writing")
+    command.add_argument("--json", action="store_true", help="print the updated item as JSON")
+    command.set_defaults(run=cmd_repair_metadata)
     command = add("reconcile", "resolve an outcome_unknown queue item from owner evidence")
     command.add_argument("--pr", type=int, required=True, metavar="N", help="PR number of the item")
     command.add_argument("--outcome", required=True, metavar="{sent,not_sent}",
