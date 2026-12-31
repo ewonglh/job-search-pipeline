@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Synthetic checks for exact application identity reconciliation."""
-import application_identity as identity
 from datetime import date
+
+from test_isolation import isolate
+
+isolate()
+
+import application_identity as identity
 
 
 url_a = "https://JOBS.example/role?job_id=42&utm_source=mail#details"

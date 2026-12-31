@@ -5,6 +5,10 @@ import os
 import tempfile
 from datetime import datetime
 
+from test_isolation import isolate
+
+isolate()
+
 import pipeline_health
 import projection
 import queue as queue_module

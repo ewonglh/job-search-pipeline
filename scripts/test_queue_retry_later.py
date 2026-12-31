@@ -17,6 +17,10 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+from test_isolation import isolate
+
+isolate()
+
 import queue as q
 import tailor
 

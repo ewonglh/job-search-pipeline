@@ -18,6 +18,10 @@ import threading
 
 from unittest import mock
 
+from test_isolation import isolate
+
+isolate()
+
 import queue as q
 import tailor
 

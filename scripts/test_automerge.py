@@ -12,6 +12,10 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from test_isolation import isolate
+
+isolate()
+
 import automerge as am
 import queue as queue_module
 import tailor as tailor_module
