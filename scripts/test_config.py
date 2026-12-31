@@ -9,22 +9,21 @@ import sys
 import tempfile
 import unittest
 
+from test_isolation import clean_env, isolate
+
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
+
+isolate()
 
 
 class PortableSetupTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="jobsearch-config-")
         self.root = Path(self.temp.name)
-        self.home = self.root / "home"
-        self.home.mkdir()
-        self.env = os.environ.copy()
-        for name in tuple(self.env):
-            if name.startswith("JOBSEARCH_"):
-                self.env.pop(name)
-        self.env.update({"HOME": str(self.home), "USERPROFILE": str(self.home)})
+        self.env = clean_env(str(self.root))
+        self.home = Path(self.env["HOME"])
 
     def tearDown(self):
         self.temp.cleanup()

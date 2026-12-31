@@ -9,6 +9,10 @@ import tempfile
 from datetime import date
 from unittest import mock
 
+from test_isolation import isolate
+
+isolate()
+
 import queue as q
 import intake_reporting
 import tailor

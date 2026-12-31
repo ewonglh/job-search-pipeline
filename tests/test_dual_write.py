@@ -22,6 +22,11 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from test_isolation import isolate  # noqa: E402
+
+isolate()
 
 from jobpipe import cli, db, migrate, states  # noqa: E402
 

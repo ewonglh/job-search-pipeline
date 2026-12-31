@@ -17,6 +17,10 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from test_isolation import isolate
+
+isolate()
+
 spec = importlib.util.spec_from_file_location("job_queue", os.path.join(HERE, "queue.py"))
 q = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(q)
