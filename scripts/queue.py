@@ -2806,8 +2806,14 @@ def _intake_admission_decision(args, item, revision, expected_postings_sha256,
     if latest != posting:
         return ("pending", "source_unavailable",
                 "posting changed during admission check", closed, posting)
-    app_identity = identity.application_id(item)
-    if app_identity != "link:" + identity.normalize_posting_url(item.get("link")):
+    candidate_link = identity.normalize_posting_url(item.get("link"))
+    posting_link = identity.normalize_posting_url(latest.get("link"))
+    requisition_conflict = any(
+        str(item.get(key) or "").strip() != str(latest.get(key) or "").strip()
+        for key in ("requisition_id", "requisition_evidence"))
+    if (not candidate_link or candidate_link != posting_link
+            or requisition_conflict
+            or identity.application_id(item) != identity.application_id(latest)):
         return ("excluded", "identity_review",
                 "queue candidate has ambiguous posting identity", closed, latest)
     return ("admitted", "unknown",
