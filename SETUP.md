@@ -191,8 +191,8 @@ python3 scripts/shadow_mirror.py skipped --link URL   # after adding a skip row
 python3 scripts/shadow_mirror.py reviews --pr 12      # after recording a review
 ```
 
-Direct `scripts/*.py` runs read only `JOBPIPE_SHADOW_DB`; use `jobpipe` commands
-for the lanes so they resolve `shadow_db` from the config.
+Direct `scripts/*.py` runs also resolve `shadow_db` from the config when
+`JOBPIPE_SHADOW_DB` is unset, so shell invocations mirror the same way.
 
 - `shadow-diff` imports nothing. An import before it would hide what mirroring missed.
   It also compares the `policy` table with `gates.yaml` (`--gates` for another file).

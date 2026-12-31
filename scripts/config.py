@@ -59,6 +59,13 @@ def float_setting(name, default):
     return number
 
 
+def jobpipe_config_path():
+    """$JOBPIPE_CONFIG, then the per-user default config.yaml."""
+    return os.path.abspath(os.path.expanduser(
+        os.environ.get("JOBPIPE_CONFIG") or os.path.join(
+            "~", ".config", "jobpipe", "config.yaml")))
+
+
 def default_repo_dir():
     return os.path.join(os.path.expanduser("~"), ".local", "share",
                         "job-search-pipeline", "resume")

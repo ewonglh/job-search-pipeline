@@ -785,6 +785,85 @@ class RetireTests(unittest.TestCase):
         self.assertEqual(code, 0, report)
 
 
+class ConfigShadowTests(unittest.TestCase):
+    """Direct script runs resolve shadow_db from the jobpipe config when the env is unset."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def configured_box(self, name="box", prs=(1, 2), shadow_db=None):
+        box = Sandbox(self.tmp / name, prs)
+        db_path = shadow_db or box.state / "mirror.sqlite3"
+        box.config.write_text(box.config.read_text() + "shadow_db: %s\n" % db_path)
+        box.env["JOBPIPE_CONFIG"] = str(box.config)
+        self.assertEqual(box.env.get("JOBPIPE_SHADOW_DB"), None)
+        return box, Path(str(db_path))
+
+    def test_queue_claim_repair_mirrors_from_config_when_env_is_unset(self):
+        box, shadow = self.configured_box()
+        postings = box.repo / "data" / "postings.json"
+        rows = json.loads(postings.read_text())
+        for row in rows:
+            if row["link"] == URL + "1":
+                row["company"] = "EXAMPLE 1"
+        postings.write_text(json.dumps(rows))
+        box.git("commit", "-q", "-am", "posting casing")
+        box.git("push", "-q", "-f", "origin", "main")
+
+        for args in (["init"], ["enqueue"]):
+            done = box.run(*args, shadow=None)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertNotIn("shadow", done.stderr)
+        self.assertTrue(shadow.is_file())
+        self.assertEqual(box.rows()[1]["company"], "Example 1")
+
+        # The claim repairs the slug-derived company to the posting's casing.
+        done = box.run("claim", "--pr", "1", *RUNNER, "--json", shadow=None)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("shadow", done.stderr)
+        item = json.loads(done.stdout)
+        self.assertEqual((item["status"], item["company"]), ("in_progress", "EXAMPLE 1"))
+        self.assertTrue(json.loads(item["metadata_repair_history"]))
+
+        with contextlib.closing(db.connect_readonly(shadow)) as conn:
+            row = conn.execute(
+                "SELECT state, company FROM applications WHERE pr_number = 1").fetchone()
+        self.assertEqual((row["state"], row["company"]), ("claimed", "EXAMPLE 1"))
+        code, report = box.diff()
+        self.assertEqual(code, 0, report)
+
+    def test_no_config_and_no_env_is_a_no_op(self):
+        box = Sandbox(self.tmp / "plain", (1,))
+        for args in (["init"], ["enqueue"],
+                     ["status", "--pr", "1", "--status", "failed", "--notes", "wrong variant"]):
+            done = box.run(*args, shadow=None)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertNotIn("shadow", done.stderr)
+        self.assertFalse(box.database.exists())
+
+        configured = Sandbox(self.tmp / "configured", (1,))
+        configured.env["JOBPIPE_CONFIG"] = str(configured.config)
+        for args in (["init"], ["enqueue"]):
+            done = configured.run(*args, shadow=None)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertNotIn("shadow", done.stderr)
+        self.assertFalse(configured.database.exists())
+
+    def test_unusable_configured_database_warns_and_keeps_the_flat_write(self):
+        blocked = self.tmp / "blocked"
+        blocked.write_text("")
+        box, _ = self.configured_box(shadow_db=blocked / "sub" / "x.sqlite3")
+        for args in (["init"], ["enqueue"]):
+            done = box.run(*args, shadow=None)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("shadow: warning: not updated", done.stderr)
+        listed = box.run("list", "--json", shadow=None)
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual([row["pr_number"] for row in json.loads(listed.stdout)], [1, 2])
+
+
 class PolicyDiffTests(unittest.TestCase):
     GATES = ('- company_aliases: [Capped, Capped Labs]\n  host: jobs.capped.example\n'
              '  gate_until: "2027-01-10"\n  reason: "two a year"\n')
