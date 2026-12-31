@@ -243,6 +243,50 @@ assert added_s[0]["submitted_at"] == "2026-10-06"
 assert added_s[0]["approved_at"] == "2026-10-06T04:57:32Z", added_s[0]
 assert added_s[0]["approved_by"] == "demo-user", added_s[0]
 
+# ---------------------------------------------------------------- posting metadata
+# A PR link that resolves to exactly one current posting takes company, role
+# and source from that posting; the title/slug fallback stands alone.
+posting = {"company": "Fixture Analytics", "role": "Data Engineering Intern",
+           "source": "Company ATS", "link": "https://fixture.invalid/jobs/30"}
+posting_pr = {
+    "number": 30,
+    "title": "app(fixture-analytics-internship-data-engineering-analytics): "
+             "tailored 1-page resume variant \u2014 Data Engineering Intern",
+    "headRefName": "app/fixture-analytics-internship-data-engineering-analytics",
+    "mergedAt": "2026-10-06T08:00:00Z",
+    "url": "https://github.com/demo-user/resume/pull/30",
+    "mergeCommit": {"oid": "o30"}, "mergedBy": {"login": "demo-user"},
+    "body": "Posting: " + posting["link"],
+    "files": [{"path": "variants/fixture-analytics-internship-data-engineering-analytics/"
+                        "resume.tex"}],
+    "_tracker": None, "_postings": [posting],
+}
+_, added_p, skipped_p = q.enqueue([], [posting_pr])
+assert not skipped_p and len(added_p) == 1, (added_p, skipped_p)
+assert added_p[0]["company"] == "Fixture Analytics", added_p[0]
+assert added_p[0]["role"] == "Data Engineering Intern", added_p[0]
+assert added_p[0]["source"] == "Company ATS", added_p[0]
+
+fallback_pr = dict(posting_pr, number=31,
+                   url="https://github.com/demo-user/resume/pull/31",
+                   mergedAt="2026-10-06T08:30:00Z", _postings=[])
+_, added_f, skipped_f = q.enqueue([], [fallback_pr])
+assert not skipped_f and len(added_f) == 1, (added_f, skipped_f)
+assert added_f[0]["company"] == \
+    "Fixture Analytics Internship Data Engineering Analytics", added_f[0]
+assert added_f[0]["role"] == "Data Engineering Intern", added_f[0]
+assert added_f[0]["source"] == "", added_f[0]
+
+empty_pr = dict(posting_pr, number=32,
+                url="https://github.com/demo-user/resume/pull/32",
+                mergedAt="2026-10-06T09:00:00Z",
+                _postings=[{"company": "", "role": "Data Engineering Intern",
+                            "source": "", "link": posting["link"]}])
+_, added_e, skipped_e = q.enqueue([], [empty_pr])
+assert not skipped_e and len(added_e) == 1, (added_e, skipped_e)
+assert added_e[0]["company"] == "" and added_e[0]["source"] == "", added_e[0]
+assert added_e[0]["role"] == "Data Engineering Intern", added_e[0]
+
 # ---------------------------------------------------------------- active guard
 prA = {"number": 20, "title": "app(dup-co): tailored 1-page resume variant \u2014 Swe",
        "headRefName": "app/dup-co", "mergedAt": "2026-10-06T09:00:00Z",

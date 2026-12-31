@@ -803,6 +803,15 @@ class ConfigShadowTests(unittest.TestCase):
 
     def test_queue_claim_repair_mirrors_from_config_when_env_is_unset(self):
         box, shadow = self.configured_box()
+        for args in (["init"], ["enqueue"]):
+            done = box.run(*args, shadow=None)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertNotIn("shadow", done.stderr)
+        self.assertTrue(shadow.is_file())
+        self.assertEqual(box.rows()[1]["company"], "Example 1")
+
+        # The posting casing changes on main after enqueue; the claim repairs
+        # the queued company to the uniquely verified posting and mirrors it.
         postings = box.repo / "data" / "postings.json"
         rows = json.loads(postings.read_text())
         for row in rows:
@@ -812,14 +821,6 @@ class ConfigShadowTests(unittest.TestCase):
         box.git("commit", "-q", "-am", "posting casing")
         box.git("push", "-q", "-f", "origin", "main")
 
-        for args in (["init"], ["enqueue"]):
-            done = box.run(*args, shadow=None)
-            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            self.assertNotIn("shadow", done.stderr)
-        self.assertTrue(shadow.is_file())
-        self.assertEqual(box.rows()[1]["company"], "Example 1")
-
-        # The claim repairs the slug-derived company to the posting's casing.
         done = box.run("claim", "--pr", "1", *RUNNER, "--json", shadow=None)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertNotIn("shadow", done.stderr)
@@ -862,6 +863,154 @@ class ConfigShadowTests(unittest.TestCase):
         listed = box.run("list", "--json", shadow=None)
         self.assertEqual(listed.returncode, 0, listed.stderr)
         self.assertEqual([row["pr_number"] for row in json.loads(listed.stdout)], [1, 2])
+
+
+class RepairMetadataTests(unittest.TestCase):
+    """jobpipe repair-metadata aligns item metadata through the shadow mirror."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def configured_box(self, name="box", prs=(1, 2)):
+        box = Sandbox(self.tmp / name, prs)
+        box.shadow = box.state / "mirror.sqlite3"
+        box.config.write_text(box.config.read_text() + "shadow_db: %s\n" % box.shadow)
+        box.env["JOBPIPE_CONFIG"] = str(box.config)
+        return box
+
+    def publish_postings(self, box, rows):
+        (box.repo / "data" / "postings.json").write_text(json.dumps(rows))
+        box.git("commit", "-q", "-am", "posting metadata update")
+        box.git("push", "-q", "origin", "main")
+
+    def update_posting(self, box, number, **changes):
+        path = box.repo / "data" / "postings.json"
+        rows = json.loads(path.read_text())
+        for row in rows:
+            if row["link"] == URL + str(number):
+                row.update(changes)
+        self.publish_postings(box, rows)
+
+    def jobpipe(self, box, *args):
+        env = dict(box.env)
+        env.pop("JOBPIPE_SHADOW_DB", None)
+        env["PYTHONPATH"] = str(ROOT)
+        return subprocess.run(
+            [sys.executable, "-m", "jobpipe", *args, "--config", str(box.config)],
+            cwd=str(ROOT), env=env, capture_output=True, text=True)
+
+    def app(self, box, number):
+        with contextlib.closing(db.connect_readonly(box.shadow)) as conn:
+            return conn.execute("SELECT * FROM applications WHERE pr_number = ?",
+                                (number,)).fetchone()
+
+    def test_repair_aligns_slug_company_history_and_mirrors(self):
+        box = self.configured_box()
+        self.update_posting(box, 1, company="Example 1 Software Engineering Intern",
+                            role="Software Engineering Intern", source="")
+        for args in (["init"], ["enqueue"]):
+            done = box.run(*args, shadow=None)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        row = box.rows()[1]
+        self.assertEqual((row["company"], row["role"], row["source"]),
+                         ("Example 1 Software Engineering Intern",
+                          "Software Engineering Intern", ""))
+        self.assertEqual(self.app(box, 1)["company"],
+                         "Example 1 Software Engineering Intern")
+
+        self.update_posting(box, 1, company="Example 1", role="Data Engineering Intern",
+                            source="Company ATS")
+        before = box.queue.read_bytes()
+        done = box.run("repair-metadata", "--pr", "1", "--dry-run", "--json", shadow=None)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        proposal = json.loads(done.stdout)
+        self.assertEqual((proposal["company"], proposal["role"], proposal["source"]),
+                         ("Example 1", "Data Engineering Intern", "Company ATS"))
+        history = json.loads(proposal["metadata_repair_history"])
+        self.assertEqual(history[-1]["reason"],
+                         "alignment with uniquely verified posting for claim authorization")
+        self.assertEqual(history[-1]["from"]["company"],
+                         "Example 1 Software Engineering Intern")
+        self.assertEqual(box.queue.read_bytes(), before)
+        self.assertEqual(self.app(box, 1)["company"],
+                         "Example 1 Software Engineering Intern")
+
+        done = self.jobpipe(box, "repair-metadata", "--pr", "1", "--json")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        repaired = json.loads(done.stdout)
+        self.assertEqual((repaired["company"], repaired["role"], repaired["source"]),
+                         ("Example 1", "Data Engineering Intern", "Company ATS"))
+        row = box.rows()[1]
+        self.assertEqual((row["company"], row["role"], row["source"]),
+                         ("Example 1", "Data Engineering Intern", "Company ATS"))
+        history = json.loads(row["metadata_repair_history"])
+        self.assertEqual(history[-1]["to"], {
+            "company": "Example 1", "role": "Data Engineering Intern",
+            "source": "Company ATS"})
+        self.assertRegex(history[-1]["at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        app = self.app(box, 1)
+        self.assertEqual((app["company"], app["role"], app["source"]),
+                         ("Example 1", "Data Engineering Intern", "Company ATS"))
+        code, report = box.diff()
+        self.assertEqual(code, 0, report)
+
+        after = box.queue.read_bytes()
+        done = box.run("repair-metadata", "--pr", "1", "--json", shadow=None)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(box.queue.read_bytes(), after)
+        self.assertEqual(len(json.loads(box.rows()[1]["metadata_repair_history"])), 1)
+
+    def test_repair_refuses_ambiguous_and_missing_postings(self):
+        box = self.configured_box("ambiguous", prs=(1,))
+        for args in (["init"], ["enqueue"]):
+            done = box.run(*args, shadow=None)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        before = box.queue.read_bytes()
+        posting = json.loads((box.repo / "data" / "postings.json").read_text())[0]
+        self.publish_postings(box, [posting, dict(posting)])
+        done = box.run("repair-metadata", "--pr", "1", "--json", shadow=None)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("exactly one current posting", done.stderr)
+        self.assertEqual(box.queue.read_bytes(), before)
+
+        self.publish_postings(box, [dict(posting, link=URL + "9")])
+        done = box.run("repair-metadata", "--pr", "1", "--json", shadow=None)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("exactly one current posting", done.stderr)
+        self.assertEqual(box.queue.read_bytes(), before)
+
+    def test_repair_refuses_terminal_and_live_items(self):
+        box = self.configured_box("refused", prs=(1, 2, 3))
+        for args in (["init"], ["enqueue"]):
+            done = box.run(*args, shadow=None)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        done = box.run("status", "--pr", "1", "--status", "submitted", "--manual-override",
+                       "--notes", "owner applied by hand", "--date", "2027-01-05",
+                       "--sent", "resume and answers", "--confirmation-evidence",
+                       "Application received page was shown", "--no-tracker", shadow=None)
+        self.assertIn(done.returncode, (0, 1), done.stdout + done.stderr)
+        done = box.run("drop", "--pr", "2", "--note", "owner dropped", "--json", shadow=None)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        claimed = box.run("claim", "--pr", "3", *RUNNER, "--json", shadow=None)
+        self.assertEqual(claimed.returncode, 0, claimed.stdout + claimed.stderr)
+        attempt = json.loads(claimed.stdout)
+        done = box.run("status", "--pr", "3", "--status", "blocked",
+                       "--notes", "captcha blocked the form from loading",
+                       "--evidence-source", "application form page",
+                       "--evidence-observation", "captcha blocked the form from loading",
+                       "--attempt-id", attempt["attempt_id"], *RUNNER, shadow=None)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        before = box.queue.read_bytes()
+        for number, message in ((1, "repair-metadata applies only"),
+                                (2, "repair-metadata applies only"),
+                                (3, "live attempt")):
+            with self.subTest(pr=number):
+                done = box.run("repair-metadata", "--pr", str(number), "--json", shadow=None)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn(message, done.stderr)
+                self.assertEqual(box.queue.read_bytes(), before)
 
 
 class PolicyDiffTests(unittest.TestCase):

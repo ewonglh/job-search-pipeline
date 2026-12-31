@@ -56,6 +56,11 @@ jobpipe rank -- --top 10         # arguments after -- go to the script
 - `jobpipe retry --pr N [--note TEXT]` requeues a blocked, failed or retry_later
   queue item under the queue lock and shadow mirror. It refuses outcome_unknown
   (reconcile it first), in_progress, submitted and already queued rows.
+- `jobpipe repair-metadata --pr N [--dry-run]` aligns a queued, blocked or
+  retry_later row's company, role and source with its uniquely matching current
+  posting, records the change in `metadata_repair_history`, and mirrors through
+  the shadow database when configured. `--dry-run --json` prints the proposed
+  change without writing.
 - `jobpipe reconcile --pr N --outcome sent|not_sent [--note TEXT]` resolves an
   outcome_unknown row through `queue.py reconcile`, recording the owner note as
   evidence. It refuses any row that is not outcome_unknown.

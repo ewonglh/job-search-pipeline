@@ -37,6 +37,9 @@ This script is the mechanical half of that flow:
   * ``retire`` -- terminally retire a queued, retry_later, failed, blocked or
     unresolved item with an allowed reason code (and optional note); live
     browser owners and terminal rows are refused.
+  * ``repair-metadata`` -- align one non-terminal item's company, role and
+    source with its uniquely verified posting, recording the change in
+    ``metadata_repair_history``.
   * ``finalize-snapshot`` -- repair provenance for an already submitted attempt;
     it never submits or reconstructs missing historical files.
   * ``browser-owner`` / ``finish-attempt`` -- retain browser ownership until an
@@ -106,6 +109,7 @@ Usage:
   queue.py drop --pr N --note TEXT [--queue FILE] [--json]
   queue.py retry --pr N [--note TEXT] [--queue FILE] [--json]
   queue.py retire --pr N --reason CODE [--note TEXT] [--queue FILE] [--json]
+  queue.py repair-metadata --pr N [--repo DIR] [--queue FILE] [--dry-run] [--json]
   queue.py finalize-snapshot --pr N --attempt-id ID
   queue.py release-stale [--queue FILE]
   queue.py reconcile --pr N --attempt-id ID --result {retry,submitted}
@@ -170,6 +174,9 @@ RETIRE_STATUSES = ("queued", "retry_later", "failed", "blocked", "outcome_unknow
 # Allowed reason codes for a retired row. Kept in sync with jobpipe.control.
 RETIRED_REASONS = ("posting_closed", "stale_age", "duplicate", "policy_hold",
                    "ineligible", "owner_dropped", "bot_gate", "auth_required")
+POSTING_METADATA_FIELDS = ("company", "role", "source")
+METADATA_REPAIR_REASON = "alignment with uniquely verified posting for claim authorization"
+METADATA_REPAIR_STATUSES = ("queued", "blocked", "retry_later")
 # A gate date this far out means a permanent cap; kept in sync with
 # posting_admission and jobpipe.migrate.
 PERMANENT_GATE_FROM = "2099-01-01"
@@ -1898,9 +1905,7 @@ def build_item(pr, entry, variant_path, include_submitted=False):
     if not link:
         # New workflow: tailor PRs carry the posting link in the body (and no
         # longer edit applications.yaml), so the body is the link fallback.
-        m = re.search(r"https?://[^\s)\]<>\"']+", str(pr.get("body") or ""))
-        if m:
-            link = m.group(0).rstrip(".,;")
+        link = _posting_url_from_body(pr.get("body"))
     item = {
         **identity_evidence(e),
         "company": company,
@@ -1928,6 +1933,29 @@ def build_item(pr, entry, variant_path, include_submitted=False):
 
 
 # ---------------------------------------------------------------- render
+def _verified_posting_metadata(posting):
+    """Guarded, normalized company/role/source from one verified posting."""
+    import tailor
+    clean, verdict, findings = tailor.guard_posting_metadata(posting)
+    if verdict == "hostile" or any(f.get("kind") == "injection"
+                                     for f in findings):
+        raise QueueStateError("current posting metadata requires review")
+    return {key: norm_text(clean.get(key)) for key in POSTING_METADATA_FIELDS}
+
+
+def _append_metadata_repair(item, current, verified, reason):
+    try:
+        history = json.loads(item.get("metadata_repair_history") or "[]")
+    except ValueError as exc:
+        raise QueueStateError("metadata repair history is malformed") from exc
+    if not isinstance(history, list):
+        raise QueueStateError("metadata repair history is malformed")
+    history.append({"at": now_utc(), "from": dict(current),
+                    "to": dict(verified), "reason": reason})
+    item["metadata_repair_history"] = json.dumps(
+        history, sort_keys=True, separators=(",", ":"))
+
+
 def render_item_line(it):
     return f"{it.get('company', '?')} · {it.get('role', '?')} · {it.get('pr', '')}"
 
@@ -3258,12 +3286,17 @@ def enqueue(existing, prs_with_trackers, include_submitted=False, limit=0):
             skipped.append((number, "posting identity requires review"))
             continue
         if postings:
-            item.update(identity_evidence(postings[0]))
-            item["link"] = normalize_url(postings[0].get("link")) or item["link"]
-            if not norm_text(item.get("role")):
-                # A PR title outside the app(slug): convention carries no role;
-                # the matched posting is the authoritative requisition.
-                item["role"] = norm_text(postings[0].get("role"))
+            posting = postings[0]
+            try:
+                metadata = _verified_posting_metadata(posting)
+            except QueueStateError:
+                skipped.append((number, "posting identity requires review"))
+                continue
+            item.update(identity_evidence(posting))
+            item["link"] = normalize_url(posting.get("link")) or item["link"]
+            # The uniquely matching current posting is authoritative for the
+            # three display fields; the title/slug fallback only stands alone.
+            item.update(metadata)
         missing =[key for key in ("role", "link") if not norm_text(item.get(key))]
         if missing:
             skipped.append((number, "incomplete queue item: missing " + ", ".join(missing)))
@@ -3889,6 +3922,67 @@ def cmd_status(args, log):
     else:
         print("%s: %s" % (recorded, render_item_line(it)))
     return 1 if sync_rc or snapshot_failure else 0
+
+
+def cmd_repair_metadata(args, log):
+    """Align one non-terminal item with its uniquely verified posting."""
+    import application_identity as identity
+    pr = int(args.pr)
+    try:
+        revision = refresh_main_tracker(args.repo, log)
+        _postings_bytes, postings, postings_sha256 = _read_postings_revision(
+            args.repo, revision)
+    except (OSError, QueueStateError, TrackerRefreshError, ValueError) as exc:
+        log("queue: metadata repair failed: " + str(exc))
+        return 2
+    try:
+        with queue_lock(args.queue):
+            items = load_queue(args.queue)
+            idx = _unique_item_index(items, pr)
+            item = dict(items[idx])
+            current_status = str(item.get("status") or "queued")
+            if current_status not in METADATA_REPAIR_STATUSES:
+                raise QueueStateError(
+                    "repair-metadata applies only to queued, blocked or retry_later "
+                    "items; PR %s is %s" % (pr, current_status))
+            if _owner_for_item(item) is not None:
+                raise QueueStateError(
+                    "PR %s has a live attempt; finish it before repairing metadata" % pr)
+            _canonical_queue_identity(item)
+            matches = identity.matching_routes(item, postings)
+            if len(matches) != 1 or not identity.same_posting(matches[0], item):
+                raise QueueStateError(
+                    "posting link does not identify exactly one current posting")
+            metadata = _verified_posting_metadata(dict(matches[0]))
+            current = {key: norm_text(item.get(key))
+                       for key in POSTING_METADATA_FIELDS}
+            if all(current[key].casefold() == metadata[key].casefold()
+                   for key in POSTING_METADATA_FIELDS):
+                changed = False
+                updated = item
+            else:
+                changed = True
+                updated = dict(item)
+                for key in POSTING_METADATA_FIELDS:
+                    updated[key] = metadata[key]
+                _append_metadata_repair(updated, current, metadata,
+                                        METADATA_REPAIR_REASON)
+                if not args.dry_run:
+                    verify_tracker_revision(args.repo, revision, postings_sha256)
+                    items[idx] = updated
+                    _write_queue_unlocked(args.queue, items)
+    except (OSError, QueueStateError, TrackerRefreshError, ValueError) as exc:
+        log("queue: metadata repair failed: " + str(exc))
+        return 2
+    if args.json:
+        print(json.dumps(updated, indent=2, ensure_ascii=False))
+    elif not changed:
+        print("no change: %s" % render_item_line(updated))
+    elif args.dry_run:
+        print("would repair: %s" % render_item_line(updated))
+    else:
+        print("repaired: %s" % render_item_line(updated))
+    return 0
 
 
 def cmd_drop(args, log):
@@ -4931,6 +5025,18 @@ def build_parser():
     t.add_argument("--note", default="", help="owner note recorded with the retry")
     t.add_argument("--json", action="store_true")
 
+    rm = sub.add_parser(
+        "repair-metadata",
+        help="align one non-terminal item's company, role and source with its "
+             "uniquely verified posting")
+    add_common(rm)
+    rm.add_argument("--repo", default=REPO_DIR,
+                    help="resume clone with current postings (env JOBSEARCH_REPO)")
+    rm.add_argument("--pr", type=int, required=True, help="PR number of the item")
+    rm.add_argument("--dry-run", action="store_true",
+                    help="print the proposed change without writing")
+    rm.add_argument("--json", action="store_true")
+
     rt = sub.add_parser("retire", help="terminally retire a non-terminal item")
     add_common(rt)
     rt.add_argument("--pr", type=int, required=True, help="PR number of the item")
@@ -5074,6 +5180,8 @@ def main(argv=None):
             return cmd_retry(args, log)
         if args.cmd == "retire":
             return cmd_retire(args, log)
+        if args.cmd == "repair-metadata":
+            return cmd_repair_metadata(args, log)
         if args.cmd == "prepare-snapshot":
             return cmd_prepare_snapshot(args, log)
         if args.cmd == "verify-snapshot":
