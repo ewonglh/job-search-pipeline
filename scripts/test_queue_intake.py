@@ -13,6 +13,7 @@ from test_isolation import isolate
 
 isolate()
 
+import application_identity as identity
 import queue as q
 import intake_reporting
 import tailor
@@ -52,7 +53,7 @@ def publish_postings(case, rows):
         "+refs/heads/main:refs/remotes/origin/main")
 
 
-def make_case(root, *, added=None, skipped="[]\n", gates="[]\n"):
+def make_case(root, *, added=None, skipped="[]\n", gates="[]\n", tracker="[]\n"):
     repo = os.path.join(root, "repo")
     os.makedirs(os.path.join(repo, "data"), exist_ok=True)
     origin = os.path.join(root, "origin.git")
@@ -65,7 +66,7 @@ def make_case(root, *, added=None, skipped="[]\n", gates="[]\n"):
     with open(os.path.join(repo, "data", "postings.json"), "w", encoding="utf-8") as fh:
         json.dump([posting], fh)
     with open(os.path.join(repo, "applications.yaml"), "w", encoding="utf-8") as fh:
-        fh.write("[]\n")
+        fh.write(tracker)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "fixture")
     git(repo, "push", "-q", "origin", "main")
@@ -278,6 +279,67 @@ with tempfile.TemporaryDirectory() as root:
     saved = q.load_merge_intake(case["queue"])["records"]["52"]
     assert code == 0 and saved["state"] == "excluded"
     assert "explicitly closed" in saved["reason"]
+
+
+# A pending merge whose matched posting has verified requisition metadata is
+# admitted with the posting's identity instead of a link-only identity.
+with tempfile.TemporaryDirectory() as root:
+    case = make_case(root)
+    verified = dict(case["posting"],
+                    requisition_id="greenhouse:fixture-co:5044270101",
+                    requisition_evidence="Greenhouse job ID")
+    publish_postings(case, [verified])
+    code, _ = run_live(case, [pr()], files=None)
+    assert code == 1 and q.load_queue(case["queue"]) == []
+    saved = q.load_merge_intake(case["queue"])["records"]["52"]
+    assert saved["state"] == "pending" and saved["reason_code"] == "metadata_unavailable"
+    code, _ = run_live(case, [pr()], files=FILES)
+    assert code == 0
+    queued = q.load_queue(case["queue"])
+    assert len(queued) == 1
+    assert queued[0]["requisition_id"] == verified["requisition_id"]
+    assert queued[0]["requisition_evidence"] == verified["requisition_evidence"]
+    expected_id = identity.application_id(verified)
+    assert expected_id.startswith("requisition:")
+    assert identity.application_id(queued[0]) == expected_id
+    saved = q.load_merge_intake(case["queue"])["records"]["52"]
+    assert saved["state"] == "admitted"
+    assert saved["identity"]["application_id"] == expected_id
+
+
+# A candidate carrying a conflicting requisition stays excluded for review.
+with tempfile.TemporaryDirectory() as root:
+    tracker = (
+        "- company: Fixture Co\n"
+        "  role: Software Engineer Intern\n"
+        "  link: " + LINK + "\n"
+        "  pr: https://github.com/demo-user/resume/pull/52\n"
+        "  requisition_id: 'greenhouse:other-co:9999999999'\n"
+        "  requisition_evidence: Greenhouse job ID\n"
+    )
+    case = make_case(root, tracker=tracker)
+    code, _ = run_live(case, [pr()], tracker=tracker)
+    assert code == 0 and q.load_queue(case["queue"]) == []
+    saved = q.load_merge_intake(case["queue"])["records"]["52"]
+    assert saved["state"] == "excluded"
+    assert saved["reason_code"] == "identity_review"
+    assert "ambiguous posting identity" in saved["reason"]
+
+
+# A link-only posting without requisition keeps its link identity through replay.
+with tempfile.TemporaryDirectory() as root:
+    case = make_case(root)
+    code, _ = run_live(case, [pr()], files=None)
+    assert code == 1 and q.load_queue(case["queue"]) == []
+    code, _ = run_live(case, [pr()], files=FILES)
+    assert code == 0
+    queued = q.load_queue(case["queue"])
+    assert len(queued) == 1
+    assert "requisition_id" not in queued[0]
+    assert identity.application_id(queued[0]) == \
+        "link:" + identity.normalize_posting_url(LINK)
+    saved = q.load_merge_intake(case["queue"])["records"]["52"]
+    assert saved["state"] == "admitted"
 
 
 # Fixture preview is explicitly structural, and writes neither store nor sidecar.
