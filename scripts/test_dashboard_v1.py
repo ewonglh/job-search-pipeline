@@ -535,13 +535,124 @@ class BuilderTests(unittest.TestCase):
             "technical": "Python", "group": "installation"}]
         with mock.patch.object(state_reader, "collect_doctor",
                                return_value=all_pass):
-            home = v1.build_home_view(synthetic_snapshot(), now=NOW)
-            setup = v1.build_setup_view(synthetic_snapshot(), now=NOW)
+            home = v1.build_home_view(synthetic_snapshot(), now=NOW, live=True)
+            setup = v1.build_setup_view(synthetic_snapshot(), now=NOW, live=True)
         self.assertEqual(home["pipeline_status"],
                          {"state": "active", "label": "Active"})
         self.assertEqual(setup["pipeline"], {"lanes": []})
         self.assertNotIn("paused", setup["pipeline"])
         self.assertNotIn("paused_reason", setup["pipeline"])
+
+    def _healthy_snapshot(self):
+        snapshot = synthetic_snapshot()
+        snapshot["facts"]["setup"] = {
+            "summary": {"state": "ready", "label": "Ready",
+                        "passed": 3, "warnings": 0, "failed": 0},
+            "checks": [
+                {"id": "python", "title": "Python", "status": "pass",
+                 "summary": "Python 3.11 is installed.", "hint": None,
+                 "technical": "Python 3.11", "group": "installation"},
+                {"id": "config", "title": "Config file", "status": "pass",
+                 "summary": "The config file is loaded.", "hint": None,
+                 "technical": "config.yaml", "group": "config"},
+                {"id": "data_dir", "title": "State folder", "status": "pass",
+                 "summary": "The state folder exists and is writable.", "hint": None,
+                 "technical": None, "group": "config"},
+            ],
+            "groups": [
+                {"id": "installation", "label": "Python and installation"},
+                {"id": "config", "label": "Config file and state folder"},
+            ],
+        }
+        return snapshot
+
+    def test_cached_home_and_setup_render_stored_collector_summary(self):
+        snapshot = self._healthy_snapshot()
+        with mock.patch.object(
+                state_reader, "collect_doctor",
+                side_effect=AssertionError("cached read ran live doctor")):
+            home = v1.build_home_view(snapshot, now=NOW)
+            setup = v1.build_setup_view(snapshot, now=NOW)
+        self.assertEqual(home["pipeline_status"],
+                         {"state": "active", "label": "Active"})
+        self.assertEqual(
+            home["setup_summary"],
+            {"state": "ready", "label": "Ready", "passed": 3,
+             "warnings": 0, "failed": 0})
+        self.assertEqual(setup["summary"],
+                         {"passed": 3, "failed": 0, "warnings": 0})
+        self.assertEqual([group["id"] for group in setup["groups"]],
+                         ["installation", "config"])
+        checks = [check for group in setup["groups"] for check in group["checks"]]
+        self.assertTrue(all(check["status"] == "pass" for check in checks))
+        # A stored failure still drives Needs setup even when live checks pass.
+        failing = synthetic_snapshot()
+        with mock.patch.object(state_reader, "collect_doctor",
+                               return_value=[{
+                                   "id": "python", "title": "Python",
+                                   "status": "pass", "summary": "Python is installed.",
+                                   "hint": None, "technical": "Python",
+                                   "group": "installation"}]):
+            home = v1.build_home_view(failing, now=NOW)
+        self.assertEqual(home["pipeline_status"],
+                         {"state": "needs_setup", "label": "Needs setup"})
+        self.assertEqual(home["setup_summary"]["failed"], 1)
+
+    def test_cached_setup_ignores_read_only_live_doctor_failure(self):
+        snapshot = self._healthy_snapshot()
+        read_only = [{
+            "id": "data_dir", "title": "State folder", "status": "fail",
+            "summary": "The state folder is missing or not writable.",
+            "hint": "Run: jobpipe init, or fix the folder permissions.",
+            "technical": "/home/example-user/state is not writable: "
+                         "Read-only file system",
+            "group": "config"}]
+        with mock.patch.object(state_reader, "collect_doctor",
+                               return_value=read_only):
+            home = v1.build_home_view(snapshot, now=NOW)
+            setup = v1.build_setup_view(snapshot, now=NOW)
+        self.assertEqual(home["pipeline_status"],
+                         {"state": "active", "label": "Active"})
+        self.assertEqual(home["setup_summary"]["failed"], 0)
+        self.assertEqual(setup["summary"], {"passed": 3, "failed": 0, "warnings": 0})
+        self.assertNotIn("Read-only file system",
+                         __import__("json").dumps(setup))
+
+    def test_missing_collector_setup_is_conservative(self):
+        snapshot = synthetic_snapshot()
+        snapshot["facts"].pop("setup")
+        with mock.patch.object(
+                state_reader, "collect_doctor",
+                side_effect=AssertionError("cached read ran live doctor")):
+            home = v1.build_home_view(snapshot, now=NOW)
+            setup = v1.build_setup_view(snapshot, now=NOW)
+        self.assertEqual(
+            home["pipeline_status"],
+            {"state": "unknown", "label": "Setup not checked"})
+        self.assertEqual(
+            home["setup_summary"],
+            {"state": "unknown", "label": "Setup not checked",
+             "passed": 0, "warnings": 0, "failed": 0})
+        self.assertEqual(setup["groups"], [])
+        self.assertEqual(setup["summary"],
+                         {"passed": 0, "failed": 0, "warnings": 0})
+
+    def test_live_mode_still_runs_setup_checks(self):
+        snapshot = synthetic_snapshot()
+        snapshot["facts"].pop("setup")
+        all_pass = [{
+            "id": "python", "title": "Python", "status": "pass",
+            "summary": "Python is installed.", "hint": None,
+            "technical": "Python", "group": "installation"}]
+        with mock.patch.object(state_reader, "collect_doctor",
+                               return_value=all_pass):
+            home = v1.build_home_view(snapshot, now=NOW, live=True)
+            live_setup = v1.build_setup_view(now=NOW)
+        self.assertEqual(home["pipeline_status"],
+                         {"state": "active", "label": "Active"})
+        self.assertEqual(home["setup_summary"]["passed"], 1)
+        self.assertEqual(live_setup["summary"],
+                         {"passed": 1, "failed": 0, "warnings": 0})
 
     def test_applications_queries_filter_sort_and_paginate(self):
         snapshot = many_snapshot()
