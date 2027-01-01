@@ -1079,7 +1079,17 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
             raise AssertionError(
                 "malformed requisition identity accepted: " + repr(malformed_id))
 
-    requisition_paths = _fixture(root / "requisition-snapshot")
+    requisition_metadata = {
+        "requisition_id": "greenhouse:fixture-co:5044270101",
+        "requisition_evidence": "Greenhouse job ID",
+    }
+    requisition_paths = _fixture(
+        root / "requisition-snapshot",
+        tracker=[dict({
+            "company": "Fixture Co", "role": "Software Engineer Intern",
+            "link": "https://fixture.invalid/jobs/req-1", "source": "Greenhouse",
+            "status": "Applied", "applied_date": "2026-11-16"}, **requisition_metadata)],
+        queue=[])
     requisition_root = Path(requisition_paths["snapshot_root"])
     requisition_pdf = root / "requisition-resume.pdf"
     requisition_answers = root / "requisition-answers.json"
@@ -1097,6 +1107,13 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
         confirmed_id = submission_snapshot.finalize_snapshot(
             str(requisition_root), prepared["snapshot_id"], requisition_id,
             "attempt-req-1", "2026-11-16", "Employer portal confirmed receipt.")
+    Path(requisition_paths["queue"]).write_text(_yaml([dict({
+        "company": "Fixture Co", "role": "Software Engineer Intern",
+        "link": "https://fixture.invalid/jobs/req-1", "source": "Greenhouse",
+        "status": "submitted", "submitted_at": "2026-11-16T05:00:00Z",
+        "snapshot_provenance": "complete", "attempt_id": "attempt-req-1",
+        "attempt_state": "submitted", "snapshot_id": confirmed_id},
+        **requisition_metadata)]), encoding="utf-8")
     read_snapshots = projection._read_snapshots(str(requisition_root))
     assert read_snapshots["error_code"] is None
     assert len(read_snapshots["records"]) == 1
@@ -1109,6 +1126,22 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
     assert requisition_snapshot["sources"]["snapshots"]["error_code"] is None
     assert requisition_snapshot["sources"]["snapshots"]["record_count"] == 1
     assert requisition_snapshot["sources"]["snapshots"]["quarantined_count"] == 0
+    requisition_apps = requisition_snapshot["facts"]["applications"]
+    assert [app["application_id"] for app in requisition_apps] == [requisition_id]
+    assert requisition_apps[0]["row"]["requisition_id"] == \
+        "greenhouse:fixture-co:5044270101"
+    assert requisition_apps[0]["row"]["requisition_evidence"] == "Greenhouse job ID"
+    requisition_attempts = requisition_snapshot["facts"]["attempts"]
+    assert len(requisition_attempts) == 1
+    assert requisition_attempts[0]["application_id"] == requisition_id
+    assert requisition_attempts[0]["snapshot_manifest_status"] == "verified"
+    assert requisition_attempts[0]["requisition_id"] == "greenhouse:fixture-co:5044270101"
+    assert requisition_attempts[0]["requisition_evidence"] == "Greenhouse job ID"
+    assert requisition_snapshot["facts"]["confirmed_submissions"] == [{
+        "application_id": requisition_id,
+        "attempt_id": "attempt-req-1",
+        "submitted_at": "2026-11-16",
+    }]
 
 _projection_clock.stop()
 print("test_projection: incremental generations, privacy, cached reads and review facts passed")
