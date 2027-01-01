@@ -981,11 +981,11 @@ def build_meta_view(snapshot, now=None, actions_enabled=False, capabilities=None
     return view
 
 
-def _setup_summary():
-    checks = state_reader.collect_doctor()
-    passed = sum(1 for check in checks if check.get("status") == "pass")
-    warnings = sum(1 for check in checks if check.get("status") == "warn")
-    failed = sum(1 for check in checks if check.get("status") == "fail")
+SETUP_CHECK_STATUSES = ("pass", "warn", "fail")
+MAX_STORED_SETUP_CHECKS = 200
+
+
+def _setup_summary_for_counts(passed, warnings, failed):
     if failed:
         state, label = "needs_fixing", "Needs setup"
     elif warnings:
@@ -998,7 +998,91 @@ def _setup_summary():
         "passed": passed,
         "warnings": warnings,
         "failed": failed,
-    }, checks
+    }
+
+
+def _setup_summary_from_checks(checks):
+    passed = sum(1 for check in checks if check.get("status") == "pass")
+    warnings = sum(1 for check in checks if check.get("status") == "warn")
+    failed = sum(1 for check in checks if check.get("status") == "fail")
+    return _setup_summary_for_counts(passed, warnings, failed)
+
+
+def _missing_setup_summary():
+    return {
+        "state": "unknown",
+        "label": "Setup not checked",
+        "passed": 0,
+        "warnings": 0,
+        "failed": 0,
+    }
+
+
+def _stored_setup(snapshot):
+    """Return the collector's sanitized setup summary, or None when absent."""
+    if not isinstance(snapshot, dict):
+        return None
+    facts = snapshot.get("facts")
+    if not isinstance(facts, dict):
+        return None
+    raw = facts.get("setup")
+    if not isinstance(raw, dict):
+        return None
+    raw_checks = raw.get("checks")
+    if not isinstance(raw_checks, list):
+        return None
+    checks = []
+    for item in raw_checks[:MAX_STORED_SETUP_CHECKS]:
+        if not isinstance(item, dict):
+            continue
+        status = item.get("status")
+        check_id = item.get("id")
+        title = item.get("title")
+        if (status not in SETUP_CHECK_STATUSES or not isinstance(check_id, str)
+                or not check_id or not isinstance(title, str) or not title):
+            continue
+        checks.append({
+            "id": check_id,
+            "title": title,
+            "status": status,
+            "summary": item.get("summary") if isinstance(item.get("summary"), str) else None,
+            "hint": item.get("hint") if isinstance(item.get("hint"), str) else None,
+            "technical": item.get("technical") if isinstance(item.get("technical"), str) else None,
+            "group": item.get("group") if isinstance(item.get("group"), str) else None,
+        })
+    summary = None
+    raw_summary = raw.get("summary")
+    if isinstance(raw_summary, dict):
+        counts = [raw_summary.get(key) for key in ("passed", "warnings", "failed")]
+        if all(type(value) is int and value >= 0 for value in counts):
+            summary = _setup_summary_for_counts(*counts)
+    if summary is None:
+        summary = _setup_summary_from_checks(checks)
+    groups = []
+    raw_groups = raw.get("groups")
+    if isinstance(raw_groups, list):
+        for item in raw_groups[:32]:
+            if (isinstance(item, dict) and isinstance(item.get("id"), str)
+                    and item.get("id") and isinstance(item.get("label"), str)
+                    and item.get("label")):
+                groups.append((item["id"], item["label"]))
+    return {"summary": summary, "checks": checks, "groups": groups}
+
+
+def _setup_data(snapshot=None, live=False):
+    """Use the stored collector setup summary; live doctor only in live mode."""
+    if not live:
+        stored = _stored_setup(snapshot)
+        if stored is not None:
+            return stored["summary"], stored["checks"], stored["groups"]
+        if snapshot is not None:
+            return _missing_setup_summary(), [], []
+    checks = state_reader.collect_doctor()
+    try:
+        groups = [tuple(group) for group in (state_reader.doctor_groups() or ())]
+    except Exception:
+        groups = []
+    return _setup_summary_from_checks(checks), checks, groups
 
 
 def _today_summary(snapshot):
@@ -1027,7 +1111,7 @@ def needs_you_count(snapshot, now=None):
     return len(_derive_needs_you(snapshot, state, now=now))
 
 
-def build_home_view(snapshot, now=None):
+def build_home_view(snapshot, now=None, live=False):
     today = now.date() if isinstance(now, datetime) else now
     state = state_reader.load_state(today=today)
     entries = _attempt_entries(snapshot)
@@ -1054,9 +1138,11 @@ def build_home_view(snapshot, now=None):
         "href": "/jobs/applications/?stage={}".format(key),
     } for key, label in copy.FUNNEL_STAGES]
     needs_items = _derive_needs_you(snapshot, state, now=now)
-    setup_summary, _checks = _setup_summary()
+    setup_summary, _checks, _groups = _setup_data(snapshot, live=live)
     if setup_summary["failed"]:
         pipeline_status = {"state": "needs_setup", "label": "Needs setup"}
+    elif setup_summary["state"] == "unknown":
+        pipeline_status = {"state": "unknown", "label": setup_summary["label"]}
     else:
         pipeline_status = {"state": "active", "label": "Active"}
     activity = _derive_activity(snapshot, state, now=now)[:8]
@@ -1077,11 +1163,11 @@ def build_home_view(snapshot, now=None):
 
 # ---------------------------------------------------------------- setup
 
-def build_setup_view(snapshot=None, now=None):
+def build_setup_view(snapshot=None, now=None, live=False):
     today = now.date() if isinstance(now, datetime) else now
     state = state_reader.load_state(today=today)
-    checks = state_reader.collect_doctor()
-    group_order = state_reader.doctor_groups() or list(DEFAULT_DOCTOR_GROUPS)
+    setup_summary, checks, stored_groups = _setup_data(snapshot, live=live)
+    group_order = stored_groups or list(DEFAULT_DOCTOR_GROUPS)
     grouped = {group_id: [] for group_id, _label in group_order}
     for check in checks:
         item = {
@@ -1103,9 +1189,9 @@ def build_setup_view(snapshot=None, now=None):
     } for group_id, label in group_order]
     groups = [group for group in groups if group["checks"]]
     summary = {
-        "passed": sum(1 for check in checks if check.get("status") == "pass"),
-        "failed": sum(1 for check in checks if check.get("status") == "fail"),
-        "warnings": sum(1 for check in checks if check.get("status") == "warn"),
+        "passed": setup_summary["passed"],
+        "failed": setup_summary["failed"],
+        "warnings": setup_summary["warnings"],
     }
     return {
         "groups": groups,

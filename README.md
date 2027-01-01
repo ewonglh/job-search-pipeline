@@ -204,16 +204,18 @@ default.
 
 From `scripts/`, run `python3 projection.py collect` to explicitly read the
 configured local tracker, queue, outcome ledger, ingestion state, submission
-snapshot metadata, review state and optional preflight records. This writes a
-private SQLite cache outside the checkout. It does not contact GitHub, a
-mailbox or a model. Sources are full replacements: valid empty input publishes
-deletions, interrupted batches resume from committed cursors, and readers
-continue seeing the last fully published snapshot while collection is
-incomplete. A failed source retains its last good facts while successful
-sources can update. The cache keeps at most eight published snapshots plus the
-active and resumable source generations. Its default directory is created
-with owner-only permissions on POSIX; a configured database directory must
-also be private.
+snapshot metadata, review state and optional preflight records. Collection also
+stores the sanitized `jobpipe doctor` setup checks and summary, using the
+collector's local access to probe setup health. This writes a private SQLite
+cache outside the checkout. It does not run discovery, read a mailbox or call
+a model. Sources are full replacements: valid empty input publishes deletions,
+interrupted batches resume from committed cursors, and readers continue
+seeing the last fully published snapshot while collection is incomplete. A
+failed source retains its last good facts while successful sources can update.
+The cache keeps at most eight published snapshots plus the active and
+resumable source generations. Its default directory is created with
+owner-only permissions on POSIX; a configured database directory must also be
+private.
 Manifest generations retain only confirmed application/attempt bindings and
 resume hashes. Manifest read errors retain the last complete generation with
 an error; a complete scan can confirm deletion. Cached reads never reopen
@@ -312,6 +314,10 @@ identity and malformed-evidence diagnostics.
   remain read-only endpoints ([routes](scripts/dashboard_server.py#L15)).
 - Page requests read the cached projection without collecting source data
   ([cache reader](scripts/dashboard_server.py#L190)).
+- Home and Setup render the stored collector setup summary without live write
+  probes; a snapshot without stored setup checks reports setup as not checked
+  instead of failing ([setup summary](scripts/dashboard_v1.py#L1072)). Live
+  builder calls pass `live=True` and run `jobpipe doctor` directly.
 - Applications opens as a searchable, sortable table with 25 rows per page;
   filters and page choices live in the URL. Board lanes start with 10 cards and
   load independently. Application detail URLs use opaque keys and show only

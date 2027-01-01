@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from unittest import mock
 import urllib.request
 
+import dashboard_state
 import funnel_report
 import intake_reporting
 import pipeline_health
@@ -22,6 +23,20 @@ import submission_snapshot
 
 
 NOW = datetime(2026, 11, 16, 6, 0, tzinfo=timezone.utc)
+SETUP_FACTS = {
+    "summary": {"state": "ready", "label": "Ready", "passed": 2,
+                "warnings": 0, "failed": 0},
+    "checks": [
+        {"id": "python", "title": "Python", "status": "pass",
+         "summary": "Python 3.11 is installed.", "hint": None,
+         "technical": "Python 3.11", "group": "installation"},
+        {"id": "config", "title": "Config file", "status": "pass",
+         "summary": "The config file is loaded.", "hint": None,
+         "technical": "config.yaml", "group": "config"},
+    ],
+    "groups": [{"id": "installation", "label": "Python and installation"},
+               {"id": "config", "label": "Config file and state folder"}],
+}
 
 
 class FixtureClock(datetime):
@@ -168,10 +183,12 @@ def _fixture(root, *, tracker=None, queue=None, events=None, reviews=None,
 
 
 def _collect(db, paths, *, now=NOW, batch_size=100, interrupt_after_batches=None):
-    return projection.collect_projection(db_path=str(db), **paths,
-                                         as_of="2026-11-16", now=now,
-                                         batch_size=batch_size,
-                                         interrupt_after_batches=interrupt_after_batches)
+    with mock.patch.object(projection, "_collect_setup",
+                           return_value=json.loads(json.dumps(SETUP_FACTS))):
+        return projection.collect_projection(db_path=str(db), **paths,
+                                             as_of="2026-11-16", now=now,
+                                             batch_size=batch_size,
+                                             interrupt_after_batches=interrupt_after_batches)
 
 
 def _db_bytes(db):
@@ -311,6 +328,8 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
             mock.patch.object(projection, "datetime", FixedDatetime), \
             mock.patch.object(projection, "_collect_inputs",
                               side_effect=AssertionError("cached read attempted collection")), \
+            mock.patch.object(projection, "_collect_setup",
+                              side_effect=AssertionError("cached read attempted setup collection")), \
             mock.patch.object(socket, "create_connection",
                               side_effect=AssertionError("cached read attempted network")), \
             mock.patch.object(urllib.request, "urlopen",
@@ -972,6 +991,49 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
         "schema": 1, "observed_at": "2026-11-16T05:50:00Z", "records": []
     }), encoding="utf-8")
     assert projection._read_preflight(str(ts_preflight))["observed_at"] == "2026-11-16T05:50:00Z"
+
+    # The collector records sanitized doctor setup checks in the snapshot.
+    setup_paths = _fixture(root / "collector-setup")
+    setup_db = root / "collector-setup-db" / "index.sqlite3"
+    doctor_checks = [
+        {"id": "python", "title": "Python", "status": "pass",
+         "summary": "Python 3.11 is installed.", "hint": None,
+         "technical": "Python 3.11", "group": "installation"},
+        {"id": "data_dir", "title": "State folder", "status": "fail",
+         "summary": "The state folder is missing or not writable.",
+         "hint": "Run: jobpipe init, or fix the folder permissions.",
+         "technical": "/home/example-user/services/state is not writable: "
+                      "Read-only file system",
+         "group": "config"},
+    ]
+    doctor_groups = [
+        ("installation", "Python and installation"),
+        ("config", "Config file and state folder"),
+    ]
+    with mock.patch.object(dashboard_state, "collect_doctor",
+                           return_value=doctor_checks), \
+            mock.patch.object(dashboard_state, "doctor_groups",
+                              return_value=doctor_groups):
+        setup_collected = projection.collect_projection(
+            db_path=str(setup_db), **setup_paths, as_of="2026-11-16", now=NOW,
+            batch_size=100)
+    assert setup_collected["published"] is True
+    setup_snapshot = projection.read_snapshot(str(setup_db))
+    stored_setup = setup_snapshot["facts"]["setup"]
+    assert stored_setup["summary"] == {
+        "state": "needs_fixing", "label": "Needs setup",
+        "passed": 1, "warnings": 0, "failed": 1}
+    assert [check["id"] for check in stored_setup["checks"]] == ["python", "data_dir"]
+    assert stored_setup["checks"][0]["technical"] == "Python 3.11"
+    assert stored_setup["checks"][1]["technical"] is None
+    assert stored_setup["checks"][1]["summary"] == (
+        "The state folder is missing or not writable.")
+    assert stored_setup["groups"] == [
+        {"id": "installation", "label": "Python and installation"},
+        {"id": "config", "label": "Config file and state folder"},
+    ]
+    assert "/home/example-user/" not in json.dumps(setup_snapshot)
+    assert b"/home/example-user/" not in b"".join(_db_bytes(setup_db).values())
 
 _projection_clock.stop()
 print("test_projection: incremental generations, privacy, cached reads and review facts passed")

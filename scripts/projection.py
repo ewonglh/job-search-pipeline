@@ -1330,7 +1330,7 @@ def _intake_facts(records):
     return result
 
 
-def _make_snapshot(connection, *, as_of, generated_at, snapshot_root):
+def _make_snapshot(connection, *, as_of, generated_at, snapshot_root, setup=None):
     tracker = _read_active_records(connection, "tracker")
     queue = _read_active_records(connection, "queue")
     event_records = _read_active_records(connection, "events")
@@ -1391,6 +1391,7 @@ def _make_snapshot(connection, *, as_of, generated_at, snapshot_root):
     # The traces source (OpenClaw cron run history) was retired 2026-12-13:
     # scheduling moved to systemd timers, and the gateway-backed collector
     # could no longer run. Legacy rows may remain in source_state/source_records.
+    snapshot["facts"]["setup"] = setup
     snapshot["sources"] = sources
     # observed_at is a freshness signal, not content: sources without an
     # explicit observation time fall back to the collection time, which would
@@ -1469,6 +1470,91 @@ def _with_ledger_scan_time(ingestion, events):
     return dict(ingestion, observed_at=scan)
 
 
+SETUP_CHECK_STATUSES = ("pass", "warn", "fail")
+MAX_SETUP_CHECKS = 200
+_SETUP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+# Doctor raw detail can carry absolute local paths. The cached projection keeps
+# plain setup copy only, never those paths.
+_SETUP_PRIVATE_PATH_RE = re.compile(
+    r"(?:^|[\s(\[=:'\"`,;])(?:~?/[^\s)\]}'\",;]+|[A-Za-z]:[\\/][^\s)\]}'\",;]+)")
+
+
+def _setup_id(value):
+    if isinstance(value, str) and _SETUP_ID_RE.fullmatch(value):
+        return value
+    return None
+
+
+def _setup_text(value, limit):
+    if not isinstance(value, str):
+        return None
+    compact = " ".join(value.split())
+    if (not compact or len(compact) > limit
+            or any(ord(char) < 32 for char in compact)
+            or PRIVATE_TEXT_RE.search(compact)
+            or _SETUP_PRIVATE_PATH_RE.search(compact)):
+        return None
+    return compact
+
+
+def _setup_facts(checks, groups):
+    """Allowlist doctor checks and build the cached setup summary."""
+    if not isinstance(checks, list):
+        return None
+    safe_checks = []
+    for item in checks[:MAX_SETUP_CHECKS]:
+        if not isinstance(item, dict):
+            continue
+        check_id = _setup_id(item.get("id"))
+        status = item.get("status")
+        title = _setup_text(item.get("title"), 120)
+        if check_id is None or status not in SETUP_CHECK_STATUSES or title is None:
+            continue
+        safe_checks.append({
+            "id": check_id,
+            "title": title,
+            "status": status,
+            "summary": _setup_text(item.get("summary"), 300),
+            "hint": _setup_text(item.get("hint"), 300),
+            "technical": _setup_text(item.get("technical"), 300),
+            "group": _setup_id(item.get("group")) or "installation",
+        })
+    safe_groups = []
+    for group in groups if isinstance(groups, (list, tuple)) else ():
+        if not isinstance(group, (list, tuple)) or len(group) != 2:
+            continue
+        group_id = _setup_id(group[0])
+        label = _setup_text(group[1], 120)
+        if group_id and label:
+            safe_groups.append({"id": group_id, "label": label})
+    passed = sum(1 for check in safe_checks if check["status"] == "pass")
+    warnings = sum(1 for check in safe_checks if check["status"] == "warn")
+    failed = sum(1 for check in safe_checks if check["status"] == "fail")
+    if failed:
+        state, label = "needs_fixing", "Needs setup"
+    elif warnings:
+        state, label = "ready", "Ready with warnings"
+    else:
+        state, label = "ready", "Ready"
+    return {
+        "summary": {"state": state, "label": label, "passed": passed,
+                    "warnings": warnings, "failed": failed},
+        "checks": safe_checks,
+        "groups": safe_groups,
+    }
+
+
+def _collect_setup():
+    """Capture doctor setup checks while the collector can probe the state."""
+    try:
+        import dashboard_state
+        checks = dashboard_state.collect_doctor()
+        groups = dashboard_state.doctor_groups()
+    except Exception:
+        return None
+    return _setup_facts(checks, groups)
+
+
 def _collect_inputs(paths):
     inputs = {
         "tracker": _read_tracker(paths["tracker"]),
@@ -1506,6 +1592,7 @@ def collect_projection(*, db_path=None, repo=None, tracker=None, queue=None, led
     paths = _input_paths(repo, tracker, queue, ledger, ingestion, snapshot_root,
                          review_state, preflight_state, intake_dir)
     inputs = _collect_inputs(paths)
+    setup = _collect_setup()
     connection = _connect_writer(db_path or _db_default())
     try:
         progress_row = connection.execute("SELECT value FROM meta WHERE key='collection_progress'").fetchone()
@@ -1539,7 +1626,7 @@ def collect_projection(*, db_path=None, repo=None, tracker=None, queue=None, led
             if not done:
                 return {"published": False, "progress": progress}
         snapshot = _make_snapshot(connection, as_of=as_of, generated_at=generated_at,
-                                  snapshot_root=paths["snapshots"])
+                                  snapshot_root=paths["snapshots"], setup=setup)
         _publish(connection, snapshot, progress)
         return {"published": True, "snapshot_id": snapshot["snapshot_id"],
                 "sources": snapshot["sources"]}

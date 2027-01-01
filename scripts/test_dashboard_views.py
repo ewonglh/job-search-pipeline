@@ -105,6 +105,28 @@ def synthetic_snapshot():
             "event_coverage": {"complete": False, "observed_at": "2026-10-28T00:00:00Z"},
             "event_diagnostics": {}, "quarantined_event_count": 0,
             "ingestion": {},
+            "setup": {
+                "summary": {"state": "needs_fixing", "label": "Needs setup",
+                            "passed": 1, "warnings": 1, "failed": 1},
+                "checks": [
+                    {"id": "python", "title": "Python", "status": "pass",
+                     "summary": "Python 3.11 is installed.", "hint": None,
+                     "technical": "Python 3.11", "group": "installation"},
+                    {"id": "config", "title": "Config file", "status": "warn",
+                     "summary": "No config file exists yet.", "hint": "Run: jobpipe init",
+                     "technical": "config.yaml: not found", "group": "config"},
+                    {"id": "resume_master", "title": "Master resume", "status": "fail",
+                     "summary": "The master resume is missing.",
+                     "hint": "Add master/resume.tex.", "technical": "missing",
+                     "group": "resume"},
+                ],
+                "groups": [
+                    {"id": "installation", "label": "Python and installation"},
+                    {"id": "config", "label": "Config file and state folder"},
+                    {"id": "resume", "label": "Resume repository and master resume"},
+                    {"id": "browser", "label": "Browser"},
+                ],
+            },
             "review_quality": {
                 "schema_version": 1, "unique_artifact_heads": 2,
                 "first_pass": {
