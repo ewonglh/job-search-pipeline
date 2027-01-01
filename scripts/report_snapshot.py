@@ -26,8 +26,10 @@ SOURCE_FRESHNESS_SECONDS = {
     "snapshots": 86400,
 }
 _APP_FIELDS = ("company", "role", "link", "pr", "pr_number", "source",
+               "requisition_id", "requisition_evidence",
                "status", "stage", "stage_since", "applied_date", "submitted_at")
 _QUEUE_FIELDS = ("company", "role", "link", "pr", "pr_number", "source",
+                "requisition_id", "requisition_evidence",
                 "status", "submitted_at", "claimed_at", "enqueued_at", "approved_at",
                 "failed_at", "blocked_at", "updated_at", "outcome_unknown_at",
                 "retired_reason", "retired_at", "retired_note",
@@ -101,11 +103,14 @@ def _allow_fields(row, fields):
         value = row.get(key)
         if key in ("company", "role", "source", "status", "stage", "tracker_sync",
                    "snapshot_provenance", "attempt_state", "blocker_code", "attempt_id",
+                   "requisition_id", "requisition_evidence",
                    "retired_reason", "retired_note",
                    "browser_ownership_status", "browser_ownership_legacy"):
             value = _safe_text(
                 value, 120 if key in ("role", "company")
-                else 300 if key == "retired_note" else 80)
+                else 2048 if key == "requisition_id"
+                else 300 if key in ("requisition_evidence", "retired_note")
+                else 80)
             if (value and key == "browser_ownership_status"
                     and value not in {"active", "released", "unknown", "none"}):
                 value = None

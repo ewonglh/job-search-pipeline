@@ -42,12 +42,14 @@ TEXT_FIELDS = {
     "company": 120, "role": 120, "source": 80, "status": 80,
     "stage": 80, "tracker_sync": 80, "snapshot_provenance": 80,
     "attempt_state": 80, "blocker_code": 80, "attempt_id": 120,
+    "requisition_id": 2048, "requisition_evidence": 300,
     "retired_reason": 80, "retired_note": 300,
     "runner_id": 100, "session_ref": 120,
     "browser_ownership_status": 16, "browser_ownership_legacy": 5,
 }
 TRACKER_FIELDS = ("company", "role", "link", "pr", "pr_number", "source",
-                  "status", "stage", "stage_since", "applied_date", "submitted_at")
+                  "status", "stage", "stage_since", "applied_date", "submitted_at",
+                  "requisition_id", "requisition_evidence")
 QUEUE_OBSERVATION_FIELDS = (
     "submitted_at", "claimed_at", "enqueued_at", "approved_at",
     "failed_at", "blocked_at", "updated_at", "outcome_unknown_at",
@@ -57,6 +59,7 @@ QUEUE_OBSERVATION_FIELDS = (
     "snapshot_finalized_at", "snapshot_captured_at",
 )
 QUEUE_FIELDS = ("company", "role", "link", "pr", "pr_number", "source",
+                "requisition_id", "requisition_evidence",
                 "status", "submitted_at", "claimed_at", "enqueued_at", "approved_at",
                 "failed_at", "blocked_at", "updated_at", "outcome_unknown_at",
                 "retired_reason", "retired_at", "retired_note",
@@ -193,6 +196,12 @@ def _safe_url(value):
 
 
 def _safe_application_id(value):
+    if isinstance(value, str):
+        import application_identity
+        if application_identity.valid_requisition_identity(value):
+            if PRIVATE_TEXT_RE.search(value):
+                raise _InvalidSource()
+            return value
     value = _safe_text(value, 2048)
     if value and value.startswith("link:"):
         return "link:" + _safe_url(value[len("link:"):])
@@ -214,7 +223,8 @@ def _compatible_rows(rows, fields, *, queue_statuses=None, tracker_statuses=None
         raise _InvalidSource()
     import application_identity
     clean_rows, quarantined, redacted = [], 0, 0
-    identity_fields = {"company", "role", "link", "pr", "pr_number"}
+    identity_fields = {"company", "role", "link", "pr", "pr_number",
+                       "requisition_id", "requisition_evidence"}
     for row in rows:
         if not isinstance(row, dict):
             quarantined += 1
