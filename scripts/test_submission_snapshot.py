@@ -5,10 +5,12 @@ import os
 import subprocess
 import tempfile
 
+import application_identity as identity
 import submission_snapshot as snapshots
 
 
 APP = "link:https://fixture.invalid/jobs/12"
+REQUISITION_APP = 'requisition:["fixture co","greenhouse:fixture-co:5044270101"]'
 ATTEMPT = "attempt-12"
 VERIFICATION = "I checked the selected PDF and answers for this posting."
 COMMITS = {
@@ -189,6 +191,67 @@ with tempfile.TemporaryDirectory() as temp:
             raise AssertionError(label + " unexpectedly verified")
     expect_error(lambda: snapshots.verify_snapshot(root, "not-a-hash", APP, ATTEMPT),
                  "snapshot ID")
+
+# A verified requisition identity from a claim row passes prepare, verify,
+# read, and finalize without changing link identity handling.
+with tempfile.TemporaryDirectory() as temp:
+    pdf_file, answers_file = material(temp)
+    root = os.path.join(temp, "private")
+    row = {"company": "Fixture Co", "role": "Software Engineer Intern",
+           "link": "https://fixture.invalid/jobs/req-1",
+           "requisition_id": "greenhouse:fixture-co:5044270101",
+           "requisition_evidence": "Greenhouse job ID"}
+    assert identity.application_id(row) == REQUISITION_APP
+    assert snapshots._valid_application_id(REQUISITION_APP)
+    assert snapshots._valid_application_id(APP)
+    prepared = snapshots.prepare_snapshot(pdf_file, answers_file, root,
+                                          REQUISITION_APP, ATTEMPT, VERIFICATION, COMMITS)
+    manifest = snapshots.verify_snapshot(root, prepared["snapshot_id"], REQUISITION_APP,
+                                         ATTEMPT, pdf_file, answers_file)
+    assert manifest["canonical_application_id"] == REQUISITION_APP
+    facts = snapshots.read_snapshot_manifest(root, prepared["snapshot_id"])
+    assert facts["application_id"] == REQUISITION_APP
+    finalized = snapshots.finalize_snapshot(
+        root, prepared["snapshot_id"], REQUISITION_APP, ATTEMPT, "2027-01-01",
+        "Employer portal confirmed receipt.")
+    final_manifest = snapshots.verify_snapshot(root, finalized, REQUISITION_APP, ATTEMPT)
+    assert final_manifest["confirmation"] == {
+        "submitted_at": "2027-01-01",
+        "evidence": "Employer portal confirmed receipt.",
+    }
+
+# Malformed, forged, oversized, control-character, and non-canonical
+# requisition IDs stay rejected, as do current pr: and identity: IDs.
+with tempfile.TemporaryDirectory() as temp:
+    pdf_file, answers_file = material(temp)
+    root = os.path.join(temp, "private")
+    malformed = (
+        "requisition:",
+        "requisition:greenhouse:fixture-co:5044270101",
+        'requisition:["fixture co"]',
+        'requisition:["fixture co",""]',
+        'requisition:["fixture co","  "]',
+        'requisition:["fixture co",123]',
+        'requisition:["fixture co","greenhouse:fixture-co:5044270101","extra"]',
+        'requisition:{"company":"fixture co","id":"greenhouse:fixture-co:5044270101"}',
+        'requisition:["Fixture Co","greenhouse:fixture-co:5044270101"]',
+        'requisition:["fixture  co","greenhouse:fixture-co:5044270101"]',
+        'requisition:["fixture co"," greenhouse:fixture-co:5044270101"]',
+        'requisition:["fixture co", "greenhouse:fixture-co:5044270101"]',
+        'requisition:["fixture co","bad\\u0000id"]',
+        'requisition:["fixture co","bad\x00id"]',
+        'requisition:["fixture co","' + "x" * 2048 + '"]',
+        "pr:13",
+        "identity:Fixture Co|Software Engineer Intern",
+        "link:ftp://fixture.invalid/jobs/1",
+    )
+    for app in malformed:
+        assert not snapshots._valid_application_id(app), app
+        expect_error(lambda app=app: snapshots.prepare_snapshot(
+            pdf_file, answers_file, root, app, ATTEMPT, VERIFICATION, COMMITS),
+            "canonical application identity is invalid")
+    assert snapshots._valid_legacy_application_id("pr:13")
+    assert snapshots._valid_legacy_application_id("identity:Fixture Co|Software Engineer Intern")
 
 with tempfile.TemporaryDirectory() as temp:
     root = os.path.join(temp, "private")

@@ -88,6 +88,21 @@ bad_identity["audit"]["provenance_sha256"] = contract.canonical_sha256(
     bad_identity["provenance"])
 assert "canonical" in contract.valid_provenance(bad_identity["provenance"], HEAD)[1]
 
+# A canonical verified requisition posting identity is valid; a forged or
+# non-canonical one is rejected with the same shared identity rules.
+verified = fixture()
+verified["provenance"]["posting_identity"] = \
+    'requisition:["example co","greenhouse:example-co:5044270101"]'
+verified["audit"]["provenance_sha256"] = contract.canonical_sha256(verified["provenance"])
+assert contract.valid_provenance(verified["provenance"], HEAD) == (
+    True, "valid current posting evidence")
+forged = fixture()
+forged["provenance"]["posting_identity"] = \
+    'requisition:["Example Co","greenhouse:example-co:5044270101"]'
+forged["audit"]["provenance_sha256"] = contract.canonical_sha256(forged["provenance"])
+valid, reason = contract.valid_provenance(forged["provenance"], HEAD)
+assert not valid and "canonical" in reason, reason
+
 # A changed PR head invalidates otherwise complete review evidence.
 valid, reason = contract.approval_result(entry, "8" * 40)
 assert not valid and "stale" in reason, reason

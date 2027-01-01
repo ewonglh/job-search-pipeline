@@ -125,6 +125,9 @@ first = {
     "apply_url_evidence": "fixture verified redirect",
     "requisition_id": "fixture:8", "requisition_evidence": "fixture ATS API",
 }
+assert identity.valid_requisition_identity(identity.requisition_key(first))
+assert not identity.valid_requisition_identity(identity.requisition_key(first) + " ")
+assert not identity.valid_requisition_identity("requisition:fixture:8")
 second = dict(first, link="https://ats.example/Jobs/aA?req=9", apply_url=None,
               apply_url_evidence=None, requisition_id="fixture:9")
 now = date(2026, 11, 22)

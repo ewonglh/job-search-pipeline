@@ -315,8 +315,11 @@ def source_commits(repo, item):
 
 
 def _valid_application_id(value):
-    return (isinstance(value, str) and value.startswith(("link:http://", "link:https://"))
-            and len(value) <= 2048 and not any(ord(ch) < 32 for ch in value))
+    if (isinstance(value, str) and value.startswith(("link:http://", "link:https://"))
+            and len(value) <= 2048 and not any(ord(ch) < 32 for ch in value)):
+        return True
+    import application_identity
+    return application_identity.valid_requisition_identity(value)
 
 
 def _manifest_kind(manifest):
