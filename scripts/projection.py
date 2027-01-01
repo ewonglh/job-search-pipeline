@@ -193,6 +193,12 @@ def _safe_url(value):
 
 
 def _safe_application_id(value):
+    if isinstance(value, str):
+        import application_identity
+        if application_identity.valid_requisition_identity(value):
+            if PRIVATE_TEXT_RE.search(value):
+                raise _InvalidSource()
+            return value
     value = _safe_text(value, 2048)
     if value and value.startswith("link:"):
         return "link:" + _safe_url(value[len("link:"):])

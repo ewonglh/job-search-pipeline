@@ -1035,5 +1035,80 @@ with tempfile.TemporaryDirectory(prefix="synthetic-projection-i11-") as temp:
     assert "/home/example-user/" not in json.dumps(setup_snapshot)
     assert b"/home/example-user/" not in b"".join(_db_bytes(setup_db).values())
 
+    # Verified requisition identities are accepted unchanged by projection
+    # identity validation and snapshot ingestion, while malformed or forged
+    # requisition keys stay rejected and legacy link: IDs keep working.
+    import application_identity
+    requisition_id = application_identity.requisition_key({
+        "company": "Fixture Co",
+        "requisition_id": "greenhouse:fixture-co:5044270101",
+        "requisition_evidence": "Greenhouse job ID",
+    })
+    assert requisition_id == \
+        'requisition:["fixture co","greenhouse:fixture-co:5044270101"]'
+    assert projection._safe_application_id(requisition_id) == requisition_id
+    assert projection._safe_application_id("link:https://jobs.example/role/43") == \
+        "link:https://jobs.example/role/43"
+    assert projection._safe_application_id("pr:43") == "pr:43"
+    assert projection._safe_application_id("identity:Fixture Co|Software Intern") == \
+        "identity:Fixture Co|Software Intern"
+    malformed_identities = (
+        "requisition:",
+        "requisition:greenhouse:fixture-co:5044270101",
+        'requisition:["fixture co"]',
+        'requisition:["fixture co",""]',
+        'requisition:["fixture co","  "]',
+        'requisition:["fixture co",123]',
+        'requisition:["fixture co","greenhouse:fixture-co:5044270101","extra"]',
+        'requisition:{"company":"fixture co","id":"greenhouse:fixture-co:5044270101"}',
+        'requisition:["Fixture Co","greenhouse:fixture-co:5044270101"]',
+        'requisition:["fixture  co","greenhouse:fixture-co:5044270101"]',
+        'requisition:["fixture co"," greenhouse:fixture-co:5044270101"]',
+        'requisition:["fixture co", "greenhouse:fixture-co:5044270101"]',
+        'requisition:["fixture co","bad\\u0000id"]',
+        'requisition:["fixture co","bad\x00id"]',
+        'requisition:["fixture co","bad\x7fid"]',
+        'requisition:["fixture co","' + "x" * 2048 + '"]',
+    )
+    for malformed_id in malformed_identities:
+        try:
+            projection._safe_application_id(malformed_id)
+        except projection._InvalidSource:
+            pass
+        else:
+            raise AssertionError(
+                "malformed requisition identity accepted: " + repr(malformed_id))
+
+    requisition_paths = _fixture(root / "requisition-snapshot")
+    requisition_root = Path(requisition_paths["snapshot_root"])
+    requisition_pdf = root / "requisition-resume.pdf"
+    requisition_answers = root / "requisition-answers.json"
+    requisition_pdf.write_bytes(b"%PDF-1.7\nsynthetic requisition resume\n")
+    requisition_answers.write_text('{"availability":"May to August"}\n', encoding="utf-8")
+    with mock.patch.object(submission_snapshot, "now_utc",
+                           return_value="2026-11-16T05:00:00Z"):
+        prepared = submission_snapshot.prepare_snapshot(
+            str(requisition_pdf), str(requisition_answers), str(requisition_root),
+            requisition_id, "attempt-req-1",
+            "I checked the selected PDF and answers for this posting.",
+            {"resume_repository_head": {"status": "unknown", "sha": None},
+             "variant_source": {"status": "unknown", "sha": None},
+             "master_source": {"status": "unknown", "sha": None}})
+        confirmed_id = submission_snapshot.finalize_snapshot(
+            str(requisition_root), prepared["snapshot_id"], requisition_id,
+            "attempt-req-1", "2026-11-16", "Employer portal confirmed receipt.")
+    read_snapshots = projection._read_snapshots(str(requisition_root))
+    assert read_snapshots["error_code"] is None
+    assert len(read_snapshots["records"]) == 1
+    assert read_snapshots["records"][0]["snapshot_id"] == confirmed_id
+    assert read_snapshots["records"][0]["application_id"] == requisition_id
+    requisition_db = root / "requisition-snapshot-db" / "index.sqlite3"
+    _collect(requisition_db, requisition_paths)
+    requisition_snapshot = projection.read_snapshot(str(requisition_db))
+    assert requisition_snapshot["sources"]["snapshots"]["status"] == "fresh"
+    assert requisition_snapshot["sources"]["snapshots"]["error_code"] is None
+    assert requisition_snapshot["sources"]["snapshots"]["record_count"] == 1
+    assert requisition_snapshot["sources"]["snapshots"]["quarantined_count"] == 0
+
 _projection_clock.stop()
 print("test_projection: incremental generations, privacy, cached reads and review facts passed")
