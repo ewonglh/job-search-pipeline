@@ -252,61 +252,72 @@ def test_duplicate_review_json_is_rejected():
                     assert "duplicate" in str(exc), exc
 
 
+def _preflight_fixture(root):
+    repo = os.path.join(root, "repo")
+    os.makedirs(os.path.join(repo, "master"))
+    os.makedirs(os.path.join(repo, "data"))
+    os.makedirs(os.path.join(repo, "variants", "synthetic-role"))
+    origin = os.path.join(root, "origin.git")
+    subprocess.run(["git", "init", "--bare", "-q", "-b", "main", origin], check=True)
+    with open(os.path.join(repo, "master", "resume.tex"), "w", encoding="utf-8") as fh:
+        fh.write("Synthetic resume source.\n")
+    with open(os.path.join(repo, "data", "profile.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("name: Synthetic Candidate\n")
+    requisition = {"requisition_id": "REQ-41",
+                   "requisition_evidence": "synthetic ATS record"}
+    with open(os.path.join(repo, "data", "postings.json"), "w", encoding="utf-8") as fh:
+        json.dump([dict({"company": "Synthetic Co", "role": "Software Intern",
+                         "link": LINK}, **requisition)], fh)
+    with open(os.path.join(repo, "applications.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("[]\n")
+    with open(os.path.join(repo, "variants", "synthetic-role", "resume.tex"), "w", encoding="utf-8") as fh:
+        fh.write("Synthetic tailored resume.\n")
+    with open(os.path.join(repo, "variants", "synthetic-role", "resume.pdf"), "wb") as fh:
+        fh.write(b"synthetic pdf bytes")
+    subprocess.run(["git", "-C", repo, "init", "-q", "-b", "main"], check=True)
+    subprocess.run(["git", "-C", repo, "add", "master/resume.tex", "data/profile.yaml",
+                    "data/postings.json",
+                    "applications.yaml"], check=True)
+    subprocess.run(["git", "-C", repo, "-c", "user.name=Synthetic", "-c",
+                    "user.email=synthetic@example.invalid", "commit", "-qm", "base fixture"], check=True)
+    subprocess.run(["git", "-C", repo, "remote", "add", "origin", origin], check=True)
+    subprocess.run(["git", "-C", repo, "push", "origin", "HEAD:main"],
+                   check=True, capture_output=True)
+    commit = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+    blob = subprocess.check_output(
+        ["git", "-C", repo, "rev-parse", "HEAD:master/resume.tex"], text=True).strip()
+    artifact_paths = ["variants/synthetic-role/resume.tex",
+                      "variants/synthetic-role/resume.pdf"]
+    subprocess.run(["git", "-C", repo, "add", "variants/synthetic-role"], check=True)
+    subprocess.run(["git", "-C", repo, "-c", "user.name=Synthetic", "-c",
+                    "user.email=synthetic@example.invalid", "commit", "-qm", "PR fixture"], check=True)
+    head = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+    artifacts = {path: contract.sha256_bytes(
+        subprocess.check_output(["git", "-C", repo, "show", "HEAD:" + path]))
+                 for path in artifact_paths}
+    subprocess.run(["git", "-C", repo, "push", "origin", "HEAD:refs/pull/11/head"],
+                   check=True, capture_output=True)
+    queue_file = os.path.join(root, "queue.yaml")
+    gates_file = os.path.join(root, "gates.yaml")
+    with open(queue_file, "w", encoding="utf-8") as fh:
+        fh.write("[]\n")
+    with open(gates_file, "w", encoding="utf-8") as fh:
+        fh.write("[]\n")
+    item = dict(work_item(), **requisition)
+    entry = review(item=item, master_commit=commit, master_blob=blob,
+                   head=head, artifacts=artifacts)
+    return {"repo": repo, "origin": origin, "commit": commit, "head": head,
+            "queue_file": queue_file, "gates_file": gates_file,
+            "item": item, "entry": entry}
+
+
 def test_provenance_preflight_and_cap():
     with tempfile.TemporaryDirectory() as root:
-        repo = os.path.join(root, "repo")
-        os.makedirs(os.path.join(repo, "master"))
-        os.makedirs(os.path.join(repo, "data"))
-        os.makedirs(os.path.join(repo, "variants", "synthetic-role"))
-        origin = os.path.join(root, "origin.git")
-        subprocess.run(["git", "init", "--bare", "-q", "-b", "main", origin], check=True)
-        with open(os.path.join(repo, "master", "resume.tex"), "w", encoding="utf-8") as fh:
-            fh.write("Synthetic resume source.\n")
-        with open(os.path.join(repo, "data", "profile.yaml"), "w", encoding="utf-8") as fh:
-            fh.write("name: Synthetic Candidate\n")
-        requisition = {"requisition_id": "REQ-41",
-                       "requisition_evidence": "synthetic ATS record"}
-        with open(os.path.join(repo, "data", "postings.json"), "w", encoding="utf-8") as fh:
-            json.dump([dict({"company": "Synthetic Co", "role": "Software Intern",
-                             "link": LINK}, **requisition)], fh)
-        with open(os.path.join(repo, "applications.yaml"), "w", encoding="utf-8") as fh:
-            fh.write("[]\n")
-        with open(os.path.join(repo, "variants", "synthetic-role", "resume.tex"), "w", encoding="utf-8") as fh:
-            fh.write("Synthetic tailored resume.\n")
-        with open(os.path.join(repo, "variants", "synthetic-role", "resume.pdf"), "wb") as fh:
-            fh.write(b"synthetic pdf bytes")
-        subprocess.run(["git", "-C", repo, "init", "-q", "-b", "main"], check=True)
-        subprocess.run(["git", "-C", repo, "add", "master/resume.tex", "data/profile.yaml",
-                        "data/postings.json",
-                        "applications.yaml"], check=True)
-        subprocess.run(["git", "-C", repo, "-c", "user.name=Synthetic", "-c",
-                        "user.email=synthetic@example.invalid", "commit", "-qm", "base fixture"], check=True)
-        subprocess.run(["git", "-C", repo, "remote", "add", "origin", origin], check=True)
-        subprocess.run(["git", "-C", repo, "push", "origin", "HEAD:main"],
-                       check=True, capture_output=True)
-        commit = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
-        blob = subprocess.check_output(
-            ["git", "-C", repo, "rev-parse", "HEAD:master/resume.tex"], text=True).strip()
-        artifact_paths = ["variants/synthetic-role/resume.tex",
-                          "variants/synthetic-role/resume.pdf"]
-        subprocess.run(["git", "-C", repo, "add", "variants/synthetic-role"], check=True)
-        subprocess.run(["git", "-C", repo, "-c", "user.name=Synthetic", "-c",
-                        "user.email=synthetic@example.invalid", "commit", "-qm", "PR fixture"], check=True)
-        head = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
-        artifacts = {path: contract.sha256_bytes(
-            subprocess.check_output(["git", "-C", repo, "show", "HEAD:" + path]))
-                     for path in artifact_paths}
-        subprocess.run(["git", "-C", repo, "push", "origin", "HEAD:refs/pull/11/head"],
-                       check=True, capture_output=True)
-        queue_file = os.path.join(root, "queue.yaml")
-        gates_file = os.path.join(root, "gates.yaml")
-        with open(queue_file, "w", encoding="utf-8") as fh:
-            fh.write("[]\n")
-        with open(gates_file, "w", encoding="utf-8") as fh:
-            fh.write("[]\n")
-        item = dict(work_item(), **requisition)
-        entry = review(item=item, master_commit=commit, master_blob=blob,
-                       head=head, artifacts=artifacts)
+        fixture = _preflight_fixture(root)
+        repo, origin, commit = fixture["repo"], fixture["origin"], fixture["commit"]
+        head, queue_file, gates_file = (fixture["head"], fixture["queue_file"],
+                                        fixture["gates_file"])
+        item, entry = fixture["item"], fixture["entry"]
         with mock.patch.object(tailor_module, "fetch_jd", return_value=item):
             allowed, reason = am.preflight_candidate(
                 pr(head=head), entry, item, queue_module=queue_module,
@@ -513,6 +524,46 @@ def test_provenance_preflight_and_cap():
         refs = subprocess.check_output(
             ["git", "-C", repo, "for-each-ref", "refs/jobsearch"], text=True)
         assert refs == "", refs
+
+
+def test_jd_fetch_retries_transient_failures():
+    with tempfile.TemporaryDirectory() as root:
+        fixture = _preflight_fixture(root)
+        repo, head = fixture["repo"], fixture["head"]
+        queue_file, gates_file = fixture["queue_file"], fixture["gates_file"]
+        item, entry = fixture["item"], fixture["entry"]
+
+        def preflight():
+            return am.preflight_candidate(
+                pr(head=head), entry, item, queue_module=queue_module,
+                tailor_module=tailor_module, queue_file=queue_file,
+                gates_file=gates_file, repo_dir=repo)
+
+        with mock.patch.object(tailor_module, "fetch_jd",
+                               return_value={"jd_text": item["jd_text"]}) as fetch_jd:
+            allowed, reason = preflight()
+        assert allowed, reason
+        assert fetch_jd.call_count == 1, fetch_jd.call_count
+
+        # Transient failures earlier in the retry budget do not block approval.
+        for failures in (1, 2):
+            responses = [None] * failures + [{"jd_text": item["jd_text"]}]
+
+            def fetch(*_args, responses=responses):
+                return responses.pop(0)
+
+            with mock.patch.object(tailor_module, "fetch_jd",
+                                   side_effect=fetch) as fetch_jd:
+                allowed, reason = preflight()
+            assert allowed, (failures, reason)
+            assert fetch_jd.call_count == failures + 1, fetch_jd.call_count
+            assert responses == [], responses
+
+        # Every attempt failing still blocks with the compatible reason.
+        with mock.patch.object(tailor_module, "fetch_jd", return_value=None) as fetch_jd:
+            allowed, reason = preflight()
+        assert not allowed and reason == "current job description is unavailable", reason
+        assert fetch_jd.call_count == am.JD_FETCH_ATTEMPTS == 3, fetch_jd.call_count
 
 
 def test_merged_pr_index_tolerates_legacy_and_multi_link_bodies():
@@ -833,6 +884,7 @@ test_duplicate_verified_requisition_across_routes()
 test_strict_skip_input()
 test_duplicate_review_json_is_rejected()
 test_provenance_preflight_and_cap()
+test_jd_fetch_retries_transient_failures()
 test_merged_pr_index_tolerates_legacy_and_multi_link_bodies()
 test_dry_run_never_merges()
 test_apply_merges_only_ready_prs_with_reviewed_head()
