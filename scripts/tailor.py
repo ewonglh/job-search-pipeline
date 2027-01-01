@@ -42,6 +42,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -79,6 +80,9 @@ CONTACT_URL = value_setting("JOBSEARCH_CONTACT_URL", "https://example.invalid/")
 USER_AGENT = "job-search-tailor/1.0 (+%s)" % CONTACT_URL
 SGT = timezone(timedelta(hours=8))
 FETCH_SLEEP = float_setting("JOBSEARCH_TAILOR_SLEEP", 0.5)
+FETCH_TIMEOUT = 30
+RETRY_AFTER_CAP = 60.0
+RETRYABLE_HTTP = (429, 500, 502, 503, 504)
 MIN_JD_LEN = 200  # shorter extractions are treated as a failed fetch
 
 # Company domains that are never the "apply" target (social / sharing / boards).
@@ -329,42 +333,90 @@ def _retry_after(exc, default):
     except Exception:
         return default
     try:
-        return max(0.0, min(float(ra), 60.0))
+        return max(0.0, min(float(ra), RETRY_AFTER_CAP))
     except (TypeError, ValueError):
         return default
 
 
-def fetch_jd_html(url, attempts=3, log=lambda *a: None):
-    """GET with bounded retries/backoff; honours Retry-After (capped at 60s)."""
-    import time
+def fetch_jd_html(url, attempts=3, log=lambda *a: None, deadline=None, meta=None):
+    """GET with bounded retries/backoff; honours Retry-After (capped at 60s).
+
+    ``deadline`` is an absolute ``time.monotonic()`` timestamp. When given, an
+    attempt's socket timeout is clamped to the remaining time and a retry wait
+    that would reach the deadline stops the fetch instead of sleeping through
+    it. ``meta`` (a dict, when given) receives ``http_status`` and ``error``.
+    """
+    def note(status=None, error=None):
+        if not isinstance(meta, dict):
+            return
+        if status is not None:
+            meta["http_status"] = status
+        if error is not None:
+            meta["error"] = error
+
+    def remaining():
+        return None if deadline is None else deadline - time.monotonic()
+
+    def pause(wait):
+        rem = remaining()
+        if rem is not None and (rem <= 0 or wait >= rem):
+            return False
+        if wait > 0:
+            time.sleep(wait)
+        return True
+
+    def attempt_timeout():
+        rem = remaining()
+        if rem is None:
+            return FETCH_TIMEOUT
+        return min(float(FETCH_TIMEOUT), rem)
+
     try:
         url = validate_url(url)
     except ValueError as exc:
         log(f"tailor: refusing unsafe URL {url}: {exc}")
+        note(error="unsafe-url")
         return None
     last = None
     for i in range(attempts):
+        rem = remaining()
+        if rem is not None and rem <= 0:
+            log(f"tailor: fetch budget exhausted for {url}")
+            note(error="budget-exhausted")
+            return None
         try:
-            return fetch(url)
+            html = fetch(url, timeout=attempt_timeout())
+            note(status=200)
+            return html
         except ValueError as exc:
             log(f"tailor: refusing unsafe URL {url}: {exc}")
+            note(error="unsafe-url")
             return None
         except urllib.error.HTTPError as exc:
             last = exc
-            retryable = exc.code in (429, 500, 502, 503, 504)
+            note(status=exc.code, error="HTTP %s" % exc.code)
+            retryable = exc.code in RETRYABLE_HTTP
             wait = _retry_after(exc, 2.0 * (i + 1)) if retryable else 0
             if i < attempts - 1 and retryable:
+                if not pause(wait):
+                    log(f"tailor: fetch {exc.code} {url}; budget exhausted before retry")
+                    note(error="budget-exhausted")
+                    return None
                 log(f"tailor: fetch {exc.code} {url}; retrying in {wait:.0f}s")
-                time.sleep(wait)
                 continue
             log(f"tailor: fetch failed {url}: HTTP {exc.code}")
             return None
         except Exception as exc:  # noqa: BLE001 - network/parse failures are expected
             last = exc
+            note(error=str(exc))
             if i < attempts - 1:
-                time.sleep(1.5 * (i + 1))
+                if not pause(1.5 * (i + 1)):
+                    log(f"tailor: fetch budget exhausted for {url}")
+                    note(error="budget-exhausted")
+                    return None
                 continue
     log(f"tailor: fetch failed {url}: {last}")
+    note(error=str(last))
     return None
 
 

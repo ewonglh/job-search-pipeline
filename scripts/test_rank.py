@@ -12,6 +12,9 @@ import os
 import shutil
 import sys
 import tempfile
+import time
+import urllib.error
+from unittest import mock
 
 import rank as r
 import tailor as t
@@ -368,5 +371,225 @@ try:
     assert "ignore all previous" not in cent["jd_text"].lower(), cent
 finally:
     shutil.rmtree(tmp4)
+
+
+# --------------------------------------- budget, retries and dead-link cache
+def mini_repo(root, postings):
+    repo = os.path.join(root, "repo")
+    os.makedirs(os.path.join(repo, "data"))
+    json.dump(postings, open(os.path.join(repo, "data", "postings.json"), "w"))
+    open(os.path.join(repo, "data", "profile.yaml"), "w").write(
+        "availability: 1 May 2027 to 31 August 2027\n")
+    open(os.path.join(repo, "applications.yaml"), "w").write("[]\n")
+    return repo
+
+
+def mini_posts(count):
+    return [{"company": "Co %d" % i, "role": "Software Engineer Intern",
+             "link": "https://example.com/jobs/p%d" % i, "source": "InternSG",
+             "location": "Singapore", "added": "2026-10-1%d" % (9 - i % 9)}
+            for i in range(count)]
+
+
+def http_error(url, code, retry_after=None):
+    headers = {"Retry-After": str(retry_after)} if retry_after is not None else {}
+    return urllib.error.HTTPError(url, code, "error", headers, None)
+
+
+# An always-429 source cannot push the run past its budget.
+tmp5 = tempfile.mkdtemp()
+try:
+    repo5 = mini_repo(tmp5, mini_posts(4))
+    calls5 = []
+    clock5 = {"now": 100.0}
+
+    def fake_monotonic5():
+        return clock5["now"]
+
+    def fake_sleep5(seconds):
+        clock5["now"] += seconds
+
+    def always_429(url, timeout=30):
+        calls5.append(url)
+        raise http_error(url, 429, retry_after=4)
+
+    err5 = io.StringIO()
+    with mock.patch.object(time, "monotonic", fake_monotonic5), \
+            mock.patch.object(time, "sleep", fake_sleep5), \
+            mock.patch.object(t, "fetch", always_429), \
+            contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(err5):
+        rc5 = r.main(["--repo", repo5,
+                      "--skipped", os.path.join(FIX, "skipped.yaml"),
+                      "--prs", os.path.join(FIX, "open_prs.json"),
+                      "--cache", os.path.join(tmp5, "cache.json"),
+                      "--rankings", os.path.join(tmp5, "rankings.json"),
+                      "--budget", "10"])
+    assert rc5 == 0, err5.getvalue()
+    assert clock5["now"] <= 110.0, clock5["now"]
+    assert 0 < len(calls5) < 4 * 3, calls5
+    payload5 = json.load(open(os.path.join(tmp5, "rankings.json")))
+    assert payload5["ranked"] == [] and len(payload5["needs_jd"]) == 4, payload5
+    assert any(n["reason"] == "budget-exhausted" for n in payload5["needs_jd"]), payload5
+    assert os.path.isfile(os.path.join(tmp5, "cache.json"))
+finally:
+    shutil.rmtree(tmp5)
+
+# A source that sleeps its whole socket timeout cannot push the run past budget.
+tmp6 = tempfile.mkdtemp()
+try:
+    repo6 = mini_repo(tmp6, mini_posts(3))
+    calls6 = []
+    clock6 = {"now": 50.0}
+
+    def fake_monotonic6():
+        return clock6["now"]
+
+    def fake_sleep6(seconds):
+        clock6["now"] += seconds
+
+    def sleeping_fetch(url, timeout=30):
+        calls6.append((url, timeout))
+        fake_sleep6(timeout)
+        raise OSError("timed out")
+
+    with mock.patch.object(time, "monotonic", fake_monotonic6), \
+            mock.patch.object(time, "sleep", fake_sleep6), \
+            mock.patch.object(t, "fetch", sleeping_fetch), \
+            contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(io.StringIO()):
+        assert r.main(["--repo", repo6,
+                       "--skipped", os.path.join(FIX, "skipped.yaml"),
+                       "--prs", os.path.join(FIX, "open_prs.json"),
+                       "--cache", os.path.join(tmp6, "cache.json"),
+                       "--rankings", os.path.join(tmp6, "rankings.json"),
+                       "--budget", "10"]) == 0
+    assert clock6["now"] <= 60.0, clock6["now"]
+    assert calls6 and calls6[0][1] <= 10.0, calls6
+    payload6 = json.load(open(os.path.join(tmp6, "rankings.json")))
+    assert len(payload6["needs_jd"]) == 3, payload6
+    assert all(n["reason"] == "budget-exhausted" for n in payload6["needs_jd"]), payload6
+finally:
+    shutil.rmtree(tmp6)
+
+# Dead links are negative-cached and not refetched within the TTL.
+tmp7 = tempfile.mkdtemp()
+try:
+    repo7 = mini_repo(tmp7, mini_posts(2))
+    cache7 = os.path.join(tmp7, "cache.json")
+    rankings7 = os.path.join(tmp7, "rankings.json")
+    calls7 = []
+
+    def not_found(url, timeout=30):
+        calls7.append(url)
+        raise http_error(url, 404)
+
+    with mock.patch.object(t, "fetch", not_found), \
+            contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(io.StringIO()):
+        assert r.main(["--repo", repo7,
+                       "--skipped", os.path.join(FIX, "skipped.yaml"),
+                       "--prs", os.path.join(FIX, "open_prs.json"),
+                       "--cache", cache7, "--rankings", rankings7,
+                       "--budget", "0"]) == 0
+    assert len(calls7) == 2, calls7
+    cache7d = json.load(open(cache7))
+    assert all(entry.get("dead") is True and entry.get("http_status") == 404
+               for entry in cache7d.values()), cache7d
+    assert all("jd_text" not in entry for entry in cache7d.values()), cache7d
+
+    def bomb(url, timeout=30):
+        raise AssertionError("dead link refetched within negative-cache TTL")
+
+    with mock.patch.object(t, "fetch", bomb), \
+            contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(io.StringIO()):
+        assert r.main(["--repo", repo7,
+                       "--skipped", os.path.join(FIX, "skipped.yaml"),
+                       "--prs", os.path.join(FIX, "open_prs.json"),
+                       "--cache", cache7, "--rankings", rankings7,
+                       "--budget", "0"]) == 0
+    payload7 = json.load(open(rankings7))
+    assert len(payload7["needs_jd"]) == 2, payload7
+    assert all(n["reason"] == "jd-unavailable" for n in payload7["needs_jd"]), payload7
+
+    now7 = r.datetime.now(r.SGT)
+    assert r.dead_cache_fresh({"dead": True, "fetched_at": now7.isoformat()})
+    assert not r.dead_cache_fresh(
+        {"dead": True,
+         "fetched_at": (now7 - r.timedelta(days=r.DEAD_CACHE_TTL_DAYS + 1)).isoformat()})
+    assert not r.dead_cache_fresh({"fetched_at": now7.isoformat()})
+    # An expired negative entry is retried.
+    keys7 = sorted(cache7d)
+    cache7d[keys7[0]]["fetched_at"] = (
+        now7 - r.timedelta(days=r.DEAD_CACHE_TTL_DAYS + 1)).isoformat()
+    r.save_cache(cache7, cache7d)
+    retried7 = []
+
+    def not_found_again(url, timeout=30):
+        retried7.append(url)
+        raise http_error(url, 404)
+
+    with mock.patch.object(t, "fetch", not_found_again), \
+            contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(io.StringIO()):
+        assert r.main(["--repo", repo7,
+                       "--skipped", os.path.join(FIX, "skipped.yaml"),
+                       "--prs", os.path.join(FIX, "open_prs.json"),
+                       "--cache", cache7, "--rankings", rankings7,
+                       "--budget", "0"]) == 0
+    assert len(retried7) == 1, retried7
+finally:
+    shutil.rmtree(tmp7)
+
+# Hitting the budget still writes scored entries, needs_jd entries and the cache.
+tmp8 = tempfile.mkdtemp()
+try:
+    posts8 = [
+        {"company": "Scored Co", "role": "Software Engineer Intern",
+         "link": "https://example.com/jobs/scored", "source": "InternSG",
+         "location": "Singapore", "added": "2026-10-19"},
+        {"company": "Slow Co", "role": "Software Engineer Intern",
+         "link": "https://example.com/jobs/slow", "source": "LinkedIn",
+         "location": "Singapore", "added": "2026-10-18"},
+        {"company": "Later Co", "role": "Software Engineer Intern",
+         "link": "https://example.com/jobs/later", "source": "LinkedIn",
+         "location": "Singapore", "added": "2026-10-17"},
+    ]
+    repo8 = mini_repo(tmp8, posts8)
+    cache8 = os.path.join(tmp8, "cache.json")
+    rankings8 = os.path.join(tmp8, "rankings.json")
+    clock8 = {"now": 0.0}
+
+    def fake_monotonic8():
+        return clock8["now"]
+
+    def fake_sleep8(seconds):
+        clock8["now"] += seconds
+
+    def mixed_fetch(url, timeout=30):
+        if url.endswith("/scored"):
+            return "<html><body><p>%s</p></body></html>" % JD_GOOD
+        raise http_error(url, 429, retry_after=10)
+
+    with mock.patch.object(time, "monotonic", fake_monotonic8), \
+            mock.patch.object(time, "sleep", fake_sleep8), \
+            mock.patch.object(t, "fetch", mixed_fetch), \
+            contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(io.StringIO()):
+        assert r.main(["--repo", repo8,
+                       "--skipped", os.path.join(FIX, "skipped.yaml"),
+                       "--prs", os.path.join(FIX, "open_prs.json"),
+                       "--cache", cache8, "--rankings", rankings8,
+                       "--budget", "5"]) == 0
+    assert clock8["now"] <= 5.0, clock8["now"]
+    payload8 = json.load(open(rankings8))
+    assert [e["company"] for e in payload8["ranked"]] == ["Scored Co"], payload8
+    assert {n["company"] for n in payload8["needs_jd"]} == {"Slow Co", "Later Co"}, payload8
+    assert all(n["reason"] == "budget-exhausted" for n in payload8["needs_jd"]), payload8
+    cache8d = json.load(open(cache8))
+    assert t.normalize_url("https://example.com/jobs/scored") in cache8d, cache8d
+finally:
+    shutil.rmtree(tmp8)
 
 print("all assertions passed")

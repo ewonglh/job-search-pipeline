@@ -63,6 +63,7 @@ SETTINGS = (
     Setting("discover.mcf_pages", "count", "JOBSEARCH_MCF_PAGES", None),
     Setting("discover.page_sleep", "seconds", "JOBSEARCH_PAGE_SLEEP", None),
     Setting("tailor.fetch_sleep", "seconds", "JOBSEARCH_TAILOR_SLEEP", None),
+    Setting("rank.budget_seconds", "seconds", "JOBSEARCH_RANK_BUDGET", None),
     Setting("drain.browser_verifier", "text",
             "JOBSEARCH_BROWSER_OWNERSHIP_VERIFIER", None),
     Setting("email.address", "text", "JOBSEARCH_EMAIL_ADDRESS", None),
