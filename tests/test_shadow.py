@@ -189,6 +189,39 @@ class ImportTests(LegacyCase):
         self.assertEqual((last["from_state"], last["to_state"]), ("queued", "submitted"))
         self.assertTrue(self.diff()["ok"])
 
+    def test_row_gaining_verified_requisition_keeps_application_identity(self):
+        self.queue, self.tracker, self.skipped, self.reviews = [queued(1, "queued")], [], [], {}
+        self.write()
+        self.run_import()
+        app = self.app(1)
+        self.assertEqual(app["posting_identity"], "link:" + URL + "1")
+        self.queue[0]["requisition_id"] = "REQ-1"
+        self.queue[0]["requisition_evidence"] = "employer ATS"
+        self.write()
+        summary = self.run_import()
+        self.assertEqual(summary["applications"],
+                         {"created": 0, "updated": 1, "unchanged": 0, "kept": 0})
+        same = self.app(1)
+        self.assertEqual((same["id"], same["posting_identity"]),
+                         (app["id"], app["posting_identity"]))
+        report = self.diff()
+        self.assertTrue(report["ok"], report)
+
+    def test_requisition_queue_row_matches_work_application_in_diff(self):
+        self.queue, self.tracker, self.skipped, self.reviews = [], [], [], {}
+        self.work("ex-1", "1")
+        self.write()
+        self.run_import()
+        app = self.conn.execute("SELECT * FROM applications").fetchone()
+        self.assertEqual(app["posting_identity"], "link:" + URL + "1")
+        self.queue = [queued(1, "queued", company="Example", requisition_id="REQ-1",
+                             requisition_evidence="employer ATS")]
+        self.write()
+        self.run_import()
+        self.assertEqual(self.app(1)["id"], app["id"])
+        report = self.diff()
+        self.assertTrue(report["ok"], report)
+
     def test_native_moves_are_never_overwritten(self):
         self.run_import()
         app = self.app(1)["id"]

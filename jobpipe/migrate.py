@@ -240,11 +240,73 @@ def link_reviews(legacy, groups):
     return linked
 
 
+_IDENTITY = None
+
+
+def _identity():
+    global _IDENTITY
+    if _IDENTITY is None:
+        _IDENTITY = paths.script_module("application_identity")
+    return _IDENTITY
+
+
+def _row_keys(row):
+    identity = _identity()
+    keys = set(identity.posting_keys(row))
+    try:
+        keys.add(identity.application_id(row))
+    except ValueError:
+        pass
+    return keys
+
+
+def _application_keys(app):
+    """Return (aliases, verified requisitions) from an application's stored rows."""
+    identity = _identity()
+    keys, requisitions = {app["posting_identity"]}, set()
+    payload = json.loads(app["payload_json"])
+    for source in SOURCES:
+        for row in payload.get(source, ()):
+            if not isinstance(row, dict):
+                continue
+            keys.update(_row_keys(row))
+            requisition = identity.requisition_key(row)
+            if requisition:
+                requisitions.add(requisition)
+    keys.discard("")
+    return keys, requisitions
+
+
 def find_applications(conn, members):
-    """Existing applications with any identity these rows have had, oldest first."""
+    """Existing applications with any identity these rows have had, oldest first.
+
+    A work or queue row may gain a verified requisition after the application
+    was created under its link identity, so a row's identity can change while
+    its posting keys stay the same. Match both, and never merge conflicting
+    verified requisitions.
+    """
     names = sorted({m["identity"] for m in members})
-    return conn.execute("SELECT * FROM applications WHERE posting_identity IN (%s) ORDER BY id"
+    found = conn.execute("SELECT * FROM applications WHERE posting_identity IN (%s) ORDER BY id"
                         % ",".join("?" * len(names)), names).fetchall()
+    if found:
+        return found
+    wanted = set()
+    for item in members:
+        wanted.add(item["identity"])
+        wanted.update(item.get("keys") or ())
+        if item.get("requisition"):
+            wanted.add(item["requisition"])
+    wanted.discard("")
+    requisitions = {m["requisition"] for m in members if m.get("requisition")}
+    matches = []
+    for app in conn.execute("SELECT * FROM applications ORDER BY id"):
+        keys, known = _application_keys(app)
+        if not wanted & keys:
+            continue
+        if requisitions and known and not requisitions & known:
+            continue
+        matches.append(app)
+    return matches
 
 
 def _moved_natively(conn, app_id):
