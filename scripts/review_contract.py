@@ -9,7 +9,8 @@ import json
 import re
 from urllib.parse import urlsplit
 from datetime import datetime
-from application_identity import application_id, normalize_posting_url
+from application_identity import (application_id, normalize_posting_url,
+                                  valid_requisition_identity)
 from posting_guard import guard_text
 
 SCHEMA = 1
@@ -98,17 +99,8 @@ def valid_current_posting_evidence(provenance):
             return False, "current posting identity is not canonical"
         return True, "valid current posting evidence"
     if identity.startswith("requisition:"):
-        raw = identity[len("requisition:"):]
-        try:
-            parts = json.loads(raw)
-        except (TypeError, ValueError):
-            return False, "current posting identity is malformed"
-        if (not isinstance(parts, list) or len(parts) != 2
-                or any(not isinstance(value, str) or not value.strip() for value in parts)
-                or parts[0] != " ".join(parts[0].split()).casefold()
-                or parts[1] != parts[1].strip()
-                or json.dumps(parts, separators=(",", ":")) != raw):
-            return False, "current posting identity is not canonical"
+        if not valid_requisition_identity(identity):
+            return False, "current posting identity is malformed or not canonical"
         return True, "valid current posting evidence"
     return False, "current posting identity has an unsupported form"
 

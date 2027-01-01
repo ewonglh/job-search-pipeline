@@ -22,6 +22,7 @@ from test_isolation import isolate
 
 isolate()
 
+import application_identity as identity
 import queue as q
 import tailor
 
@@ -524,6 +525,37 @@ try:
                    "--pr", "12",
                    "--attempt-id", "synthetic-attempt-12", "--pdf", pdf_file,
                    "--answers", answers_file]) == 0
+    # A verified requisition claim identity is accepted by prepare-snapshot and
+    # verify-snapshot instead of failing canonical identity validation.
+    req_queue = os.path.join(tmp, "requisition-queue.yaml")
+    req_item = {
+        "company": "Fixture Co",
+        "role": "Software Engineer Intern",
+        "link": "https://fixture.invalid/jobs/req-1",
+        "pr": "https://github.com/demo-user/resume/pull/21",
+        "pr_number": 21,
+        "status": "in_progress",
+        "attempt_id": "synthetic-attempt-21",
+        "attempt_state": "authorized",
+        "submit_gate": "durable",
+        "claimed_at": q.now_utc(),
+        "requisition_id": "greenhouse:fixture-co:5044270101",
+        "requisition_evidence": "Greenhouse job ID",
+    }
+    req_identity = identity.application_id(req_item)
+    assert req_identity.startswith("requisition:")
+    q.write_queue(req_queue, [dict(req_item, claim_application_id=req_identity)])
+    assert q.main(["prepare-snapshot", "--queue", req_queue, "--repo", synthetic_repo,
+                   "--pr", "21", "--attempt-id", "synthetic-attempt-21",
+                   "--pdf", pdf_file, "--answers", answers_file,
+                   "--operator-verification",
+                   "I checked the selected PDF and answers for this posting."]) == 0
+    assert q.main(["verify-snapshot", "--queue", req_queue, "--repo", synthetic_repo,
+                   "--pr", "21", "--attempt-id", "synthetic-attempt-21",
+                   "--pdf", pdf_file, "--answers", answers_file]) == 0
+    req_saved = q.load_queue(req_queue)[0]
+    assert req_saved["prepared_snapshot_application_id"] == req_identity
+    assert req_saved["snapshot_verified_application_id"] == req_identity
     # The attempt ID, confirmation, date, and sent record are mandatory.
     assert q.main(["status", "--queue", qfile, "--pr", "12",
                    "--status", "submitted", "--date", "2026-10-06",

@@ -82,6 +82,39 @@ def requisition_key(row: dict) -> str:
     return "requisition:" + json.dumps([company, requisition], separators=(",", ":"))
 
 
+MAX_APPLICATION_ID_LENGTH = 2048
+
+
+def _has_control_characters(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def valid_requisition_identity(value: object) -> bool:
+    """Return True for a canonical verified requisition application ID.
+
+    The canonical form is ``requisition:`` followed by the compact JSON array
+    ``[company, requisition]`` produced by :func:`requisition_key`: the company
+    is whitespace-collapsed and casefolded, the requisition is stripped, both
+    parts are non-empty and free of control characters, and the whole ID is at
+    most 2048 characters.
+    """
+    if (not isinstance(value, str) or not value.startswith("requisition:")
+            or len(value) > MAX_APPLICATION_ID_LENGTH
+            or _has_control_characters(value)):
+        return False
+    raw = value[len("requisition:"):]
+    try:
+        parts = json.loads(raw)
+    except (TypeError, ValueError, RecursionError):
+        return False
+    return (isinstance(parts, list) and len(parts) == 2
+            and all(isinstance(part, str) and part.strip()
+                    and not _has_control_characters(part) for part in parts)
+            and parts[0] == " ".join(parts[0].split()).casefold()
+            and parts[1] == parts[1].strip()
+            and json.dumps(parts, separators=(",", ":")) == raw)
+
+
 def posting_keys(row: dict) -> set[str]:
     """Return the verified requisition and listing identifiers for admission."""
     keys = {requisition_key(row)}
