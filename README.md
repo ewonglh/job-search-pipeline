@@ -429,6 +429,7 @@ or a repository inside this checkout. Empty path overrides fail immediately.
 | `JOBPIPE_SHADOW_DB` | SQLite file that mirrors queue writes; overrides `shadow_db` in `config.yaml`; see [SETUP.md](SETUP.md) | `shadow_db` in `config.yaml`, else off |
 | `JOBSEARCH_ACTIONS_STATE` | Local action acknowledgements | `~/.local/state/job-search-pipeline/actions-state.json` |
 | `JOBSEARCH_RANKINGS` | Ranking output used by reports | `~/.local/state/job-search-pipeline/rankings.json` |
+| `JOBSEARCH_RANK_BUDGET` | Wall-clock budget in seconds for the rank lane; 0 disables it | `240` |
 | `JOBSEARCH_DASHBOARD_OUT` | Dashboard output | `~/.local/state/job-search-pipeline/dashboard/index.html` |
 | `JOBSEARCH_INGEST_STATE` | Private email-ingestion cursors | `~/.local/state/job-search-pipeline/email_ingest_state.json` |
 | `JOBSEARCH_INTAKE_DIR` | Private discovery and enqueue run history | `~/.local/state/job-search-pipeline/intake` |

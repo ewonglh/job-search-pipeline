@@ -78,6 +78,8 @@ notify:
 #   page_sleep: 1.0
 # tailor:
 #   fetch_sleep: 0.5
+# rank:
+#   budget_seconds: 240
 # drain:
 #   browser_verifier: /opt/example/verify-browser-owner
 # email:

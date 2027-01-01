@@ -17,22 +17,28 @@ Usage:
 """
 import argparse
 import json
+import math
 import os
 import re
 import sys
+import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 
 import tailor as t
 import eligibility as el
 from posting_guard import guard_text
-from config import default_runtime_path, path_setting, value_setting
+from config import (default_runtime_path, float_setting, path_setting,
+                    value_setting)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SGT = timezone(timedelta(hours=8))
 CONTACT_URL = value_setting("JOBSEARCH_CONTACT_URL", "https://example.invalid/")
 USER_AGENT = "job-search-rank/1.0 (+%s)" % CONTACT_URL
 CACHE_TTL_DAYS = 30
+DEAD_CACHE_TTL_DAYS = 7
+HARD_DEAD_STATUSES = (404, 410)
+DEFAULT_BUDGET_SECONDS = 240.0
 RUBRIC_PATH = path_setting("JOBSEARCH_RUBRIC", os.path.join(HERE, "rubric.yaml"))
 DEFAULT_CACHE = path_setting("JOBSEARCH_RANK_CACHE", default_runtime_path("rank_cache.json"))
 DEFAULT_RANKINGS = path_setting("JOBSEARCH_RANKINGS", default_runtime_path("rankings.json"))
@@ -130,14 +136,26 @@ def save_cache(path, data):
     os.replace(tmp, path)
 
 
-def cache_fresh(entry):
+def _entry_age(entry):
     try:
         ts = datetime.fromisoformat(str(entry.get("fetched_at", "")))
     except ValueError:
-        return False
+        return None
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=SGT)
-    return (datetime.now(SGT) - ts) < timedelta(days=CACHE_TTL_DAYS)
+    return datetime.now(SGT) - ts
+
+
+def cache_fresh(entry):
+    age = _entry_age(entry)
+    return age is not None and age < timedelta(days=CACHE_TTL_DAYS)
+
+
+def dead_cache_fresh(entry):
+    if not isinstance(entry, dict) or not entry.get("dead"):
+        return False
+    age = _entry_age(entry)
+    return age is not None and age < timedelta(days=DEAD_CACHE_TTL_DAYS)
 
 
 # ---------------------------------------------------------------- selection
@@ -190,8 +208,13 @@ def sort_newest(postings):
                   reverse=True)
 
 
+def needs_jd_entry(posting, reason):
+    return {"company": posting.get("company"), "role": posting.get("role"),
+            "link": posting.get("link"), "reason": reason}
+
+
 # ---------------------------------------------------------------- JD fetch
-def fetch_jd_cached(posting, cache, log):
+def fetch_jd_cached(posting, cache, log, deadline=None):
     """Return (jd_text, from_cache, reason, guard). ``reason`` set when unusable.
 
     ``jd_text`` is always the GUARDED (sanitized) text: the integrity gate
@@ -201,6 +224,11 @@ def fetch_jd_cached(posting, cache, log):
     are sanitized on read and upgraded in memory — legacy caches stay
     readable, no reset, no schema break. ``guard`` is
     {verdict, n_findings}, or None when the JD was unusable.
+
+    Hard-dead HTTP responses (404/410) are kept in the cache as a negative
+    entry with its own shorter TTL; a dead posting is not refetched until that
+    entry expires. ``deadline`` is passed through to the fetch helper as an
+    absolute ``time.monotonic()`` timestamp.
     """
     link = posting.get("link", "")
     key = t.normalize_url(link)
@@ -212,10 +240,21 @@ def fetch_jd_cached(posting, cache, log):
             entry["guard"] = g["verdict"]
         return (entry["jd_text"], True, None,
                 {"verdict": g["verdict"], "n_findings": len(g["findings"])})
+    if dead_cache_fresh(entry):
+        return None, False, "jd-unavailable", None
     if t.is_generic_posting(posting):
         return None, False, "generic-link", None
-    html_text = t.fetch_jd_html(link, log=log)
+    meta = {}
+    html_text = t.fetch_jd_html(link, log=log, deadline=deadline, meta=meta)
     if html_text is None:
+        status = meta.get("http_status")
+        if status in HARD_DEAD_STATUSES:
+            cache[key] = {"dead": True, "http_status": status,
+                          "fetched_at": datetime.now(SGT).isoformat(),
+                          "company": posting.get("company", ""),
+                          "role": posting.get("role", "")}
+        if meta.get("error") == "budget-exhausted":
+            return None, False, "budget-exhausted", None
         return None, False, "jd-unavailable", None
     got = t._extract_jd(html_text, posting.get("source", ""),
                         link=posting.get("link", ""))
@@ -373,6 +412,16 @@ def load_profile_source(repo_dir):
 
 
 # ---------------------------------------------------------------- cli
+def budget_seconds(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError("must be a number of seconds")
+    if not math.isfinite(number) or number < 0:
+        raise argparse.ArgumentTypeError("must be finite and non-negative")
+    return number
+
+
 def build_parser():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -382,6 +431,10 @@ def build_parser():
                     help="emit ranked entries as JSON on stdout")
     ap.add_argument("--limit", type=int, default=40,
                     help="max JD fetches per run (default 40, newest first)")
+    ap.add_argument("--budget", type=budget_seconds, default=None,
+                    help="wall-clock budget in seconds for the run; 0 disables "
+                         "(env JOBSEARCH_RANK_BUDGET, default %g)"
+                         % DEFAULT_BUDGET_SECONDS)
     ap.add_argument("--top", type=int, default=15,
                     help="digest cap: at most N lines on stdout (default 15)")
     ap.add_argument("--repo", default=t.REPO_DIR, help="resume clone path")
@@ -399,6 +452,11 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     log = lambda *a: print(*a, file=sys.stderr)
+    started = time.monotonic()
+    budget = args.budget
+    if budget is None:
+        budget = float_setting("JOBSEARCH_RANK_BUDGET", DEFAULT_BUDGET_SECONDS)
+    deadline = started + budget if budget > 0 else None
 
     postings, profile, apps = t.load_repo(args.repo)
     profile_source = load_profile_source(args.repo)
@@ -414,19 +472,33 @@ def main(argv=None):
     if generic_posts:
         log(f"rank: NOTE skipped {len(generic_posts)} generic search/listing URL(s)")
         for p in generic_posts:
-            needs_jd.append({"company": p.get("company"), "role": p.get("role"),
-                             "link": p.get("link"), "reason": "generic-link"})
+            needs_jd.append(needs_jd_entry(p, "generic-link"))
         candidates = [p for p in candidates if not t.is_generic_posting(p)]
-    for p in candidates:
+    for index, p in enumerate(candidates):
         if args.limit and fetched >= args.limit:
             log(f"rank: fetch limit {args.limit} reached; "
                 f"{len(candidates) - fetched} candidate(s) deferred")
             break
-        jd, from_cache, reason, guard = fetch_jd_cached(p, cache, log)
+        if deadline is not None and time.monotonic() >= deadline:
+            rest = candidates[index:]
+            log(f"rank: budget {budget:g}s reached; "
+                f"deferring {len(rest)} candidate(s)")
+            for pending in rest:
+                needs_jd.append(needs_jd_entry(pending, "budget-exhausted"))
+            break
+        jd, from_cache, reason, guard = fetch_jd_cached(p, cache, log,
+                                                        deadline=deadline)
         if jd is None:
-            needs_jd.append({"company": p.get("company"), "role": p.get("role"),
-                             "link": p.get("link"), "reason": reason})
+            needs_jd.append(needs_jd_entry(p, reason))
             log(f"rank: needs_jd  {p.get('company')} · {p.get('role')} ({reason})")
+            if reason == "budget-exhausted":
+                rest = candidates[index + 1:]
+                if rest:
+                    log(f"rank: budget {budget:g}s reached; "
+                        f"deferring {len(rest)} candidate(s)")
+                    for pending in rest:
+                        needs_jd.append(needs_jd_entry(pending, "budget-exhausted"))
+                break
             continue
         fetched += 0 if from_cache else 1
         eligibility = el.evaluate(p, profile, jd, profile_source)

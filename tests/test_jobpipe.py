@@ -78,7 +78,8 @@ class ConfigTests(unittest.TestCase):
             github={"repo": "example-user/resume", "url": "git@example.com:example-user/resume.git",
                     "doctrine_repo": "example-user/doctrine"},
             discover={"location_regex": r"\blondon\b", "page_sleep": 0.5},
-            tailor={"fetch_sleep": 2}, drain={"browser_verifier": "/opt/verify --strict"},
+            tailor={"fetch_sleep": 2}, rank={"budget_seconds": 120},
+            drain={"browser_verifier": "/opt/verify --strict"},
             email={"address": "someone@example.com", "folders": ["INBOX", "Archive"]})
         expected = {
             "JOBSEARCH_REPO": "/srv/example/clone",
@@ -93,6 +94,7 @@ class ConfigTests(unittest.TestCase):
             "JOBSEARCH_DOCTRINE_REPO": "example-user/doctrine",
             "JOBSEARCH_LOCATION_RE": r"\blondon\b",
             "JOBSEARCH_PAGE_SLEEP": "0.5", "JOBSEARCH_TAILOR_SLEEP": "2",
+            "JOBSEARCH_RANK_BUDGET": "120",
             "JOBSEARCH_BROWSER_OWNERSHIP_VERIFIER": "/opt/verify --strict",
             "JOBSEARCH_EMAIL_ADDRESS": "someone@example.com",
             "JOBSEARCH_EMAIL_FOLDERS": "INBOX,Archive",
@@ -109,7 +111,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(env["JOBSEARCH_COMPANIES"], "/data/companies.yaml")
         self.assertEqual(env["JOBSEARCH_REPO_URL"], "https://github.com/example-user/resume.git")
         self.assertEqual(env["JOBSEARCH_MAX_AGE_DAYS"], "7")
-        for name in ("JOBSEARCH_TIMEZONE", "JOBSEARCH_LOCATION_RE", "NRIC_FILL_CDP_HTTP"):
+        for name in ("JOBSEARCH_TIMEZONE", "JOBSEARCH_LOCATION_RE", "NRIC_FILL_CDP_HTTP",
+                     "JOBSEARCH_RANK_BUDGET"):
             self.assertNotIn(name, env)
 
     def test_auto_merge_defaults_false_and_accepts_true(self):
@@ -178,7 +181,8 @@ class ConfigTests(unittest.TestCase):
                 self.load(**{key: value})
         for section, key, value in (
                 ("github", "repo", "no-slash"), ("discover", "location_regex", "("),
-                ("discover", "page_sleep", True),
+                ("discover", "page_sleep", True), ("rank", "budget_seconds", True),
+                ("rank", "budget_seconds", -1),
                 ("email", "folders", "INBOX"), ("email", "folders", [])):
             with self.subTest(key=key), self.assertRaisesRegex(
                     cfg.ConfigError, r"^%s\.%s: " % (section, key)):
