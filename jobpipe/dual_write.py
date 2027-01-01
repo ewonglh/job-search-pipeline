@@ -39,7 +39,7 @@ def mirror_rows(conn, source, before, after):
     warnings = []
     with db.transaction(conn):
         groups = _groups(conn)
-        for old, new in _changes(before, after):
+        for old, new in _changes(before, after, source):
             try:
                 with db.transaction(conn):
                     app_id = _apply(conn, groups, source, old, new, warnings)
@@ -89,7 +89,7 @@ def record(conn, source, rows, *, pr_number=None, link=None):
                        [row for row in rows if chosen(_legacy.describe(row))])
 
 
-def _changes(before, after):
+def _changes(before, after, source):
     """Yield (old, new) described rows; either may be None. Equal rows are dropped."""
     def minus(rows, others):
         left = collections.Counter(map(migrate.dump, others))
@@ -102,7 +102,7 @@ def _changes(before, after):
 
     olds = list(minus(before, after))
     for new in minus(after, before):
-        old = next((item for item in olds if _same_row(item, new)), None)
+        old = next((item for item in olds if _same_row(source, item, new)), None)
         if old is not None:
             olds.remove(old)
         yield old, new
@@ -110,10 +110,20 @@ def _changes(before, after):
         yield old, None
 
 
-def _same_row(left, right):
-    if left["pr_number"] or right["pr_number"]:
+def _same_row(source, left, right):
+    """Whether two described rows are the same flat-file row.
+
+    Posting keys or identities decide first. A shared PR bridges the identity
+    of tracker and skip rows, never queue rows: two different postings that
+    happen to cite one PR are not the same row.
+    """
+    if not migrate.compatible([left], right):
+        return False
+    if left["identity"] == right["identity"] or set(left["keys"]) & set(right["keys"]):
+        return True
+    if source != "queue" and left["pr_number"] and right["pr_number"]:
         return left["pr_number"] == right["pr_number"]
-    return left["identity"] == right["identity"]
+    return False
 
 
 def _name(source, item):
@@ -143,7 +153,8 @@ def _holding(groups, source, item, exact):
     for app_id, (_, members) in groups.items():
         for position, held in enumerate(members):
             if held["source"] == source and (
-                    migrate.dump(held["row"]) == text if exact else _same_row(held, item)):
+                    migrate.dump(held["row"]) == text
+                    if exact else _same_row(source, held, item)):
                 return app_id, position
     return None, None
 

@@ -216,6 +216,25 @@ Direct `scripts/*.py` runs also resolve `shadow_db` from the config when
   tracker rows, or an edited `gates.yaml`. Record the row with `shadow_mirror.py`, or
   run `jobpipe import-legacy` after you have read the diff.
 
+#### Repairing a diverged shadow database
+
+Read `jobpipe shadow-diff` first: importing before reading it hides what
+mirroring missed. `jobpipe import-legacy` refreshes rows the flat files own,
+but it never removes an application whose rows are gone from them. To remove
+extra rows left by a stray write, move the database aside, rebuild it from the
+flat files, and check the result:
+
+```bash
+jobpipe shadow-diff                                   # record the drift first
+mv ~/.local/state/job-search-pipeline/jobpipe.sqlite3 \
+   ~/.local/state/job-search-pipeline/jobpipe.sqlite3.bak
+jobpipe import-legacy
+jobpipe shadow-diff --scope queue                     # exits 0 when clean
+```
+
+The flat files stay authoritative. The rebuilt copy still reports any future
+missed mirror write on the next `shadow-diff`.
+
 | Command | Script |
 |---|---|
 | `discover` | `discover.py` |

@@ -28,7 +28,7 @@ from test_isolation import isolate  # noqa: E402
 
 isolate()
 
-from jobpipe import cli, db, migrate, states  # noqa: E402
+from jobpipe import cli, db, dual_write, migrate, states  # noqa: E402
 
 URL = "https://jobs.example.com/"
 RUNNER = ["--runner-id", "run-1", "--session-ref", "session-1"]
@@ -386,6 +386,67 @@ class LifecycleTests(unittest.TestCase):
         done = self.box.run("enqueue")
         self.assertEqual((done.returncode, self.mismatches()), (0, []), done.stderr)
         self.assertEqual(self.box.app(99)["state"], "queued")
+
+
+class QueueIdentityTests(unittest.TestCase):
+    """Verified requisitions and PR collisions keep one posting per application."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def test_enqueue_with_requisition_joins_work_application(self):
+        box = Sandbox(self.tmp / "box", (1,))
+        self.assertEqual(box.run("init").returncode, 0)
+        work = box.state / "work"
+        work.mkdir()
+        (work / "example-1.json").write_text(json.dumps({
+            "slug": "example-1", "company": "Example 1",
+            "role": "Software Engineer Intern", "link": URL + "1", "status": "ready"}))
+        code, out = box.cli("import-legacy", "--config", str(box.config))
+        self.assertEqual(code, 0, out)
+        with contextlib.closing(db.connect_readonly(box.database)) as conn:
+            app = conn.execute("SELECT * FROM applications").fetchone()
+        self.assertEqual(app["posting_identity"], "link:" + URL + "1")
+
+        postings = box.repo / "data" / "postings.json"
+        rows = json.loads(postings.read_text())
+        rows[0].update({"requisition_id": "REQ-1", "requisition_evidence": "employer ATS"})
+        postings.write_text(json.dumps(rows))
+        box.git("commit", "-q", "-am", "verified requisition")
+        box.git("push", "-q", "origin", "main")
+
+        done = box.run("enqueue")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("shadow", done.stderr)
+        self.assertEqual(box.rows()[1]["requisition_id"], "REQ-1")
+        after = box.app(1)
+        self.assertEqual((after["id"], after["posting_identity"]),
+                         (app["id"], app["posting_identity"]))
+        code, report = box.diff()
+        self.assertEqual(code, 0, report)
+
+    def test_queue_row_sharing_only_a_pr_does_not_overwrite_an_application(self):
+        box = Sandbox(self.tmp / "collision", (20,))
+        self.assertEqual(box.run("init").returncode, 0)
+        self.assertEqual(box.run("enqueue").returncode, 0)
+        real = box.app(20)
+        stray = {"company": "Dup Co", "role": "Swe",
+                 "link": "https://fixture.invalid/jobs/dup", "pr_number": 20,
+                 "enqueued_at": "2026-10-06T09:00:00Z", "status": "queued"}
+        with contextlib.closing(db.connect(box.database)) as conn:
+            self.assertEqual(dual_write.mirror_rows(conn, "queue", [], [stray]), [])
+            row = conn.execute("SELECT * FROM applications WHERE id = ?",
+                               (real["id"],)).fetchone()
+            stored = json.loads(row["payload_json"])["queue"]
+        self.assertEqual((row["company"], row["link"], row["state"]),
+                         ("Example 20", URL + "20", "queued"))
+        self.assertEqual([item["link"] for item in stored], [URL + "20"])
+        code, out = box.diff("--json")
+        report = json.loads(out)
+        self.assertEqual(code, 1)
+        self.assertEqual(report["counts"], {"extra": 1})
 
 
 class QueueWriteTests(unittest.TestCase):
