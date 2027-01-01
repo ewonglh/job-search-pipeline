@@ -60,6 +60,9 @@ TERMINAL_QUEUE_STATUSES = frozenset({"failed", "skipped", "retired"})
 # reads mergeCommit.oid and mergedBy.login from both strategies equivalently.
 MERGE_STRATEGY = "--merge"
 MERGE_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# A live page fetch can fail transiently (for example rate limiting); retry a
+# failed description fetch a bounded number of times before blocking.
+JD_FETCH_ATTEMPTS = 3
 
 
 def log(*a):
@@ -485,7 +488,11 @@ def preflight_candidate(pr, review, work_item=None, queue_module=None,
                                      max_age_days=max_age_days)
         if reason:
             return False, reason
-        fetched = tailor.fetch_jd(posting)
+        fetched = None
+        for _ in range(JD_FETCH_ATTEMPTS):
+            fetched = tailor.fetch_jd(posting)
+            if isinstance(fetched, dict):
+                break
         if not isinstance(fetched, dict):
             return False, "current job description is unavailable"
         current = review_readiness.posting_evidence(posting, fetched.get("jd_text"))
