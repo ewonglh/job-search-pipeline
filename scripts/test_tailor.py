@@ -3,6 +3,8 @@
 
 No network. Run: python3 test_tailor.py
 """
+import datetime as _dt
+
 import tailor as t
 
 # ---------------------------------------------------------------- slugify
@@ -858,8 +860,9 @@ _gate_a = dict(_DUP_BASE, link="https://canonical.example/job/gated-intern",
                added="2026-12-01")
 _gate_b = dict(_DUP_BASE, company="Acme", link="https://gated.example/job/gated-intern",
                added="2026-12-02")
+_gate_until = (_dt.date.today() + _dt.timedelta(days=30)).isoformat()
 _gated = _dup_run([_gate_a, _gate_b],
-                  gate_text="- host: gated.example\n  gate_until: '2027-01-01'\n")
+                  gate_text="- host: gated.example\n  gate_until: '%s'\n" % _gate_until)
 assert _gated["rc"] == 0, _gated["stderr"]
 assert _gated["fetches"] == [_gate_a["link"]], _gated["fetches"]
 assert _gated["files"][t.work_slug(_gate_a) + ".json"]["status"] == "ready", _gated
