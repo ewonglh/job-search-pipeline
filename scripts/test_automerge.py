@@ -788,6 +788,7 @@ def test_apply_refuses_missing_or_mismatched_head_sha():
                     mock.patch.object(am, "preflight_candidate",
                                       return_value=(True, "clear")), \
                     mock.patch.object(am, "run", side_effect=blocked_run), \
+                    mock.patch.object(am.time, "sleep"), \
                     mock.patch.dict(os.environ, {"JOBSEARCH_AUTO_MERGE": "true"}), \
                     contextlib.redirect_stdout(output):
                 result = am.main(["--apply"])
@@ -852,6 +853,131 @@ def test_apply_merge_failure_records_error_and_continues():
         assert "merge not allowed" in state["merge_errors"][0]["error"], state
 
 
+def test_apply_retries_transient_unknown_mergeable_state():
+    item = work_item()
+    second = work_item(link="https://example.invalid/jobs/second-role")
+    third = work_item(link="https://example.invalid/jobs/third-role")
+    with tempfile.TemporaryDirectory() as work_dir:
+        _write_item(work_dir, "synthetic-role", item)
+        _write_item(work_dir, "second-role", second)
+        _write_item(work_dir, "third-role", third)
+        calls, output = [], io.StringIO()
+        responses = {
+            11: ["MERGEABLE"],
+            12: ["UNKNOWN", "UNKNOWN", "MERGEABLE"],
+            13: ["UNKNOWN", "MERGEABLE"],
+        }
+
+        def fake_run(cmd, timeout=60):
+            calls.append(list(cmd))
+            if cmd[:3] == ["gh", "pr", "view"]:
+                mergeable = responses[int(cmd[3])].pop(0)
+                return _completed(cmd, stdout=json.dumps(
+                    {"state": "OPEN", "mergeable": mergeable,
+                     "headRefOid": HEAD}))
+            if cmd[:3] == ["gh", "pr", "merge"]:
+                return _completed(cmd)
+            raise AssertionError("unexpected command: %r" % (cmd,))
+
+        open_prs = [pr(number=11, branch="app/synthetic-role"),
+                    pr(number=12, branch="app/second-role", link=second["link"]),
+                    pr(number=13, branch="app/third-role", link=third["link"])]
+        reviews = {"11": review(item=item), "12": review(item=second),
+                   "13": review(item=third)}
+        with mock.patch.object(am, "WORK_DIR", work_dir), \
+                mock.patch.object(am, "AUTOMERGE_STATE",
+                                  os.path.join(work_dir, "automerge-state.json")), \
+                mock.patch.object(am, "GH_REPO", "example-user/resume"), \
+                mock.patch.object(am, "load_reviewed", return_value=reviews), \
+                mock.patch.object(am, "load_skips", return_value=(set(), set())), \
+                mock.patch.object(am, "load_merged_pr_index", return_value={}), \
+                mock.patch.object(am, "open_app_prs", return_value=open_prs), \
+                mock.patch.object(am, "preflight_candidate",
+                                  return_value=(True, "clear")), \
+                mock.patch.object(am, "run", side_effect=fake_run), \
+                mock.patch.object(am.time, "sleep") as sleep, \
+                mock.patch.dict(os.environ, {"JOBSEARCH_AUTO_MERGE": "true"}), \
+                contextlib.redirect_stdout(output):
+            result = am.main(["--apply"])
+        assert result == 0, output.getvalue()
+        merges = [cmd[3] for cmd in calls if cmd[:3] == ["gh", "pr", "merge"]]
+        assert merges == ["11", "12", "13"], merges
+        assert all(not pending for pending in responses.values()), responses
+        # Only UNKNOWN polls sleep; the already MERGEABLE PR never waits.
+        assert sleep.call_count == 3, sleep.call_args_list
+        assert all(call_args == (am.MERGE_STATE_RETRY_SECONDS,)
+                   for call_args, _kwargs in sleep.call_args_list), sleep.call_args_list
+        for number in (11, 12, 13):
+            assert "merged #%s" % number in output.getvalue(), output.getvalue()
+        with open(os.path.join(work_dir, "automerge-state.json"),
+                  encoding="utf-8") as fh:
+            state = json.load(fh)
+        assert state["merged"] == [11, 12, 13], state
+        assert state["merge_errors"] == [], state
+
+
+def test_apply_unknown_exhaustion_and_conflicting_state_fail():
+    item = work_item()
+    second = work_item(link="https://example.invalid/jobs/second-role")
+    third = work_item(link="https://example.invalid/jobs/third-role")
+    with tempfile.TemporaryDirectory() as work_dir:
+        _write_item(work_dir, "synthetic-role", item)
+        _write_item(work_dir, "second-role", second)
+        _write_item(work_dir, "third-role", third)
+        calls, output = [], io.StringIO()
+        views = {11: 0, 12: 0, 13: 0}
+
+        def fake_run(cmd, timeout=60):
+            calls.append(list(cmd))
+            if cmd[:3] == ["gh", "pr", "view"]:
+                number = int(cmd[3])
+                views[number] += 1
+                mergeable = {11: "UNKNOWN", 12: "CONFLICTING",
+                             13: "MERGEABLE"}[number]
+                return _completed(cmd, stdout=json.dumps(
+                    {"state": "OPEN", "mergeable": mergeable,
+                     "headRefOid": HEAD}))
+            if cmd[:3] == ["gh", "pr", "merge"]:
+                return _completed(cmd)
+            raise AssertionError("unexpected command: %r" % (cmd,))
+
+        open_prs = [pr(number=11, branch="app/synthetic-role"),
+                    pr(number=12, branch="app/second-role", link=second["link"]),
+                    pr(number=13, branch="app/third-role", link=third["link"])]
+        reviews = {"11": review(item=item), "12": review(item=second),
+                   "13": review(item=third)}
+        with mock.patch.object(am, "WORK_DIR", work_dir), \
+                mock.patch.object(am, "AUTOMERGE_STATE",
+                                  os.path.join(work_dir, "automerge-state.json")), \
+                mock.patch.object(am, "GH_REPO", "example-user/resume"), \
+                mock.patch.object(am, "load_reviewed", return_value=reviews), \
+                mock.patch.object(am, "load_skips", return_value=(set(), set())), \
+                mock.patch.object(am, "load_merged_pr_index", return_value={}), \
+                mock.patch.object(am, "open_app_prs", return_value=open_prs), \
+                mock.patch.object(am, "preflight_candidate",
+                                  return_value=(True, "clear")), \
+                mock.patch.object(am, "run", side_effect=fake_run), \
+                mock.patch.object(am.time, "sleep") as sleep, \
+                mock.patch.dict(os.environ, {"JOBSEARCH_AUTO_MERGE": "true"}), \
+                contextlib.redirect_stdout(output):
+            result = am.main(["--apply"])
+        assert result == 1, output.getvalue()
+        merges = [cmd[3] for cmd in calls if cmd[:3] == ["gh", "pr", "merge"]]
+        assert merges == ["13"], merges
+        assert views == {11: am.MERGE_STATE_ATTEMPTS, 12: 1, 13: 1}, views
+        assert sleep.call_count == am.MERGE_STATE_ATTEMPTS - 1, sleep.call_args_list
+        with open(os.path.join(work_dir, "automerge-state.json"),
+                  encoding="utf-8") as fh:
+            state = json.load(fh)
+        assert state["merged"] == [13], state
+        errors = {error["number"]: error["error"] for error in state["merge_errors"]}
+        assert set(errors) == {11, 12}, errors
+        assert "PR mergeable state is UNKNOWN, not MERGEABLE" in errors[11], errors
+        assert "PR mergeable state is CONFLICTING, not MERGEABLE" in errors[12], errors
+        assert "merge-failed #11" in output.getvalue(), output.getvalue()
+        assert "merge-failed #12" in output.getvalue(), output.getvalue()
+
+
 def test_dry_run_and_apply_are_mutually_exclusive():
     err = io.StringIO()
     with mock.patch.dict(os.environ, {"JOBSEARCH_AUTO_MERGE": "true"}), \
@@ -890,6 +1016,8 @@ test_dry_run_never_merges()
 test_apply_merges_only_ready_prs_with_reviewed_head()
 test_apply_refuses_missing_or_mismatched_head_sha()
 test_apply_merge_failure_records_error_and_continues()
+test_apply_retries_transient_unknown_mergeable_state()
+test_apply_unknown_exhaustion_and_conflicting_state_fail()
 test_dry_run_and_apply_are_mutually_exclusive()
 test_apply_fails_closed_without_auto_merge()
 print("test_automerge: readiness, fail-closed inputs, and owner authority passed")

@@ -31,6 +31,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 
 from application_identity import (application_id, normalize_posting_url as normalize_url,
@@ -63,6 +64,10 @@ MERGE_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # A live page fetch can fail transiently (for example rate limiting); retry a
 # failed description fetch a bounded number of times before blocking.
 JD_FETCH_ATTEMPTS = 3
+# GitHub briefly reports UNKNOWN mergeability for other open PRs while it
+# recomputes them after a merge; poll a bounded number of times before failing.
+MERGE_STATE_ATTEMPTS = 5
+MERGE_STATE_RETRY_SECONDS = 2.5
 
 
 def log(*a):
@@ -620,11 +625,18 @@ def merge_ready_pr(number, reviewed_head_sha, pr_head_sha):
     """Merge one PR only when its live head, state and mergeability still pass."""
     if pr_head_sha != reviewed_head_sha:
         raise ValueError("PR head changed since readiness evaluation")
-    state = pr_merge_state(number)
-    if str(state.get("state") or "").upper() != "OPEN":
-        raise ValueError("PR state is %s, not OPEN"
-                         % (str(state.get("state") or "unknown")))
-    if str(state.get("mergeable") or "").upper() != "MERGEABLE":
+    mergeable = ""
+    for attempt in range(MERGE_STATE_ATTEMPTS):
+        state = pr_merge_state(number)
+        if str(state.get("state") or "").upper() != "OPEN":
+            raise ValueError("PR state is %s, not OPEN"
+                             % (str(state.get("state") or "unknown")))
+        mergeable = str(state.get("mergeable") or "").upper()
+        if mergeable != "UNKNOWN":
+            break
+        if attempt + 1 < MERGE_STATE_ATTEMPTS:
+            time.sleep(MERGE_STATE_RETRY_SECONDS)
+    if mergeable != "MERGEABLE":
         raise ValueError("PR mergeable state is %s, not MERGEABLE"
                          % (str(state.get("mergeable") or "unknown")))
     current = state.get("headRefOid")
