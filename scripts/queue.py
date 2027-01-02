@@ -1488,6 +1488,9 @@ def gh_pr_files(number, log):
 
 INTAKE_SCHEMA = 1
 INTAKE_STATES = {"pending", "admitted", "excluded"}
+# A live page fetch can fail transiently (for example rate limiting); retry a
+# failed description fetch a bounded number of times before deferring.
+JD_FETCH_ATTEMPTS = 3
 
 
 def merge_intake_path(queue_path):
@@ -2771,15 +2774,21 @@ def _intake_admission_decision(args, item, revision, expected_postings_sha256,
     if reason:
         return "excluded", "unknown", reason, False, posting
 
-    try:
-        fetched = tailor.fetch_jd(posting)
-    except Exception as exc:  # noqa: BLE001 - posting fetch is retryable
-        return ("pending", "source_unavailable",
-                "current job description fetch failed: " + str(exc), False, posting)
-    jd_text = fetched.get("jd_text") if isinstance(fetched, dict) else None
-    if not isinstance(jd_text, str) or not jd_text.strip():
-        return ("pending", "source_unavailable",
-                "current job description is unavailable", False, posting)
+    jd_text = None
+    fetch_reason = "current job description is unavailable"
+    for _ in range(JD_FETCH_ATTEMPTS):
+        try:
+            fetched = tailor.fetch_jd(posting)
+        except Exception as exc:  # noqa: BLE001 - posting fetch is retryable
+            fetch_reason = "current job description fetch failed: " + str(exc)
+            continue
+        candidate_text = fetched.get("jd_text") if isinstance(fetched, dict) else None
+        if isinstance(candidate_text, str) and candidate_text.strip():
+            jd_text = candidate_text
+            break
+        fetch_reason = "current job description is unavailable"
+    if jd_text is None:
+        return ("pending", "source_unavailable", fetch_reason, False, posting)
     closed = tailor.is_explicitly_closed("\n".join((
         str(posting.get("company") or ""), str(posting.get("role") or ""),
         str(posting.get("title") or ""), jd_text)))

@@ -224,6 +224,74 @@ with tempfile.TemporaryDirectory() as root:
     assert saved["state"] == "excluded" and "older than" in saved["reason"]
 
 
+# Transient JD fetch misses are retried before deferring the merge intake.
+with tempfile.TemporaryDirectory() as root:
+    case = make_case(root)
+    responses = [None, {"jd_text": "   "}, {"jd_text": JD}]
+    calls = []
+
+    def transient_then_valid(_posting):
+        calls.append(1)
+        return responses.pop(0)
+
+    code, _ = run_live(case, [pr()], fetch_side_effect=transient_then_valid)
+    assert code == 0 and len(q.load_queue(case["queue"])) == 1
+    saved = q.load_merge_intake(case["queue"])["records"]["52"]
+    assert saved["state"] == "admitted"
+    assert len(calls) == 3 and responses == []
+
+# A transient JD fetch exception is retried before deferring the merge intake.
+with tempfile.TemporaryDirectory() as root:
+    case = make_case(root)
+    calls = []
+
+    def raise_then_valid(_posting):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("synthetic transient fetch failure")
+        return {"jd_text": JD}
+
+    code, _ = run_live(case, [pr()], fetch_side_effect=raise_then_valid)
+    assert code == 0 and len(q.load_queue(case["queue"])) == 1
+    saved = q.load_merge_intake(case["queue"])["records"]["52"]
+    assert saved["state"] == "admitted"
+    assert len(calls) == 2
+
+# Exhausted empty JD fetch attempts stay pending with the existing reason.
+with tempfile.TemporaryDirectory() as root:
+    case = make_case(root)
+    calls = []
+
+    def always_missing(_posting):
+        calls.append(1)
+        return {} if len(calls) % 2 else {"jd_text": ""}
+
+    code, _ = run_live(case, [pr()], fetch_side_effect=always_missing)
+    assert code == 1 and q.load_queue(case["queue"]) == []
+    saved = q.load_merge_intake(case["queue"])["records"]["52"]
+    assert saved["state"] == "pending"
+    assert saved["reason_code"] == "source_unavailable"
+    assert saved["reason"] == "current job description is unavailable"
+    assert len(calls) == q.JD_FETCH_ATTEMPTS == 3
+
+# Exhausted JD fetch exceptions stay pending with the existing reason.
+with tempfile.TemporaryDirectory() as root:
+    case = make_case(root)
+    calls = []
+
+    def always_raises(_posting):
+        calls.append(1)
+        raise RuntimeError("synthetic transient fetch failure")
+
+    code, _ = run_live(case, [pr()], fetch_side_effect=always_raises)
+    assert code == 1 and q.load_queue(case["queue"]) == []
+    saved = q.load_merge_intake(case["queue"])["records"]["52"]
+    assert saved["state"] == "pending"
+    assert saved["reason_code"] == "source_unavailable"
+    assert saved["reason"] == (
+        "current job description fetch failed: synthetic transient fetch failure")
+    assert len(calls) == 3
+
 # A stale worktree cannot override the posting from fetched main.
 with tempfile.TemporaryDirectory() as root:
     case = make_case(root)
